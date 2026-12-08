@@ -1,0 +1,10 @@
+build/
+*.exe
+.env
+.env.*
+config.json
+config.local.json
+src/agent
+src/fixer
+src/test_api
+src/test_llm

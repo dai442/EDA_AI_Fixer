@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(EDA_AI_Fixer LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)
+
+function(add_eda_target target source)
+  add_executable(${target} ${source})
+  target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(${target} PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+  target_link_libraries(${target} PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
+endfunction()
+
+add_eda_target(agent src/agent.cpp)
+add_eda_target(test_api src/test_api.cpp)
+add_eda_target(test_llm src/test_llm.cpp)
