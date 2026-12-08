@@ -1,0 +1,33 @@
+#pragma once
+
+#include <string>
+
+#include "json.hpp"
+
+namespace eda_fixer {
+
+struct CliResponse {
+    bool ok = false;
+    int exit_code = -1;
+    nlohmann::json body;
+    std::string raw;
+    std::string error;
+};
+
+class EdaCli {
+public:
+    EdaCli(std::string executable, std::string session_id);
+
+    CliResponse invoke(const std::string& code) const;
+    CliResponse validate(const std::string& windows_file) const;
+
+private:
+    CliResponse run(const std::string& arguments) const;
+
+    std::string executable_;
+    std::string session_id_;
+};
+
+std::string shell_quote(const std::string& value);
+
+}  // namespace eda_fixer
