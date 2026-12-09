@@ -81,6 +81,7 @@ build/propose
 build/plan
 build/approve
 build/apply_plan
+build/safe_run
 build/snapshot
 ```
 
@@ -140,6 +141,7 @@ export DEEPSEEK_API_KEY='<your-key>'
   --issue-id 'issue-2' \
   --action 'set_no_connect' \
   --output /tmp/eda-approved-plan.json \
+  --snapshot-root '/path/to/project-snapshot' \
   --note 'R1 pin 1 should be intentionally unconnected'
 ```
 
@@ -164,7 +166,8 @@ export DEEPSEEK_API_KEY='<your-key>'
   --session '<session-id>' \
   --project-id '<project-uuid>' \
   --schematic 'Schematic1' \
-  --page 'P1'
+  --page 'P1' \
+  --snapshot-root '/path/to/project-snapshot'
 ```
 
 确认无误后执行：
@@ -176,6 +179,7 @@ export DEEPSEEK_API_KEY='<your-key>'
   --project-id '<project-uuid>' \
   --schematic 'Schematic1' \
   --page 'P1' \
+  --snapshot-root '/path/to/project-snapshot' \
   --apply
 ```
 
@@ -283,6 +287,8 @@ introduced  新引入的问题
 - Function Calling 生成 `set_property` 计划；
 - 修改位号并检测冲突；
 - 从重复位号计划自动生成并执行 `R1 -> R2` 重命名；
+- 使用真实重复位号工程验证自动修复后问题消失；
+- 篡改 RepairPlan 后审批被拒绝；
 - 运行原生 DRC；
 - 将已批准悬空引脚设置为 NC；
 - DRC 目标错误从 `CHECKFLOATPIN` 消失；
@@ -291,10 +297,10 @@ introduced  新引入的问题
 
 ## 当前限制
 
-- 重复位号、未分配位号的规划和执行已接入，但尚缺真实重复位号故障工程。
+- 重复位号和未分配位号的规划、自动改名及真实重复位号工程验证已完成。
 - 去耦电容与孤立器件目前只有策略占位，尚未实现完整检测。
 - 电气动作执行器当前只支持 `set_no_connect`。
-- `safe-run` 已实现单轮 DRC 指纹门禁和失败恢复，尚未实现多轮自动规划。
+- `safe-run` 已实现单轮 DRC 指纹门禁和失败恢复，尚未实现最多 3 轮的自动再规划。
 - Function Calling 目前仅完成 DeepSeek 实测，不声明其它厂商兼容。
 - 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
 - 尚无 Web 审批界面和完整指标看板。
@@ -302,8 +308,8 @@ introduced  新引入的问题
 ## 下一阶段
 
 1. 将工程、会话 ID 和配置自动发现整合进单命令流程。
-2. 构造真实重复位号故障工程并完成端到端验证。
-3. 实现最大 3 轮自动复测。
+2. 实现最多 3 轮“复测—再规划—再执行”状态机。
+3. 实现未分配位号的真实工程验证。
 4. 实现去耦缺失和孤立器件的只读诊断。
 5. 增加 3 个可复现测试工程和异常用例。
 6. 完成 OpenAI-compatible 多模型对比。
