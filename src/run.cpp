@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -143,6 +145,22 @@ void append_trace(const fs::path& path, const json& entry) {
     }
 }
 
+std::string project_directory(const std::string& project_path) {
+    if (project_path.size() >= 3 &&
+        std::isalpha(static_cast<unsigned char>(project_path[0])) &&
+        project_path[1] == ':' &&
+        (project_path[2] == '/' || project_path[2] == '\\')) {
+        std::string rest = project_path.substr(2);
+        std::replace(rest.begin(), rest.end(), '\\', '/');
+        const char drive = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(project_path[0])));
+        return fs::path("/mnt/" + std::string(1, drive) + rest)
+            .parent_path()
+            .string();
+    }
+    return fs::path(project_path).parent_path().string();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -232,6 +250,31 @@ int main(int argc, char** argv) {
                   {"durationMs", context_ms},
                   {"artifact", "context.json"}});
 
+    const fs::path snapshot_dir = fs::absolute(run_dir / "snapshot");
+    const auto snapshot_start = std::chrono::steady_clock::now();
+    const ProcessResult snapshot = run_tool(
+        "snapshot",
+        {"create", "--project", project_directory(args.project), "--target",
+         snapshot_dir.string()});
+    const auto snapshot_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - snapshot_start)
+            .count();
+    if (snapshot.exit_code != 0 || !snapshot.value.is_object() ||
+        !snapshot.value.value("ok", false)) {
+        std::cerr << snapshot.raw << '\n';
+        append_trace(trace_path,
+                     {{"step", "snapshot"},
+                      {"ok", false},
+                      {"durationMs", snapshot_ms}});
+        return fail("Snapshot creation failed");
+    }
+    append_trace(trace_path,
+                 {{"step", "snapshot"},
+                  {"ok", true},
+                  {"durationMs", snapshot_ms},
+                  {"artifact", snapshot_dir.string()}});
+
     const std::string session_id =
         context.value.value("sessionId", std::string{});
     const std::string project_id =
@@ -296,9 +339,74 @@ int main(int argc, char** argv) {
                   {"durationMs", plan_ms},
                   {"artifact", "round-1-plan.json"}});
 
+    json pending_approvals = json::array();
+    std::size_t auto_actions = 0;
+    std::size_t suggestion_actions = 0;
+    std::size_t blocked_actions = 0;
+    for (const json& action : plan.value["actions"]) {
+        const std::string status =
+            action.value("status", std::string{});
+        if (status == "ready_for_auto") {
+            ++auto_actions;
+        } else if (status == "awaiting_approval") {
+            pending_approvals.push_back({
+                {"issueId", action.value("issueId", std::string{})},
+                {"code", action.value("code", std::string{})},
+                {"designator",
+                 action.value("designator", std::string{})},
+                {"fingerprint",
+                 action.value("fingerprint", std::string{})},
+                {"allowedActions",
+                 action.value("allowedActions", json::array())},
+            });
+        } else if (status == "suggestion_only") {
+            ++suggestion_actions;
+        } else if (status == "blocked") {
+            ++blocked_actions;
+        }
+    }
+
+    const std::string run_status =
+        !pending_approvals.empty()
+            ? "awaiting_approval"
+            : (auto_actions > 0 ? "ready_for_auto" : "no_action");
+    const json run_state = {
+        {"ok", true},
+        {"runId", run_id},
+        {"status", run_status},
+        {"projectPath", args.project},
+        {"projectRoot", project_directory(args.project)},
+        {"sessionId", context.value.value("sessionId", std::string{})},
+        {"projectId", context.value.value("projectId", std::string{})},
+        {"schematicName",
+         context.value.value("schematicName", std::string{})},
+        {"pageName", context.value.value("pageName", std::string{})},
+        {"pageUuid", context.value.value("pageUuid", std::string{})},
+        {"snapshotRoot", snapshot_dir.string()},
+        {"detectArtifact", "round-1-detect.json"},
+        {"planArtifact", "round-1-plan.json"},
+        {"pendingApprovals", pending_approvals},
+        {"counts",
+         {
+             {"autoActions", auto_actions},
+             {"pendingApprovals", pending_approvals.size()},
+             {"suggestions", suggestion_actions},
+             {"blocked", blocked_actions},
+         }},
+    };
+    if (!write_json_file(run_dir / "run-state.json", run_state)) {
+        return fail("Cannot write run state");
+    }
+    append_trace(trace_path,
+                 {{"step", "state"},
+                  {"ok", true},
+                  {"status", run_status},
+                  {"artifact", "run-state.json"}});
+
     std::cout << json({
                      {"ok", true},
-                     {"mode", "plan-only"},
+                     {"mode", "run-state"},
+                     {"status", run_status},
                      {"runId", run_id},
                      {"runDirectory", fs::absolute(run_dir).string()},
                      {"sessionId", session_id},
@@ -309,12 +417,15 @@ int main(int argc, char** argv) {
                                            "summary", json::object())},
                      {"planSummary", plan.value.value(
                                          "summary", json::object())},
+                     {"pendingApprovals", pending_approvals},
                      {"sessionLeftOpen", true},
                      {"artifacts",
                       {
                           {"context", "context.json"},
                           {"detect", "round-1-detect.json"},
                           {"plan", "round-1-plan.json"},
+                          {"snapshot", snapshot_dir.string()},
+                          {"state", "run-state.json"},
                           {"trace", "trace.jsonl"},
                       }},
                  }).dump(2)
