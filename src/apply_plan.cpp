@@ -118,7 +118,10 @@ int main(int argc, char** argv) {
             const std::string status =
                 action.value("status", std::string{});
             const std::string selected_action =
-                action.value("selectedAction", std::string{});
+                action.contains("selectedAction") &&
+                        action["selectedAction"].is_string()
+                    ? action["selectedAction"].get<std::string>()
+                    : std::string{};
 
             if (status == "ready_for_auto") {
                 const eda_fixer::PolicyDecision policy =
