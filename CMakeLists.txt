@@ -72,3 +72,12 @@ target_include_directories(
   approve
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(
+  apply_plan
+  src/apply_plan.cpp
+  src/eda_api.cpp
+)
+target_include_directories(
+  apply_plan
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)

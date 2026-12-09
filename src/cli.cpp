@@ -19,6 +19,7 @@ void usage() {
         << "  eda-fixer propose [propose options]\n"
         << "  eda-fixer plan    [plan options]\n"
         << "  eda-fixer approve [approve options]\n"
+        << "  eda-fixer apply-plan [apply-plan options]\n"
         << "  eda-fixer snapshot [snapshot command]\n\n"
         << "Run '<command> --help' for command-specific options.\n";
 }
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
         {"propose", "propose"},
         {"plan", "plan"},
         {"approve", "approve"},
+        {"apply-plan", "apply_plan"},
         {"snapshot", "snapshot"},
     };
 
