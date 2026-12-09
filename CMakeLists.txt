@@ -96,3 +96,8 @@ target_include_directories(
   safe_run
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(context src/context.cpp src/eda_api.cpp)
+target_include_directories(
+  context
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)

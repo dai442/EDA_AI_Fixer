@@ -1,0 +1,187 @@
+#include <cstdlib>
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <thread>
+
+#include "eda_api.hpp"
+#include "json.hpp"
+
+namespace {
+
+using json = nlohmann::json;
+
+struct Arguments {
+    std::string cli =
+        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string project;
+    std::string schematic;
+    std::string page;
+};
+
+void usage() {
+    std::cout
+        << "Usage:\n"
+        << "  context --project PATH [--schematic NAME] [--page NAME] \\\n"
+        << "          [--cli PATH]\n";
+}
+
+bool read_argument(int argc, char** argv, int& index,
+                   std::string& destination) {
+    if (index + 1 >= argc) {
+        return false;
+    }
+    destination = argv[++index];
+    return true;
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Arguments args;
+
+    if (const char* cli = std::getenv("EDA_CLI")) {
+        args.cli = cli;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--help") {
+            usage();
+            return 0;
+        }
+
+        bool parsed = true;
+        if (option == "--cli") {
+            parsed = read_argument(argc, argv, i, args.cli);
+        } else if (option == "--project") {
+            parsed = read_argument(argc, argv, i, args.project);
+        } else if (option == "--schematic") {
+            parsed = read_argument(argc, argv, i, args.schematic);
+        } else if (option == "--page") {
+            parsed = read_argument(argc, argv, i, args.page);
+        } else {
+            return fail("Unknown option: " + option);
+        }
+
+        if (!parsed) {
+            return fail("Missing value for " + option);
+        }
+    }
+
+    if (args.project.empty()) {
+        usage();
+        return 2;
+    }
+
+    eda_fixer::EdaCli cli(args.cli, "");
+    const auto opened = cli.execute(
+        "open --path " + eda_fixer::shell_quote(args.project));
+    if (!opened.ok || !opened.body.contains("value") ||
+        !opened.body["value"].is_object()) {
+        std::cerr << opened.raw << '\n';
+        return fail("Failed to open project");
+    }
+
+    const std::string session_id =
+        opened.body["value"].value("sessionId", std::string{});
+    if (session_id.empty()) {
+        return fail("EDA did not return a session ID");
+    }
+
+    eda_fixer::EdaCli session(args.cli, session_id);
+    eda_fixer::CliResponse info;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        info = session.invoke(
+            "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
+            "return list;");
+        if (info.ok && info.body.contains("value") &&
+            info.body["value"].is_array() &&
+            !info.body["value"].empty()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    if (!info.ok || !info.body.contains("value") ||
+        !info.body["value"].is_array() ||
+        info.body["value"].empty()) {
+        std::cerr << info.raw << '\n';
+        return fail("Failed to query schematic context");
+    }
+
+    const json& schematics = info.body["value"];
+    const json* selected_schematic = nullptr;
+    for (const json& schematic : schematics) {
+        if (args.schematic.empty() ||
+            schematic.value("name", std::string{}) == args.schematic) {
+            selected_schematic = &schematic;
+            break;
+        }
+    }
+    if (selected_schematic == nullptr) {
+        return fail("Requested schematic was not found");
+    }
+
+    if (!selected_schematic->contains("page") ||
+        !(*selected_schematic)["page"].is_array() ||
+        (*selected_schematic)["page"].empty()) {
+        return fail("Selected schematic has no pages");
+    }
+
+    const json* selected_page = nullptr;
+    for (const json& page : (*selected_schematic)["page"]) {
+        if (args.page.empty() ||
+            page.value("name", std::string{}) == args.page) {
+            selected_page = &page;
+            break;
+        }
+    }
+    if (selected_page == nullptr) {
+        return fail("Requested schematic page was not found");
+    }
+
+    const std::string project_id =
+        selected_schematic->value("parentProjectUuid", std::string{});
+    if (project_id.empty()) {
+        return fail("Selected schematic has no project UUID");
+    }
+
+    json choices = json::array();
+    for (const json& schematic : schematics) {
+        json pages = json::array();
+        if (schematic.contains("page") && schematic["page"].is_array()) {
+            for (const json& page : schematic["page"]) {
+                pages.push_back({
+                    {"name", page.value("name", std::string{})},
+                    {"uuid", page.value("uuid", std::string{})},
+                });
+            }
+        }
+        choices.push_back({
+            {"name", schematic.value("name", std::string{})},
+            {"uuid", schematic.value("uuid", std::string{})},
+            {"pages", pages},
+        });
+    }
+
+    std::cout << json({
+                     {"ok", true},
+                     {"sessionId", session_id},
+                     {"projectPath", args.project},
+                     {"projectId", project_id},
+                     {"schematicName",
+                      selected_schematic->value("name", std::string{})},
+                     {"pageName",
+                      selected_page->value("name", std::string{})},
+                     {"pageUuid",
+                      selected_page->value("uuid", std::string{})},
+                     {"available", choices},
+                 }).dump(2)
+              << '\n';
+    return 0;
+}

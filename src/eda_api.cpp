@@ -24,6 +24,10 @@ EdaCli::EdaCli(std::string executable, std::string session_id)
     : executable_(std::move(executable)),
       session_id_(std::move(session_id)) {}
 
+CliResponse EdaCli::execute(const std::string& arguments) const {
+    return run(arguments);
+}
+
 CliResponse EdaCli::invoke(const std::string& code) const {
     std::ostringstream args;
     args << "invoke --session " << shell_quote(session_id_)

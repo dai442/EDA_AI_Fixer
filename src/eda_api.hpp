@@ -18,6 +18,7 @@ class EdaCli {
 public:
     EdaCli(std::string executable, std::string session_id);
 
+    CliResponse execute(const std::string& arguments) const;
     CliResponse invoke(const std::string& code) const;
     CliResponse validate(const std::string& windows_file) const;
 
