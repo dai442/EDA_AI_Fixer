@@ -43,3 +43,12 @@ target_include_directories(
   detect
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(
+  rename_designator
+  src/rename_designator.cpp
+  src/eda_api.cpp
+)
+target_include_directories(
+  rename_designator
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
