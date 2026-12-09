@@ -20,3 +20,8 @@ add_eda_target(test_api src/test_api.cpp)
 add_eda_target(test_llm src/test_llm.cpp)
 add_executable(inspect src/inspect.cpp src/eda_api.cpp)
 target_include_directories(inspect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_executable(set_value src/set_value.cpp src/eda_api.cpp)
+target_include_directories(
+  set_value
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
