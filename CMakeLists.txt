@@ -25,3 +25,16 @@ target_include_directories(
   set_value
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(propose src/propose.cpp src/eda_api.cpp)
+target_include_directories(
+  propose
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(
+  propose
+  PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT
+)
+target_link_libraries(
+  propose
+  PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto
+)
