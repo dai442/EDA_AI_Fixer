@@ -344,6 +344,7 @@ int main(int argc, char** argv) {
     state["status"] = execution_status.empty()
                           ? (execution.exit_code == 0 ? "applied" : "failed")
                           : execution_status;
+    state["lastExecutionStatus"] = state["status"];
     state["executionArtifact"] = "round-1-execution.json";
     state["rescue"] = rescue.string();
     state["sessionActive"] = execution.exit_code == 0;
@@ -355,6 +356,131 @@ int main(int argc, char** argv) {
                   {"ok", execution.exit_code == 0},
                   {"status", state["status"]},
                   {"artifact", "round-1-execution.json"}});
+
+    const int current_round = state.value("round", 1);
+    const int max_rounds = state.value("maxRounds", 3);
+    if (execution.exit_code == 0 && current_round < max_rounds) {
+        const int next_round = current_round + 1;
+        const std::string round_prefix =
+            "round-" + std::to_string(next_round);
+        const std::vector<std::string> document_arguments = {
+            "--session", state.value("sessionId", std::string{}),
+            "--project-id", state.value("projectId", std::string{}),
+            "--schematic", state.value("schematicName", std::string{}),
+            "--page", state.value("pageName", std::string{}),
+            "--cli", args.cli,
+        };
+
+        const ProcessResult next_detect =
+            run_tool("detect", document_arguments);
+        if (next_detect.exit_code == 0 && next_detect.value.is_object() &&
+            next_detect.value.value("ok", false)) {
+            const std::string detect_artifact =
+                round_prefix + "-detect.json";
+            if (!write_json(run_dir / detect_artifact,
+                            next_detect.value)) {
+                return fail("Cannot write next round detection");
+            }
+
+            const fs::path next_snapshot =
+                run_dir / ("snapshot-" + round_prefix);
+            const ProcessResult snapshot = run_tool(
+                "snapshot",
+                {"create", "--project",
+                 state.value("projectRoot", std::string{}), "--target",
+                 next_snapshot.string()});
+
+            const ProcessResult next_plan = run_tool(
+                "plan", {"--input",
+                         (run_dir / detect_artifact).string()});
+            if (snapshot.exit_code == 0 &&
+                snapshot.value.value("ok", false) &&
+                next_plan.exit_code == 0 &&
+                next_plan.value.is_object() &&
+                next_plan.value.value("ok", false)) {
+                const std::string plan_artifact =
+                    round_prefix + "-plan.json";
+                if (!write_json(run_dir / plan_artifact,
+                                next_plan.value)) {
+                    return fail("Cannot write next round plan");
+                }
+
+                json pending = json::array();
+                std::size_t auto_count = 0;
+                std::size_t suggestion_count = 0;
+                std::size_t blocked_count = 0;
+                for (const json& action : next_plan.value["actions"]) {
+                    const std::string status =
+                        action.value("status", std::string{});
+                    if (status == "ready_for_auto") {
+                        ++auto_count;
+                    } else if (status == "awaiting_approval") {
+                        pending.push_back({
+                            {"issueId",
+                             action.value("issueId", std::string{})},
+                            {"code",
+                             action.value("code", std::string{})},
+                            {"designator",
+                             action.value("designator", std::string{})},
+                            {"fingerprint",
+                             action.value("fingerprint", std::string{})},
+                            {"allowedActions",
+                             action.value("allowedActions",
+                                          json::array())},
+                        });
+                    } else if (status == "suggestion_only") {
+                        ++suggestion_count;
+                    } else if (status == "blocked") {
+                        ++blocked_count;
+                    }
+                }
+
+                const std::string next_status =
+                    !pending.empty()
+                        ? "awaiting_approval"
+                        : (auto_count > 0 ? "ready_for_auto" : "no_action");
+                state["round"] = next_round;
+                state["status"] = next_status;
+                state["detectArtifact"] = detect_artifact;
+                state["planArtifact"] = plan_artifact;
+                state["snapshotRoot"] = next_snapshot.string();
+                state["pendingApprovals"] = pending;
+                state.erase("approvedPlanArtifact");
+                state["counts"] = {
+                    {"autoActions", auto_count},
+                    {"pendingApprovals", pending.size()},
+                    {"suggestions", suggestion_count},
+                    {"blocked", blocked_count},
+                };
+                if (!write_json(state_path, state)) {
+                    return fail("Cannot update next round state");
+                }
+                append_trace(trace_path,
+                             {{"step", "next-round"},
+                              {"ok", true},
+                              {"round", next_round},
+                              {"status", next_status},
+                              {"detectArtifact", detect_artifact},
+                              {"planArtifact", plan_artifact},
+                              {"snapshotRoot",
+                               next_snapshot.string()}});
+                execution_value["nextRound"] = {
+                    {"round", next_round},
+                    {"status", next_status},
+                    {"detectArtifact", detect_artifact},
+                    {"planArtifact", plan_artifact},
+                    {"snapshotRoot", next_snapshot.string()},
+                    {"pendingApprovals", pending},
+                };
+            }
+        }
+    } else if (execution.exit_code == 0 &&
+               current_round >= max_rounds) {
+        state["maxRoundsReached"] = true;
+        if (!write_json(state_path, state)) {
+            return fail("Cannot update max-round state");
+        }
+    }
 
     std::cout << execution_value.dump(2) << '\n';
     return execution.exit_code == 0 ? 0 : 1;

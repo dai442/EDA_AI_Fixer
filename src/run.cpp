@@ -29,6 +29,7 @@ struct Arguments {
     std::string schematic;
     std::string page;
     std::string runs_root = "runs";
+    int max_rounds = 3;
 };
 
 struct ProcessResult {
@@ -41,7 +42,7 @@ void usage() {
     std::cout
         << "Usage:\n"
         << "  run --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
-        << "      [--runs-root DIR] [--cli PATH]\n";
+        << "      [--runs-root DIR] [--max-rounds 1..3] [--cli PATH]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -188,6 +189,16 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.page);
         } else if (option == "--runs-root") {
             parsed = read_argument(argc, argv, i, args.runs_root);
+        } else if (option == "--max-rounds") {
+            std::string value;
+            parsed = read_argument(argc, argv, i, value);
+            if (parsed) {
+                try {
+                    args.max_rounds = std::stoi(value);
+                } catch (const std::exception&) {
+                    return fail("--max-rounds must be an integer from 1 to 3");
+                }
+            }
         } else {
             return fail("Unknown option: " + option);
         }
@@ -200,6 +211,9 @@ int main(int argc, char** argv) {
     if (args.project.empty()) {
         usage();
         return 2;
+    }
+    if (args.max_rounds < 1 || args.max_rounds > 3) {
+        return fail("--max-rounds must be an integer from 1 to 3");
     }
 
     const std::string run_id = new_run_id();
@@ -374,6 +388,8 @@ int main(int argc, char** argv) {
         {"ok", true},
         {"runId", run_id},
         {"status", run_status},
+        {"round", 1},
+        {"maxRounds", args.max_rounds},
         {"projectPath", args.project},
         {"projectRoot", project_directory(args.project)},
         {"sessionId", context.value.value("sessionId", std::string{})},
@@ -407,6 +423,8 @@ int main(int argc, char** argv) {
                      {"ok", true},
                      {"mode", "run-state"},
                      {"status", run_status},
+                     {"round", 1},
+                     {"maxRounds", args.max_rounds},
                      {"runId", run_id},
                      {"runDirectory", fs::absolute(run_dir).string()},
                      {"sessionId", session_id},
