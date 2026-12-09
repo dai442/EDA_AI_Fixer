@@ -1,2 +1,276 @@
 # EDA_AI_Fixer
-C++ implemented autonomous DRC repair Agent for JLC EDA. Automatically run DRC, plan fix strategy via LLM function-call, verify and iterate based on lceda-cli. 嘉立创EDA自主DRC修复Agent，基于C++、lceda-cli实现诊断-修复-校验迭代闭环
+
+可验证、可回滚的嘉立创 EDA DRC/ERC 分级修复 Agent。
+
+EDA_AI_Fixer is a safety-oriented agent prototype for inspecting and repairing
+EasyEDA Pro projects. The LLM proposes structured actions; deterministic C++
+tools execute only policy-approved changes and verify the result.
+
+> 当前版本是阶段性原型。项目主动限制自动修改范围，不承诺自动修复所有
+> DRC/ERC 问题，也不允许大模型直接改写工程文件。
+
+## 项目目标
+
+原理图完成后，DRC/ERC 问题排查和重复修改成本较高。项目通过以下闭环降低修复风险：
+
+```text
+检测问题
+  -> 风险分级
+  -> 结构化计划
+  -> 人工审批（仅电气问题）
+  -> 官方 API 执行
+  -> 原生 DRC / 属性回读
+  -> 哈希比较
+  -> 失败恢复
+```
+
+大模型只输出带目标和动作的结构化计划，不直接编辑 `.eprj3`、`.esch2` 或画布数据。
+
+## 已实现能力
+
+| 模块 | 当前能力 |
+| --- | --- |
+| 统一入口 | `eda-fixer` 命令行 |
+| 工程读取 | 查询元件、属性、引脚和原理图图页 |
+| 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
+| 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
+| Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
+| 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
+| 位号修改 | 冲突检查、格式检查、修改和回读 |
+| 审批门禁 | 仅允许策略白名单中的动作 |
+| NC 修复 | 对已批准的悬空引脚设置 `noConnected` |
+| 验证 | 对比执行前后的原生 DRC 结果和引脚状态 |
+| 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
+| 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
+
+## 安全策略
+
+| 等级 | 当前处理 |
+| --- | --- |
+| Auto | 重复/未分配位号等可证明唯一的机械问题 |
+| Confirm | 悬空引脚、悬空导线、缺失或无法推断的元件属性 |
+| Suggest | 缺失去耦电容、孤立器件 |
+| Refuse | 未知问题、动作不在白名单或无法证明唯一安全结果 |
+
+默认流程只检测和规划。执行电气修改必须先生成审批记录，再使用 `--apply`。
+
+## 构建
+
+推荐环境：Ubuntu / WSL2、CMake 3.20+、支持 C++17 的 GCC。
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake libssl-dev
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+```
+
+构建产物：
+
+```text
+build/eda-fixer
+build/detect
+build/inspect
+build/set_value
+build/rename_designator
+build/propose
+build/plan
+build/approve
+build/apply_plan
+build/snapshot
+```
+
+## 环境变量
+
+```bash
+# 可选：自定义嘉立创 EDA CLI 路径
+export EDA_CLI='/mnt/d/Users/<user>/AppData/Local/Programs/lceda-pro/lceda-pro.exe'
+
+# 仅 Function Calling 示例需要，不要把密钥写入源码或提交仓库
+export DEEPSEEK_API_KEY='<your-key>'
+```
+
+## 使用流程
+
+### 1. 打开工程并获取会话
+
+```bash
+"$EDA_CLI" open --path '/path/to/project/project.eprj3' | cat
+```
+
+后续命令需要返回的 `sessionId`，以及工程、原理图和图页名称。
+
+### 2. 检测元件和原生 DRC
+
+```bash
+./build/eda-fixer detect \
+  --session '<session-id>' \
+  --project-id '<project-uuid>' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  > /tmp/eda-detect.json
+```
+
+输出包含：
+
+- 元件位号、Value、图元 ID；
+- 原生 DRC 规则和涉及的图元；
+- 每个问题的风险策略；
+- `autoRepairable` 和 `requiresHumanApproval`。
+
+### 3. 生成分级计划
+
+```bash
+./build/eda-fixer plan \
+  --input /tmp/eda-detect.json \
+  > /tmp/eda-plan.json
+```
+
+电气问题会返回 `awaiting_approval`，不会被自动执行。
+
+### 4. 人工批准
+
+```bash
+./build/eda-fixer approve \
+  --input /tmp/eda-plan.json \
+  --issue-id 'issue-2' \
+  --action 'set_no_connect' \
+  --output /tmp/eda-approved-plan.json \
+  --note 'R1 pin 1 should be intentionally unconnected'
+```
+
+审批命令只记录决定，不修改工程。
+
+### 5. 执行已批准计划
+
+先预览：
+
+```bash
+./build/eda-fixer apply-plan \
+  --plan /tmp/eda-approved-plan.json \
+  --session '<session-id>' \
+  --project-id '<project-uuid>' \
+  --schematic 'Schematic1' \
+  --page 'P1'
+```
+
+确认无误后执行：
+
+```bash
+./build/eda-fixer apply-plan \
+  --plan /tmp/eda-approved-plan.json \
+  --session '<session-id>' \
+  --project-id '<project-uuid>' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --apply
+```
+
+执行器会重新运行原生 DRC，并回读目标引脚 NC 状态。
+
+### 6. 创建快照
+
+```bash
+./build/eda-fixer snapshot create \
+  --project '/path/to/project' \
+  --target '/path/to/project-snapshot'
+```
+
+### 7. 比较差异
+
+```bash
+./build/eda-fixer snapshot compare \
+  --project '/path/to/project' \
+  --root '/path/to/project-snapshot'
+```
+
+### 8. 恢复
+
+恢复前必须关闭编辑器会话并停止服务。
+
+```bash
+"$EDA_CLI" session close --session '<session-id>' --destroy | cat
+"$EDA_CLI" stop | cat
+```
+
+先预览：
+
+```bash
+./build/eda-fixer snapshot restore \
+  --project '/path/to/project' \
+  --root '/path/to/project-snapshot' \
+  --rescue '/path/to/project-rescue'
+```
+
+确认后执行：
+
+```bash
+./build/eda-fixer snapshot restore \
+  --project '/path/to/project' \
+  --root '/path/to/project-snapshot' \
+  --rescue '/path/to/project-rescue' \
+  --apply
+```
+
+恢复器会先把当前工程整体移动到 rescue 目录，再重建快照内容并校验哈希。
+
+## LLM 属性修改示例
+
+`propose` 使用 Function Calling 生成受限 `set_property` 计划：
+
+```bash
+./build/eda-fixer propose \
+  --session '<session-id>' \
+  --project-id '<project-uuid>' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --designator 'R1' \
+  --request 'Change R1 Value to 1K'
+```
+
+默认仅输出计划。增加 `--apply` 才会修改并进行持久化和回读验证。
+
+## 已验证场景
+
+- 使用官方 CLI 打开 `.eprj3` 工程；
+- 读取元件属性和引脚；
+- 修改 Value 并等待落盘；
+- Function Calling 生成 `set_property` 计划；
+- 修改位号并检测冲突；
+- 运行原生 DRC；
+- 将已批准悬空引脚设置为 NC；
+- DRC 目标错误从 `CHECKFLOATPIN` 消失；
+- 创建 SHA-256 快照、检测文件差异并完整恢复；
+- 恢复后重新打开工程确认 Value 回到基线。
+
+## 当前限制
+
+- 重复位号、未分配位号检测和位号重命名工具已存在，但尚未整合为全自动状态机。
+- 去耦电容与孤立器件目前只有策略占位，尚未实现完整检测。
+- 电气动作执行器当前只支持 `set_no_connect`。
+- Agent 尚未实现完整的自动重试和“DRC 变差即回滚”总控。
+- Function Calling 目前仅完成 DeepSeek 实测，不声明其它厂商兼容。
+- 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
+- 尚无 Web 审批界面和完整指标看板。
+
+## 下一阶段
+
+1. 将检测、计划、审批和执行整合为单命令事务流程。
+2. 实现重复位号自动修复和最大 3 轮复测。
+3. 接入 DRC 基线门禁，指标变差时自动恢复。
+4. 实现去耦缺失和孤立器件的只读诊断。
+5. 增加 3 个可复现测试工程和异常用例。
+6. 完成 OpenAI-compatible 多模型对比。
+7. 增加本地审批面板、报告和演示视频。
+
+## 安全说明
+
+- 禁止将 API Key、SSH 私钥、本地配置和编译产物提交到仓库。
+- 快照创建和恢复使用 SHA-256 校验。
+- 恢复操作必须显式传入 `--apply`。
+- 电气动作必须在上层计划中存在有效审批记录。
+
+## License
+
+MIT
