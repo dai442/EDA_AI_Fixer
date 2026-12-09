@@ -1,0 +1,323 @@
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <sys/wait.h>
+
+#include "json.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+struct Arguments {
+    std::string cli =
+        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string project;
+    std::string schematic;
+    std::string page;
+    std::string runs_root = "runs";
+};
+
+struct ProcessResult {
+    int exit_code = -1;
+    std::string raw;
+    json value;
+};
+
+void usage() {
+    std::cout
+        << "Usage:\n"
+        << "  run --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
+        << "      [--runs-root DIR] [--cli PATH]\n";
+}
+
+bool read_argument(int argc, char** argv, int& index,
+                   std::string& destination) {
+    if (index + 1 >= argc) {
+        return false;
+    }
+    destination = argv[++index];
+    return true;
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+std::string shell_quote(const std::string& value) {
+    std::string result = "'";
+    for (char ch : value) {
+        if (ch == '\'') {
+            result += "'\\''";
+        } else {
+            result += ch;
+        }
+    }
+    result += "'";
+    return result;
+}
+
+fs::path executable_directory() {
+    std::error_code error;
+    const fs::path executable = fs::read_symlink("/proc/self/exe", error);
+    return error ? fs::current_path() : executable.parent_path();
+}
+
+ProcessResult run_tool(const std::string& name,
+                       const std::vector<std::string>& arguments) {
+    const fs::path executable = executable_directory() / name;
+    std::ostringstream command;
+    command << shell_quote(executable.string());
+    for (const std::string& argument : arguments) {
+        command << ' ' << shell_quote(argument);
+    }
+    command << " 2>&1";
+
+    ProcessResult result;
+    FILE* pipe = popen(command.str().c_str(), "r");
+    if (pipe == nullptr) {
+        result.raw = "popen failed";
+        return result;
+    }
+
+    std::array<char, 4096> buffer{};
+    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
+        result.raw += buffer.data();
+    }
+    const int status = pclose(pipe);
+    result.exit_code =
+        WIFEXITED(status) ? WEXITSTATUS(status) : status;
+
+    const std::size_t start = result.raw.find('{');
+    const std::size_t end = result.raw.rfind('}');
+    if (start != std::string::npos && end != std::string::npos &&
+        end >= start) {
+        try {
+            result.value =
+                json::parse(result.raw.substr(start, end - start + 1));
+        } catch (const std::exception&) {
+            result.value = nullptr;
+        }
+    }
+    return result;
+}
+
+std::string new_run_id() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto millis =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+    std::random_device random;
+    std::mt19937_64 generator(random());
+
+    std::ostringstream output;
+    output << millis << '-' << std::hex << std::setw(8)
+           << std::setfill('0') << (generator() & 0xffffffffU);
+    return output.str();
+}
+
+bool write_json_file(const fs::path& path, const json& value) {
+    std::ofstream output(path, std::ios::binary);
+    if (!output) {
+        return false;
+    }
+    output << value.dump(2) << '\n';
+    return true;
+}
+
+void append_trace(const fs::path& path, const json& entry) {
+    std::ofstream output(path, std::ios::app);
+    if (output) {
+        output << entry.dump() << '\n';
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Arguments args;
+
+    if (const char* cli = std::getenv("EDA_CLI")) {
+        args.cli = cli;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--help") {
+            usage();
+            return 0;
+        }
+
+        bool parsed = true;
+        if (option == "--cli") {
+            parsed = read_argument(argc, argv, i, args.cli);
+        } else if (option == "--project") {
+            parsed = read_argument(argc, argv, i, args.project);
+        } else if (option == "--schematic") {
+            parsed = read_argument(argc, argv, i, args.schematic);
+        } else if (option == "--page") {
+            parsed = read_argument(argc, argv, i, args.page);
+        } else if (option == "--runs-root") {
+            parsed = read_argument(argc, argv, i, args.runs_root);
+        } else {
+            return fail("Unknown option: " + option);
+        }
+
+        if (!parsed) {
+            return fail("Missing value for " + option);
+        }
+    }
+
+    if (args.project.empty()) {
+        usage();
+        return 2;
+    }
+
+    const std::string run_id = new_run_id();
+    const fs::path run_dir = fs::path(args.runs_root) / run_id;
+    std::error_code directory_error;
+    fs::create_directories(run_dir, directory_error);
+    if (directory_error) {
+        return fail("Cannot create run directory: " +
+                    directory_error.message());
+    }
+    const fs::path trace_path = run_dir / "trace.jsonl";
+
+    std::vector<std::string> context_arguments = {
+        "--project", args.project, "--cli", args.cli,
+    };
+    if (!args.schematic.empty()) {
+        context_arguments.push_back("--schematic");
+        context_arguments.push_back(args.schematic);
+    }
+    if (!args.page.empty()) {
+        context_arguments.push_back("--page");
+        context_arguments.push_back(args.page);
+    }
+
+    const auto context_start = std::chrono::steady_clock::now();
+    const ProcessResult context =
+        run_tool("context", context_arguments);
+    const auto context_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() -
+                                context_start)
+                                .count();
+    if (context.exit_code != 0 || !context.value.is_object() ||
+        !context.value.value("ok", false)) {
+        std::cerr << context.raw << '\n';
+        append_trace(trace_path,
+                     {{"step", "context"},
+                      {"ok", false},
+                      {"durationMs", context_ms}});
+        return fail("Context resolution failed");
+    }
+
+    if (!write_json_file(run_dir / "context.json", context.value)) {
+        return fail("Cannot write context artifact");
+    }
+    append_trace(trace_path,
+                 {{"step", "context"},
+                  {"ok", true},
+                  {"durationMs", context_ms},
+                  {"artifact", "context.json"}});
+
+    const std::string session_id =
+        context.value.value("sessionId", std::string{});
+    const std::string project_id =
+        context.value.value("projectId", std::string{});
+    const std::string schematic =
+        context.value.value("schematicName", std::string{});
+    const std::string page =
+        context.value.value("pageName", std::string{});
+
+    const std::vector<std::string> document_arguments = {
+        "--session", session_id, "--project-id", project_id,
+        "--schematic", schematic, "--page", page,
+        "--cli", args.cli,
+    };
+
+    const auto detect_start = std::chrono::steady_clock::now();
+    const ProcessResult detect = run_tool("detect", document_arguments);
+    const auto detect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - detect_start)
+                               .count();
+    if (detect.exit_code != 0 || !detect.value.is_object() ||
+        !detect.value.value("ok", false)) {
+        std::cerr << detect.raw << '\n';
+        append_trace(trace_path,
+                     {{"step", "detect"},
+                      {"ok", false},
+                      {"durationMs", detect_ms}});
+        return fail("Detection failed");
+    }
+
+    if (!write_json_file(run_dir / "round-1-detect.json", detect.value)) {
+        return fail("Cannot write detection artifact");
+    }
+    append_trace(trace_path,
+                 {{"step", "detect"},
+                  {"ok", true},
+                  {"durationMs", detect_ms},
+                  {"artifact", "round-1-detect.json"}});
+
+    const auto plan_start = std::chrono::steady_clock::now();
+    const ProcessResult plan = run_tool(
+        "plan", {"--input", (run_dir / "round-1-detect.json").string()});
+    const auto plan_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - plan_start)
+                             .count();
+    if (plan.exit_code != 0 || !plan.value.is_object() ||
+        !plan.value.value("ok", false)) {
+        std::cerr << plan.raw << '\n';
+        append_trace(trace_path,
+                     {{"step", "plan"},
+                      {"ok", false},
+                      {"durationMs", plan_ms}});
+        return fail("Planning failed");
+    }
+
+    if (!write_json_file(run_dir / "round-1-plan.json", plan.value)) {
+        return fail("Cannot write plan artifact");
+    }
+    append_trace(trace_path,
+                 {{"step", "plan"},
+                  {"ok", true},
+                  {"durationMs", plan_ms},
+                  {"artifact", "round-1-plan.json"}});
+
+    std::cout << json({
+                     {"ok", true},
+                     {"mode", "plan-only"},
+                     {"runId", run_id},
+                     {"runDirectory", fs::absolute(run_dir).string()},
+                     {"sessionId", session_id},
+                     {"projectId", project_id},
+                     {"schematicName", schematic},
+                     {"pageName", page},
+                     {"detectSummary", detect.value.value(
+                                           "summary", json::object())},
+                     {"planSummary", plan.value.value(
+                                         "summary", json::object())},
+                     {"sessionLeftOpen", true},
+                     {"artifacts",
+                      {
+                          {"context", "context.json"},
+                          {"detect", "round-1-detect.json"},
+                          {"plan", "round-1-plan.json"},
+                          {"trace", "trace.jsonl"},
+                      }},
+                 }).dump(2)
+              << '\n';
+    return 0;
+}

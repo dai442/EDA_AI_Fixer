@@ -13,6 +13,7 @@ void usage() {
         << "EDA_AI_Fixer\n\n"
         << "Usage:\n"
         << "  eda-fixer context [context options]\n"
+        << "  eda-fixer run     [run options]\n"
         << "  eda-fixer detect  [detect options]\n"
         << "  eda-fixer inspect [inspect options]\n"
         << "  eda-fixer set-value [set_value options]\n"
@@ -47,6 +48,7 @@ int main(int argc, char** argv) {
 
     const std::map<std::string, std::string> commands = {
         {"context", "context"},
+        {"run", "run"},
         {"detect", "detect"},
         {"inspect", "inspect"},
         {"set-value", "set_value"},

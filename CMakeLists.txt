@@ -101,3 +101,8 @@ target_include_directories(
   context
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(run src/run.cpp)
+target_include_directories(
+  run
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
