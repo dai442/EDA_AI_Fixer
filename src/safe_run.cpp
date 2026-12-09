@@ -171,10 +171,10 @@ int recover(const Arguments& args) {
                  "--destroy"},
                 true);
     run_command(fs::path(args.cli), {"stop"}, true);
-    std::this_thread::sleep_for(std::chrono::seconds(2));
+    std::this_thread::sleep_for(std::chrono::seconds(5));
 
     ProcessResult restore;
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
         restore = run_tool(
             "snapshot",
             {"restore", "--project", args.project_path, "--root",
@@ -182,7 +182,7 @@ int recover(const Arguments& args) {
         if (restore.exit_code == 0) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        std::this_thread::sleep_for(std::chrono::seconds(3));
     }
     if (restore.exit_code != 0) {
         std::cerr << restore.raw << '\n';

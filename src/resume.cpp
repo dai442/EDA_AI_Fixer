@@ -104,7 +104,12 @@ ProcessResult run_tool(const std::string& name,
     result.exit_code =
         WIFEXITED(status) ? WEXITSTATUS(status) : status;
 
-    const std::size_t start = result.raw.find('{');
+    std::size_t start = result.raw.rfind("\n{");
+    if (start != std::string::npos) {
+        ++start;
+    } else {
+        start = result.raw.find('{');
+    }
     const std::size_t end = result.raw.rfind('}');
     if (start != std::string::npos && end != std::string::npos &&
         end >= start) {
@@ -310,8 +315,16 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    const fs::path project_root =
+        state.value("projectRoot", std::string{});
+    if (project_root.empty()) {
+        return fail("Run state has no project root");
+    }
     const fs::path rescue =
-        run_dir / ("rescue-" + timestamp_suffix());
+        project_root.parent_path() /
+        (project_root.filename().string() + "-rescue-" +
+         state.value("runId", std::string("run")) + "-" +
+         timestamp_suffix());
     const std::vector<std::string> safe_arguments = {
         "--plan", plan_path.string(),
         "--session", state.value("sessionId", std::string{}),

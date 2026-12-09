@@ -176,6 +176,17 @@ int main(int argc, char** argv) {
                 approved_actions.push_back(action);
                 continue;
             }
+            if (selected_action == "remove_dangling_wire") {
+                if (!action.contains("primitiveIds") ||
+                    !action["primitiveIds"].is_array() ||
+                    action["primitiveIds"].size() != 1 ||
+                    !action["primitiveIds"][0].is_string()) {
+                    return fail(
+                        "Remove-wire action must target exactly one wire ID");
+                }
+                approved_actions.push_back(action);
+                continue;
+            }
             if (selected_action == "rename_designator") {
                 static const std::regex designator_pattern(
                     "^[A-Za-z]+[0-9]+$");
@@ -289,6 +300,20 @@ int main(int argc, char** argv) {
             "    continue; "
             "  } "
             "  if (action.selectedAction !== 'set_no_connect') { "
+            "    if (action.selectedAction === 'remove_dangling_wire') { "
+            "      const wireIds = action.primitiveIds || []; "
+            "      if (wireIds.length !== 1) { "
+            "        updates.push({issueId: action.issueId, ok: false, "
+            "error: 'expected exactly one wire ID'}); continue; "
+            "      } "
+            "      const removed = await "
+            "eda.sch_SourcePrimitiveWire.remove({"
+            "        ...identity, primitiveId: wireIds[0]"
+            "      }); "
+            "      updates.push({issueId: action.issueId, ok: removed.ok, "
+            "wireId: wireIds[0], error: removed.ok ? null : removed.error}); "
+            "      continue; "
+            "    } "
             "    updates.push({issueId: action.issueId, ok: false, "
             "error: 'unsupported action'}); continue; "
             "  } "
@@ -359,10 +384,17 @@ int main(int argc, char** argv) {
             "  designatorStates[action.targetPrimitiveId] = "
             "current.ok && current.value ? current.value.designator : null; "
             "} "
+            "const removedStates = {}; "
+            "for (const action of actions.filter("
+            "a => a.selectedAction === 'remove_dangling_wire')) { "
+            "  const wireId = action.primitiveIds[0]; "
+            "  removedStates[wireId] = "
+            "(await eda.sch_PrimitiveWire.get(wireId)) === undefined; "
+            "} "
             "return {tabId, beforeConsistent, afterConsistent, "
             "saved, beforeDrc, afterDrc, persisted, updates, "
-            "pinStates, designatorStates, beforeNetlist, afterNetlist, "
-            "actionTargets};";
+            "pinStates, designatorStates, removedStates, beforeNetlist, "
+            "afterNetlist, actionTargets};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -439,6 +471,25 @@ int main(int argc, char** argv) {
                     result["designatorStates"].contains(target) &&
                     result["designatorStates"][target] ==
                         action["proposedDesignator"];
+            }
+        }
+
+        bool all_removed = true;
+        if (!result.contains("removedStates") ||
+            !result["removedStates"].is_object()) {
+            all_removed = false;
+        } else {
+            for (const json& action : approved_actions) {
+                if (action.value("selectedAction", std::string{}) !=
+                    "remove_dangling_wire") {
+                    continue;
+                }
+                const std::string wire_id =
+                    action["primitiveIds"][0].get<std::string>();
+                all_removed =
+                    all_removed &&
+                    result["removedStates"].contains(wire_id) &&
+                    result["removedStates"][wire_id] == true;
             }
         }
 
@@ -531,7 +582,7 @@ int main(int argc, char** argv) {
         final_result["netlistVerification"] = netlist_verification;
         std::cout << final_result.dump(2) << '\n';
         if (!all_updated || !all_no_connect || !all_renamed ||
-            !netlist_ok) {
+            !all_removed || !netlist_ok) {
             return fail("Post-execution pin verification failed");
         }
         return 0;
