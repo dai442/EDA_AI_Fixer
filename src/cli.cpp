@@ -17,6 +17,7 @@ void usage() {
         << "  eda-fixer set-value [set_value options]\n"
         << "  eda-fixer rename  [rename options]\n"
         << "  eda-fixer propose [propose options]\n"
+        << "  eda-fixer plan    [plan options]\n"
         << "  eda-fixer snapshot [snapshot command]\n\n"
         << "Run '<command> --help' for command-specific options.\n";
 }
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
         {"set-value", "set_value"},
         {"rename", "rename_designator"},
         {"propose", "propose"},
+        {"plan", "plan"},
         {"snapshot", "snapshot"},
     };
 

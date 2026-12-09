@@ -62,3 +62,8 @@ target_include_directories(
 )
 target_link_libraries(snapshot PRIVATE OpenSSL::Crypto)
 add_executable(eda-fixer src/cli.cpp)
+add_executable(plan src/plan.cpp src/policy.cpp)
+target_include_directories(
+  plan
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
