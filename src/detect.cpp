@@ -6,6 +6,7 @@
 
 #include "eda_api.hpp"
 #include "json.hpp"
+#include "policy.hpp"
 
 namespace {
 
@@ -326,6 +327,19 @@ int main(int argc, char** argv) {
                 ++drc_issue_count;
             }
         }
+    }
+
+    for (json& item : issues) {
+        const eda_fixer::PolicyDecision decision =
+            eda_fixer::classify_issue(
+                item.value("code", std::string("UNKNOWN")));
+        item["policy"] = {
+            {"level", eda_fixer::risk_level_name(decision.level)},
+            {"autoRepairable", decision.auto_repairable},
+            {"requiresHumanApproval", decision.requires_human_approval},
+            {"allowedActions", decision.allowed_actions},
+            {"reason", decision.reason},
+        };
     }
 
     std::cout << json({

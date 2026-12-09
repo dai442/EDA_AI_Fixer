@@ -38,11 +38,14 @@ target_link_libraries(
   propose
   PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto
 )
-add_executable(detect src/detect.cpp src/eda_api.cpp)
-target_include_directories(
+
+add_executable(
   detect
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+  src/detect.cpp
+  src/eda_api.cpp
+  src/policy.cpp
 )
+
 add_executable(
   rename_designator
   src/rename_designator.cpp
