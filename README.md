@@ -38,8 +38,10 @@ tools execute only policy-approved changes and verify the result.
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
 | 位号修改 | 冲突检查、格式检查、修改和回读 |
 | 审批门禁 | 仅允许策略白名单中的动作 |
+| 审批绑定 | 绑定快照哈希、计划哈希、DRC 指纹和过期时间 |
 | NC 修复 | 对已批准的悬空引脚设置 `noConnected` |
-| 验证 | 对比执行前后的原生 DRC 结果和引脚状态 |
+| DRC 回归 | 使用稳定指纹比较 resolved/persisting/introduced |
+| 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
 
@@ -142,6 +144,15 @@ export DEEPSEEK_API_KEY='<your-key>'
 
 审批命令只记录决定，不修改工程。
 
+审批记录会绑定：
+
+- 快照清单 SHA-256；
+- 规范化 RepairPlan 哈希；
+- 目标 DRC 指纹；
+- 24 小时过期时间。
+
+计划、目标或快照发生变化后，旧审批会被拒绝执行。
+
 ### 5. 执行已批准计划
 
 先预览：
@@ -168,6 +179,38 @@ export DEEPSEEK_API_KEY='<your-key>'
 ```
 
 执行器会重新运行原生 DRC，并回读目标引脚 NC 状态。
+
+### 5.1 事务式安全执行
+
+`safe-run` 校验工程与快照一致后，执行已批准计划，并比较 DRC 指纹：
+
+```text
+resolved    已解决的问题
+persisting  仍存在的问题
+introduced  新引入的问题
+```
+
+成功条件：
+
+- 目标 DRC 指纹必须消失；
+- `introduced` 必须为空；
+- 文档必须显式保存并完成持久化；
+- 工程文件哈希必须发生变化。
+
+```bash
+./build/eda-fixer safe-run \
+  --plan /tmp/eda-approved-plan.json \
+  --session '<session-id>' \
+  --project-id '<project-uuid>' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --project-path '/path/to/project' \
+  --snapshot-root '/path/to/project-snapshot' \
+  --rescue '/path/to/project-rescue' \
+  --apply
+```
+
+执行失败或出现新增 DRC 时，总控会关闭会话、停止服务、恢复快照并再次校验。
 
 ### 6. 创建快照
 
@@ -249,14 +292,14 @@ export DEEPSEEK_API_KEY='<your-key>'
 - 重复位号、未分配位号检测和位号重命名工具已存在，但尚未整合为全自动状态机。
 - 去耦电容与孤立器件目前只有策略占位，尚未实现完整检测。
 - 电气动作执行器当前只支持 `set_no_connect`。
-- Agent 尚未实现完整的自动重试和“DRC 变差即回滚”总控。
+- `safe-run` 已实现单轮 DRC 指纹门禁和失败恢复，尚未实现多轮自动规划。
 - Function Calling 目前仅完成 DeepSeek 实测，不声明其它厂商兼容。
 - 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
 - 尚无 Web 审批界面和完整指标看板。
 
 ## 下一阶段
 
-1. 将检测、计划、审批和执行整合为单命令事务流程。
+1. 将工程、会话 ID 和配置自动发现整合进单命令流程。
 2. 实现重复位号自动修复和最大 3 轮复测。
 3. 接入 DRC 基线门禁，指标变差时自动恢复。
 4. 实现去耦缺失和孤立器件的只读诊断。

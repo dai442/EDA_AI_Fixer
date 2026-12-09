@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 
+#include "approval.hpp"
 #include "json.hpp"
 #include "policy.hpp"
 
@@ -21,6 +22,7 @@ struct Arguments {
     std::string issue_id;
     std::string action;
     std::string note;
+    std::string snapshot_root;
 };
 
 void usage() {
@@ -28,7 +30,7 @@ void usage() {
         << "Usage:\n"
         << "  approve --input PLAN_JSON --issue-id ID \\\n"
         << "          --action ACTION --output APPROVED_JSON \\\n"
-        << "          [--note TEXT]\n";
+        << "          --snapshot-root DIR [--note TEXT]\n";
 }
 
 int fail(const std::string& message) {
@@ -77,13 +79,16 @@ int main(int argc, char** argv) {
             args.action = value;
         } else if (option == "--note") {
             args.note = value;
+        } else if (option == "--snapshot-root") {
+            args.snapshot_root = value;
         } else {
             return fail("Unknown option: " + option);
         }
     }
 
     if (args.input.empty() || args.output.empty() ||
-        args.issue_id.empty() || args.action.empty()) {
+        args.issue_id.empty() || args.action.empty() ||
+        args.snapshot_root.empty()) {
         usage();
         return 2;
     }
@@ -129,6 +134,9 @@ int main(int argc, char** argv) {
             "awaiting_approval") {
             return fail("Issue is not awaiting approval");
         }
+        if (selected->value("fingerprint", std::string{}).empty()) {
+            return fail("Plan issue has no DRC fingerprint");
+        }
 
         (*selected)["selectedAction"] = args.action;
         (*selected)["status"] = "approved";
@@ -137,8 +145,20 @@ int main(int argc, char** argv) {
             {"approvalId", approval_id()},
             {"action", args.action},
             {"note", args.note},
+            {"issueFingerprint",
+             selected->value("fingerprint", std::string{})},
+            {"planHash", eda_fixer::canonical_plan_hash(plan)},
+            {"snapshotHash",
+             eda_fixer::snapshot_manifest_hash(args.snapshot_root)},
             {"approvedAtUnix",
-             std::chrono::system_clock::now().time_since_epoch().count()},
+             std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count()},
+            {"expiresAtUnix",
+             std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                     .count() +
+                 86400},
         };
 
         std::ofstream output(args.output, std::ios::binary);

@@ -67,20 +67,29 @@ target_include_directories(
   plan
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-add_executable(approve src/approve.cpp src/policy.cpp)
+add_executable(
+  approve
+  src/approve.cpp
+  src/policy.cpp
+  src/approval.cpp
+)
 target_include_directories(
   approve
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_link_libraries(approve PRIVATE OpenSSL::Crypto)
+
 add_executable(
   apply_plan
   src/apply_plan.cpp
   src/eda_api.cpp
+  src/approval.cpp
 )
 target_include_directories(
   apply_plan
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_link_libraries(apply_plan PRIVATE OpenSSL::Crypto)
 add_executable(safe_run src/safe_run.cpp)
 target_include_directories(
   safe_run

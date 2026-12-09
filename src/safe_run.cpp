@@ -305,7 +305,8 @@ int main(int argc, char** argv) {
         "--plan",       args.plan,       "--session",
         args.session,   "--project-id",  args.project_id,
         "--schematic",  args.schematic,  "--page",
-        args.page,      "--cli",         args.cli,
+        args.page,      "--snapshot-root", args.snapshot_root,
+        "--cli",        args.cli,
     };
     if (args.apply) {
         apply_arguments.push_back("--apply");

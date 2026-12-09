@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string>
 
+#include "approval.hpp"
 #include "eda_api.hpp"
 #include "json.hpp"
 
@@ -18,6 +19,7 @@ struct Arguments {
     std::string schematic;
     std::string page;
     std::string plan;
+    std::string snapshot_root;
     bool apply = false;
 };
 
@@ -26,6 +28,7 @@ void usage() {
         << "Usage:\n"
         << "  apply-plan --plan APPROVED_JSON --session ID \\\n"
         << "             --project-id ID --schematic NAME --page NAME \\\n"
+        << "             --snapshot-root DIR \\\n"
         << "             [--apply] [--cli PATH]\n";
 }
 
@@ -77,6 +80,8 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.page);
         } else if (option == "--plan") {
             parsed = read_argument(argc, argv, i, args.plan);
+        } else if (option == "--snapshot-root") {
+            parsed = read_argument(argc, argv, i, args.snapshot_root);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -88,7 +93,7 @@ int main(int argc, char** argv) {
 
     if (args.session.empty() || args.project_id.empty() ||
         args.schematic.empty() || args.page.empty() ||
-        args.plan.empty()) {
+        args.plan.empty() || args.snapshot_root.empty()) {
         usage();
         return 2;
     }
@@ -114,6 +119,11 @@ int main(int argc, char** argv) {
             if (!action.contains("approval") ||
                 !action["approval"].value("approved", false)) {
                 return fail("Approved action has no valid approval record");
+            }
+            std::string approval_error;
+            if (!eda_fixer::validate_approval(
+                    action, plan, args.snapshot_root, approval_error)) {
+                return fail("Approval rejected: " + approval_error);
             }
             if (action.value("selectedAction", std::string{}) ==
                 "set_no_connect") {
