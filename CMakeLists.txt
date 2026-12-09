@@ -67,3 +67,8 @@ target_include_directories(
   plan
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(approve src/approve.cpp src/policy.cpp)
+target_include_directories(
+  approve
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)

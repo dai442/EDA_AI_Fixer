@@ -1,0 +1,163 @@
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <string>
+
+#include "json.hpp"
+#include "policy.hpp"
+
+namespace {
+
+using json = nlohmann::json;
+
+struct Arguments {
+    std::string input;
+    std::string output;
+    std::string issue_id;
+    std::string action;
+    std::string note;
+};
+
+void usage() {
+    std::cout
+        << "Usage:\n"
+        << "  approve --input PLAN_JSON --issue-id ID \\\n"
+        << "          --action ACTION --output APPROVED_JSON \\\n"
+        << "          [--note TEXT]\n";
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+std::string approval_id() {
+    const auto now = std::chrono::system_clock::now()
+                         .time_since_epoch()
+                         .count();
+    std::random_device random;
+    std::mt19937_64 generator(random());
+    const std::uint64_t nonce = generator();
+
+    std::ostringstream output;
+    output << std::hex << now << '-' << nonce;
+    return output.str();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Arguments args;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+
+        if (option == "--help") {
+            usage();
+            return 0;
+        }
+
+        if (i + 1 >= argc) {
+            return fail("Missing value for " + option);
+        }
+
+        const std::string value = argv[++i];
+        if (option == "--input") {
+            args.input = value;
+        } else if (option == "--output") {
+            args.output = value;
+        } else if (option == "--issue-id") {
+            args.issue_id = value;
+        } else if (option == "--action") {
+            args.action = value;
+        } else if (option == "--note") {
+            args.note = value;
+        } else {
+            return fail("Unknown option: " + option);
+        }
+    }
+
+    if (args.input.empty() || args.output.empty() ||
+        args.issue_id.empty() || args.action.empty()) {
+        usage();
+        return 2;
+    }
+
+    try {
+        std::ifstream input(args.input, std::ios::binary);
+        if (!input) {
+            return fail("Cannot open plan file: " + args.input);
+        }
+
+        json plan;
+        input >> plan;
+        if (!plan.value("ok", false) || !plan.contains("actions") ||
+            !plan["actions"].is_array()) {
+            return fail("Invalid plan document");
+        }
+
+        json* selected = nullptr;
+        for (json& action : plan["actions"]) {
+            if (action.value("issueId", std::string{}) == args.issue_id) {
+                selected = &action;
+                break;
+            }
+        }
+        if (selected == nullptr) {
+            return fail("Issue ID was not found in the plan");
+        }
+
+        const std::string code =
+            selected->value("code", std::string("UNKNOWN"));
+        const eda_fixer::PolicyDecision policy =
+            eda_fixer::classify_issue(code);
+
+        if (policy.level != eda_fixer::RiskLevel::Confirm) {
+            return fail("Issue does not require interactive approval");
+        }
+        if (std::find(policy.allowed_actions.begin(),
+                      policy.allowed_actions.end(),
+                      args.action) == policy.allowed_actions.end()) {
+            return fail("Requested action is not allowed by policy");
+        }
+        if (selected->value("status", std::string{}) !=
+            "awaiting_approval") {
+            return fail("Issue is not awaiting approval");
+        }
+
+        (*selected)["selectedAction"] = args.action;
+        (*selected)["status"] = "approved";
+        (*selected)["approval"] = {
+            {"approved", true},
+            {"approvalId", approval_id()},
+            {"action", args.action},
+            {"note", args.note},
+            {"approvedAtUnix",
+             std::chrono::system_clock::now().time_since_epoch().count()},
+        };
+
+        std::ofstream output(args.output, std::ios::binary);
+        if (!output) {
+            return fail("Cannot write approved plan: " + args.output);
+        }
+        output << plan.dump(2) << '\n';
+        output.close();
+
+        std::cout << json({
+                         {"ok", true},
+                         {"issueId", args.issue_id},
+                         {"action", args.action},
+                         {"output", args.output},
+                         {"approval", (*selected)["approval"]},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        return fail(std::string("Approval failed: ") + error.what());
+    }
+}
