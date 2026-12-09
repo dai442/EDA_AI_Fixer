@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -26,13 +28,18 @@ struct Arguments {
     std::string project;
     std::string target;
     std::string root;
+    std::string rescue;
+    bool apply = false;
 };
 
 void usage() {
     std::cout
         << "Usage:\n"
         << "  snapshot create --project DIR --target DIR\n"
-        << "  snapshot verify --root DIR\n";
+        << "  snapshot verify --root DIR\n"
+        << "  snapshot compare --project DIR --root DIR\n"
+        << "  snapshot restore --project DIR --root DIR \\\n"
+        << "                   --rescue DIR [--apply]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -260,6 +267,209 @@ int verify_snapshot(const Arguments& args) {
     }
 }
 
+int compare_project(const Arguments& args) {
+    const fs::path project = args.project;
+    const fs::path root = args.root;
+    const fs::path manifest_path = root / kManifestName;
+
+    if (!fs::is_directory(project) || !fs::is_directory(root) ||
+        !fs::is_regular_file(manifest_path)) {
+        return fail("Project directory, snapshot root or manifest is missing");
+    }
+
+    try {
+        std::ifstream input(manifest_path, std::ios::binary);
+        json manifest;
+        input >> manifest;
+        if (!manifest.contains("files") || !manifest["files"].is_array()) {
+            return fail("Snapshot manifest has no files list");
+        }
+
+        std::map<std::string, std::string> expected;
+        for (const json& item : manifest["files"]) {
+            const std::string relative =
+                item.value("path", std::string{});
+            if (!relative.empty()) {
+                expected[relative] =
+                    item.value("sha256", std::string{});
+            }
+        }
+
+        std::set<std::string> actual_paths;
+        json added = json::array();
+        json removed = json::array();
+        json modified = json::array();
+        std::size_t unchanged = 0;
+
+        for (const fs::path& relative : collect_files(project)) {
+            const std::string path = relative.generic_string();
+            actual_paths.insert(path);
+            const auto expected_it = expected.find(path);
+            if (expected_it == expected.end()) {
+                added.push_back(path);
+                continue;
+            }
+
+            const std::string hash = sha256_file(project / relative);
+            if (hash != expected_it->second) {
+                modified.push_back({
+                    {"path", path},
+                    {"expected", expected_it->second},
+                    {"actual", hash},
+                });
+            } else {
+                ++unchanged;
+            }
+        }
+
+        for (const auto& entry : expected) {
+            if (actual_paths.find(entry.first) == actual_paths.end()) {
+                removed.push_back(entry.first);
+            }
+        }
+
+        const bool identical = added.empty() && removed.empty() &&
+                               modified.empty();
+        std::cout << json({
+                         {"ok", true},
+                         {"command", "compare"},
+                         {"identical", identical},
+                         {"project", fs::absolute(project).string()},
+                         {"snapshot", fs::absolute(root).string()},
+                         {"unchangedFiles", unchanged},
+                         {"added", added},
+                         {"removed", removed},
+                         {"modified", modified},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        return fail(std::string("Snapshot comparison failed: ") +
+                    error.what());
+    }
+}
+
+int restore_project(const Arguments& args) {
+    const fs::path project = args.project;
+    const fs::path root = args.root;
+    const fs::path rescue = args.rescue;
+    const fs::path manifest_path = root / kManifestName;
+
+    if (!fs::is_directory(project) || !fs::is_directory(root) ||
+        !fs::is_regular_file(manifest_path)) {
+        return fail("Project directory, snapshot root or manifest is missing");
+    }
+    if (project.filename().empty()) {
+        return fail("Refusing to restore an unsafe project path");
+    }
+    if (is_within(root, project)) {
+        return fail("Snapshot root cannot be inside the project");
+    }
+    if (fs::exists(rescue)) {
+        return fail("Rescue target already exists");
+    }
+
+    try {
+        if (fs::weakly_canonical(project.parent_path()) !=
+            fs::weakly_canonical(rescue.parent_path())) {
+            return fail("Rescue directory must be a sibling of the project");
+        }
+
+        std::size_t eprj3_count = 0;
+        for (const auto& entry : fs::directory_iterator(project)) {
+            if (entry.is_regular_file() &&
+                entry.path().extension() == ".eprj3") {
+                ++eprj3_count;
+            }
+        }
+        if (eprj3_count != 1) {
+            return fail(
+                "Project directory must contain exactly one .eprj3 file");
+        }
+
+        std::ifstream manifest_input(manifest_path, std::ios::binary);
+        json manifest;
+        manifest_input >> manifest;
+        if (!manifest.contains("files") || !manifest["files"].is_array()) {
+            return fail("Snapshot manifest has no files list");
+        }
+
+        json snapshot_problems = json::array();
+        for (const json& item : manifest["files"]) {
+            const std::string relative =
+                item.value("path", std::string{});
+            const fs::path file = root / fs::path(relative);
+            if (relative.empty() || !fs::is_regular_file(file) ||
+                sha256_file(file) !=
+                    item.value("sha256", std::string{})) {
+                snapshot_problems.push_back(relative);
+            }
+        }
+        if (!snapshot_problems.empty()) {
+            std::cerr << snapshot_problems.dump(2) << '\n';
+            return fail("Snapshot failed verification; restore refused");
+        }
+
+        if (!args.apply) {
+            std::cout << json({
+                             {"ok", true},
+                             {"command", "restore"},
+                             {"dryRun", true},
+                             {"project", fs::absolute(project).string()},
+                             {"snapshot", fs::absolute(root).string()},
+                             {"rescue", fs::absolute(rescue).string()},
+                             {"message",
+                              "Close the EDA session, then rerun with --apply"},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        }
+
+        bool moved = false;
+        try {
+            fs::rename(project, rescue);
+            moved = true;
+            fs::create_directories(project);
+
+            for (const auto& entry : fs::directory_iterator(root)) {
+                if (entry.path().filename() == kManifestName) {
+                    continue;
+                }
+                fs::copy(entry.path(), project / entry.path().filename(),
+                         fs::copy_options::recursive |
+                             fs::copy_options::copy_symlinks);
+            }
+
+            const json restored = build_manifest(project);
+            if (restored["files"] != manifest["files"]) {
+                throw std::runtime_error(
+                    "restored project hashes do not match the snapshot");
+            }
+
+            std::cout << json({
+                             {"ok", true},
+                             {"command", "restore"},
+                             {"project", fs::absolute(project).string()},
+                             {"snapshot", fs::absolute(root).string()},
+                             {"rescue", fs::absolute(rescue).string()},
+                             {"verifiedFiles", restored["fileCount"]},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        } catch (...) {
+            if (moved) {
+                std::error_code remove_error;
+                fs::remove_all(project, remove_error);
+                std::error_code rename_error;
+                fs::rename(rescue, project, rename_error);
+            }
+            throw;
+        }
+    } catch (const std::exception& error) {
+        return fail(std::string("Snapshot restore failed: ") + error.what());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -278,12 +488,16 @@ int main(int argc, char** argv) {
         if (option == "--help") {
             usage();
             return 0;
+        } else if (option == "--apply") {
+            args.apply = true;
         } else if (option == "--project") {
             parsed = read_argument(argc, argv, i, args.project);
         } else if (option == "--target") {
             parsed = read_argument(argc, argv, i, args.target);
         } else if (option == "--root") {
             parsed = read_argument(argc, argv, i, args.root);
+        } else if (option == "--rescue") {
+            parsed = read_argument(argc, argv, i, args.rescue);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -306,6 +520,21 @@ int main(int argc, char** argv) {
             return 2;
         }
         return verify_snapshot(args);
+    }
+    if (args.command == "compare") {
+        if (args.project.empty() || args.root.empty()) {
+            usage();
+            return 2;
+        }
+        return compare_project(args);
+    }
+    if (args.command == "restore") {
+        if (args.project.empty() || args.root.empty() ||
+            args.rescue.empty()) {
+            usage();
+            return 2;
+        }
+        return restore_project(args);
     }
 
     usage();
