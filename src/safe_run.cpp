@@ -3,7 +3,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -12,6 +14,7 @@
 #include <sys/wait.h>
 
 #include "json.hpp"
+#include "drc_fingerprint.hpp"
 
 namespace {
 
@@ -133,6 +136,33 @@ std::size_t drc_count(const json& result) {
     return result["afterDrc"].size();
 }
 
+std::map<std::string, json> fingerprint_map(const json& drc) {
+    std::map<std::string, json> result;
+    if (!drc.is_array()) {
+        return result;
+    }
+    for (const json& item : drc) {
+        result[eda_fixer::drc_fingerprint(item)] = item;
+    }
+    return result;
+}
+
+bool contains_target_primitive(const std::map<std::string, json>& drc,
+                               const std::string& target_id) {
+    for (const auto& entry : drc) {
+        if (!entry.second.contains("primitives") ||
+            !entry.second["primitives"].is_array()) {
+            continue;
+        }
+        for (const json& primitive : entry.second["primitives"]) {
+            if (primitive.value("primitiveId", std::string{}) == target_id) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int recover(const Arguments& args) {
     std::cerr << "Verification failed; starting recovery\n";
 
@@ -243,6 +273,25 @@ int main(int argc, char** argv) {
         return fail("Rescue directory already exists");
     }
 
+    std::ifstream plan_input(args.plan, std::ios::binary);
+    json plan_document;
+    plan_input >> plan_document;
+    if (!plan_document.value("ok", false) ||
+        !plan_document.contains("actions") ||
+        !plan_document["actions"].is_array()) {
+        return fail("Approved plan is invalid");
+    }
+
+    json approved_targets = json::array();
+    for (const json& action : plan_document["actions"]) {
+        if (action.value("status", std::string{}) == "approved") {
+            approved_targets.push_back(action);
+        }
+    }
+    if (approved_targets.empty()) {
+        return fail("Approved plan has no executable actions");
+    }
+
     const auto baseline =
         run_tool("snapshot", {"compare", "--project", args.project_path,
                               "--root", args.snapshot_root});
@@ -293,9 +342,77 @@ int main(int argc, char** argv) {
     const std::size_t after_count = drc_count(applied.value);
 
     if (before_count == static_cast<std::size_t>(-1) ||
-        after_count == static_cast<std::size_t>(-1) ||
-        after_count > before_count) {
+        after_count == static_cast<std::size_t>(-1)) {
         std::cerr << applied.raw << '\n';
+        return recover(args);
+    }
+
+    const auto before_fingerprints =
+        fingerprint_map(applied.value["beforeDrc"]);
+    const auto after_fingerprints =
+        fingerprint_map(applied.value["afterDrc"]);
+
+    json introduced = json::array();
+    json persisting = json::array();
+    json resolved = json::array();
+
+    for (const auto& entry : after_fingerprints) {
+        if (before_fingerprints.find(entry.first) ==
+            before_fingerprints.end()) {
+            introduced.push_back({
+                {"fingerprint", entry.first},
+                {"problem", entry.second},
+            });
+        } else {
+            persisting.push_back({
+                {"fingerprint", entry.first},
+                {"problem", entry.second},
+            });
+        }
+    }
+    for (const auto& entry : before_fingerprints) {
+        if (after_fingerprints.find(entry.first) ==
+            after_fingerprints.end()) {
+            resolved.push_back({
+                {"fingerprint", entry.first},
+                {"problem", entry.second},
+            });
+        }
+    }
+
+    bool target_resolved = true;
+    for (const json& action : approved_targets) {
+        const std::string fingerprint =
+            action.value("fingerprint", std::string{});
+        if (!fingerprint.empty()) {
+            target_resolved =
+                target_resolved &&
+                after_fingerprints.find(fingerprint) ==
+                    after_fingerprints.end();
+        }
+        if (action.contains("primitiveIds") &&
+            action["primitiveIds"].is_array()) {
+            for (const json& id_value : action["primitiveIds"]) {
+                if (id_value.is_string()) {
+                    target_resolved =
+                        target_resolved &&
+                        !contains_target_primitive(
+                            after_fingerprints,
+                            id_value.get<std::string>());
+                }
+            }
+        }
+    }
+
+    if (!introduced.empty() || !target_resolved) {
+        std::cerr << json({
+                         {"status", "regression_detected"},
+                         {"introduced", introduced},
+                         {"resolved", resolved},
+                         {"persisting", persisting},
+                         {"targetResolved", target_resolved},
+                     }).dump(2)
+                  << '\n';
         return recover(args);
     }
 
@@ -326,6 +443,13 @@ int main(int argc, char** argv) {
                      {"status", "applied_and_verified"},
                      {"drcBefore", before_count},
                      {"drcAfter", after_count},
+                     {"drcRegression",
+                      {
+                          {"resolved", resolved},
+                          {"persisting", persisting},
+                          {"introduced", introduced},
+                          {"targetResolved", target_resolved},
+                      }},
                      {"rescueCreated", false},
                      {"applyResult", applied.value},
                      {"difference", difference.value},

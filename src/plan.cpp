@@ -105,6 +105,9 @@ int main(int argc, char** argv) {
             json action = {
                 {"issueId", "issue-" + std::to_string(index)},
                 {"code", code},
+                {"rule", issue.value("rule", std::string{})},
+                {"fingerprint",
+                 issue.value("fingerprint", std::string{})},
                 {"severity", issue.value("severity", std::string("warning"))},
                 {"message", issue.value("message", std::string{})},
                 {"designator",

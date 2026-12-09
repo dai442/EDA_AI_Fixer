@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "eda_api.hpp"
+#include "drc_fingerprint.hpp"
 #include "json.hpp"
 #include "policy.hpp"
 
@@ -265,6 +266,7 @@ int main(int argc, char** argv) {
 
     std::size_t drc_issue_count = 0;
     json drc_report = json::object();
+    json fingerprints = json::array();
     if (payload.contains("drc") && payload["drc"].is_object()) {
         drc_report = payload["drc"];
         if (!drc_report.value("ready", false) ||
@@ -320,14 +322,27 @@ int main(int argc, char** argv) {
                     primitive_ids, designator);
                 native_issue["source"] = "native-drc";
                 native_issue["rule"] = rule;
+                const std::string fingerprint =
+                    eda_fixer::drc_fingerprint(drc_item);
+                native_issue["fingerprint"] = fingerprint;
                 if (drc_item.contains("net")) {
                     native_issue["net"] = drc_item["net"];
                 }
                 issues.push_back(native_issue);
+                fingerprints.push_back({
+                    {"fingerprint", fingerprint},
+                    {"rule", rule},
+                    {"type",
+                     drc_item.value("type", std::string("warn"))},
+                    {"primitiveIds", primitive_ids},
+                    {"designator", designator},
+                    {"net", drc_item.value("net", std::string{})},
+                });
                 ++drc_issue_count;
             }
         }
     }
+    drc_report["fingerprints"] = fingerprints;
 
     for (json& item : issues) {
         const eda_fixer::PolicyDecision decision =
