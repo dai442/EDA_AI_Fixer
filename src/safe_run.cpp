@@ -87,7 +87,7 @@ ProcessResult run_command(const fs::path& executable,
                           const std::vector<std::string>& arguments,
                           bool parse_json) {
     std::ostringstream command;
-    command << shell_quote(executable.string());
+    command << "timeout 120s " << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }

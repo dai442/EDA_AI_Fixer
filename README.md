@@ -31,6 +31,9 @@ tools execute only policy-approved changes and verify the result.
 | 模块 | 当前能力 |
 | --- | --- |
 | 统一入口 | `eda-fixer` 命令行 |
+| 工程上下文 | 从 `.eprj3` 自动打开工程并解析 session、project、schematic、page |
+| 运行状态 | `run` 检测后创建快照、计划和可恢复的 run-state |
+| 恢复执行 | `resume` 加载运行状态、审批并继续 safe-run |
 | 工程读取 | 查询元件、属性、引脚和原理图图页 |
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
@@ -74,6 +77,9 @@ cmake --build build -j"$(nproc)"
 
 ```text
 build/eda-fixer
+build/context
+build/run
+build/resume
 build/detect
 build/inspect
 build/set_value
@@ -97,6 +103,41 @@ export DEEPSEEK_API_KEY='<your-key>'
 ```
 
 ## 使用流程
+
+### 0. 自动创建一次检测运行
+
+```bash
+./build/eda-fixer run \
+  --project '/path/to/project/project.eprj3' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --runs-root runs
+```
+
+运行目录包含：
+
+```text
+context.json
+snapshot/
+round-1-detect.json
+round-1-plan.json
+run-state.json
+trace.jsonl
+```
+
+审批后继续同一运行：
+
+```bash
+./build/eda-fixer resume \
+  --run-id '<run-id>' \
+  --issue-id 'issue-2' \
+  --action 'set_no_connect' \
+  --note 'approved'
+
+./build/eda-fixer resume \
+  --run-id '<run-id>' \
+  --apply
+```
 
 ### 1. 打开工程并获取会话
 
@@ -303,15 +344,15 @@ introduced  新引入的问题
 - 重复位号和未分配位号的规划、自动改名及真实重复位号工程验证已完成。
 - 去耦电容与孤立器件目前只有策略占位，尚未实现完整检测。
 - 电气动作执行器当前只支持 `set_no_connect`。
-- `safe-run` 已实现单轮 DRC 指纹门禁和失败恢复，尚未实现最多 3 轮的自动再规划。
+- `run/resume` 已实现单轮状态持久化、审批恢复和失败恢复；最多 3 轮的自动再规划仍待实现。
 - Function Calling 目前仅完成 DeepSeek 实测，不声明其它厂商兼容。
 - 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
 - 尚无 Web 审批界面和完整指标看板。
 
 ## 下一阶段
 
-1. 将工程、会话 ID 和配置自动发现整合进单命令流程。
-2. 实现最多 3 轮“复测—再规划—再执行”状态机。
+1. 实现最多 3 轮“复测—再规划—再执行”状态机。
+2. 为所有子进程增加可配置超时、取消与更细的失败诊断。
 3. 实现未分配位号的真实工程验证。
 4. 实现去耦缺失和孤立器件的只读诊断。
 5. 增加 3 个可复现测试工程和异常用例。

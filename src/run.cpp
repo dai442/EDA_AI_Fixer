@@ -81,7 +81,7 @@ ProcessResult run_tool(const std::string& name,
                        const std::vector<std::string>& arguments) {
     const fs::path executable = executable_directory() / name;
     std::ostringstream command;
-    command << shell_quote(executable.string());
+    command << "timeout 120s " << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }
@@ -250,31 +250,6 @@ int main(int argc, char** argv) {
                   {"durationMs", context_ms},
                   {"artifact", "context.json"}});
 
-    const fs::path snapshot_dir = fs::absolute(run_dir / "snapshot");
-    const auto snapshot_start = std::chrono::steady_clock::now();
-    const ProcessResult snapshot = run_tool(
-        "snapshot",
-        {"create", "--project", project_directory(args.project), "--target",
-         snapshot_dir.string()});
-    const auto snapshot_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - snapshot_start)
-            .count();
-    if (snapshot.exit_code != 0 || !snapshot.value.is_object() ||
-        !snapshot.value.value("ok", false)) {
-        std::cerr << snapshot.raw << '\n';
-        append_trace(trace_path,
-                     {{"step", "snapshot"},
-                      {"ok", false},
-                      {"durationMs", snapshot_ms}});
-        return fail("Snapshot creation failed");
-    }
-    append_trace(trace_path,
-                 {{"step", "snapshot"},
-                  {"ok", true},
-                  {"durationMs", snapshot_ms},
-                  {"artifact", snapshot_dir.string()}});
-
     const std::string session_id =
         context.value.value("sessionId", std::string{});
     const std::string project_id =
@@ -313,6 +288,31 @@ int main(int argc, char** argv) {
                   {"ok", true},
                   {"durationMs", detect_ms},
                   {"artifact", "round-1-detect.json"}});
+
+    const fs::path snapshot_dir = fs::absolute(run_dir / "snapshot");
+    const auto snapshot_start = std::chrono::steady_clock::now();
+    const ProcessResult snapshot = run_tool(
+        "snapshot",
+        {"create", "--project", project_directory(args.project), "--target",
+         snapshot_dir.string()});
+    const auto snapshot_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - snapshot_start)
+            .count();
+    if (snapshot.exit_code != 0 || !snapshot.value.is_object() ||
+        !snapshot.value.value("ok", false)) {
+        std::cerr << snapshot.raw << '\n';
+        append_trace(trace_path,
+                     {{"step", "snapshot"},
+                      {"ok", false},
+                      {"durationMs", snapshot_ms}});
+        return fail("Snapshot creation failed");
+    }
+    append_trace(trace_path,
+                 {{"step", "snapshot"},
+                  {"ok", true},
+                  {"durationMs", snapshot_ms},
+                  {"artifact", snapshot_dir.string()}});
 
     const auto plan_start = std::chrono::steady_clock::now();
     const ProcessResult plan = run_tool(
