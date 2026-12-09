@@ -18,13 +18,15 @@ struct Arguments {
     std::string project_id;
     std::string schematic;
     std::string page;
+    bool skip_drc = false;
 };
 
 void usage() {
     std::cout
         << "Usage:\n"
         << "  detect --session ID --project-id ID \\\n"
-        << "         --schematic NAME --page NAME [--cli PATH]\n";
+        << "         --schematic NAME --page NAME \\\n"
+        << "         [--skip-drc] [--cli PATH]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -76,6 +78,10 @@ int main(int argc, char** argv) {
             usage();
             return 0;
         }
+        if (option == "--skip-drc") {
+            args.skip_drc = true;
+            continue;
+        }
 
         bool parsed = true;
         if (option == "--cli") {
@@ -123,7 +129,7 @@ int main(int argc, char** argv) {
         {"types", json::array({"Component"})},
     };
 
-    const std::string code =
+    std::string code =
         "const identity = " + identity.dump() +
         "; const query = " + query.dump() +
         "; const regionResult = "
@@ -145,8 +151,31 @@ int main(int argc, char** argv) {
         "    detailOk: detail.ok, "
         "    error: detail.ok ? null : detail.error "
         "  }); "
-        "} "
-        "return { components };";
+        "} ";
+
+    if (args.skip_drc) {
+        code += "return { components };";
+    } else {
+        code +=
+            "const schematics = "
+            "await eda.dmt_Schematic.getAllSchematicsInfo(); "
+            "const schematic = schematics.find("
+            "s => s.name === identity.schematicName); "
+            "const page = schematic && schematic.page.find("
+            "p => p.name === identity.pageName); "
+            "if (!page) return { stage: 'page', components, schematics }; "
+            "const tabId = await eda.dmt_EditorControl.openDocument("
+            "page.uuid); "
+            "const ready = tabId ? "
+            "await eda.dmt_EditorControl.waitForDocumentReady(tabId) : false; "
+            "const consistent = await "
+            "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
+            "const items = ready ? "
+            "await eda.sch_Drc.check(true, false, true) : []; "
+            "return { components, drc: {"
+            "pageUuid: page.uuid, tabId, ready, consistent, items"
+            "} };";
+    }
 
     const eda_fixer::EdaCli cli(args.cli, args.session);
     const auto response = cli.invoke(code);
@@ -165,6 +194,10 @@ int main(int argc, char** argv) {
     if (payload.value("stage", "") == "region") {
         std::cerr << payload.dump(2) << '\n';
         return fail("Failed to query components in the page region");
+    }
+    if (payload.value("stage", "") == "page") {
+        std::cerr << payload.dump(2) << '\n';
+        return fail("Failed to locate the target schematic page");
     }
     if (!payload.contains("components") ||
         !payload["components"].is_array()) {
@@ -229,15 +262,83 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::size_t drc_issue_count = 0;
+    json drc_report = json::object();
+    if (payload.contains("drc") && payload["drc"].is_object()) {
+        drc_report = payload["drc"];
+        if (!drc_report.value("ready", false) ||
+            !drc_report.contains("consistent") ||
+            !drc_report["consistent"].value("ok", false)) {
+            issues.push_back(issue(
+                "DRC_NOT_READY", "error",
+                "The page canvas did not become ready for native DRC",
+                {}));
+        } else if (drc_report.contains("items") &&
+                   drc_report["items"].is_array()) {
+            for (const json& drc_item : drc_report["items"]) {
+                std::string rule =
+                    drc_item.value("rule", std::string("UNKNOWN"));
+                std::string severity =
+                    drc_item.value("type", std::string("warn")) == "warn"
+                        ? "warning"
+                        : "error";
+                std::string code = rule;
+
+                if (rule == "CHECKFLOATPIN") {
+                    code = "FLOATING_PIN";
+                } else if (rule == "SHOWDANDLING") {
+                    code = "DANGLING_WIRE";
+                } else if (rule == "REPEATREFDES") {
+                    code = "DUPLICATE_DESIGNATOR";
+                } else if (rule == "AUTOREFDES") {
+                    code = "UNASSIGNED_DESIGNATOR";
+                } else if (rule == "IRRREFDES") {
+                    code = "INVALID_DESIGNATOR";
+                }
+
+                std::vector<std::string> primitive_ids;
+                std::string designator;
+                if (drc_item.contains("primitives") &&
+                    drc_item["primitives"].is_array()) {
+                    for (const json& primitive : drc_item["primitives"]) {
+                        std::string id =
+                            primitive.value("primitiveId", std::string{});
+                        if (!id.empty()) {
+                            primitive_ids.push_back(id);
+                        }
+                        if (designator.empty()) {
+                            designator =
+                                primitive.value("designator", std::string{});
+                        }
+                    }
+                }
+
+                json native_issue = issue(
+                    code, severity,
+                    "Native DRC reported rule " + rule,
+                    primitive_ids, designator);
+                native_issue["source"] = "native-drc";
+                native_issue["rule"] = rule;
+                if (drc_item.contains("net")) {
+                    native_issue["net"] = drc_item["net"];
+                }
+                issues.push_back(native_issue);
+                ++drc_issue_count;
+            }
+        }
+    }
+
     std::cout << json({
                      {"ok", true},
                      {"summary",
                       {
                           {"components", components.size()},
                           {"issues", issues.size()},
+                          {"drcIssues", drc_issue_count},
                       }},
                      {"issues", issues},
                      {"components", components},
+                     {"drc", drc_report},
                  }).dump(2)
               << '\n';
 
