@@ -284,7 +284,9 @@ int main(int argc, char** argv) {
 
     json approved_targets = json::array();
     for (const json& action : plan_document["actions"]) {
-        if (action.value("status", std::string{}) == "approved") {
+        const std::string status =
+            action.value("status", std::string{});
+        if (status == "approved" || status == "ready_for_auto") {
             approved_targets.push_back(action);
         }
     }

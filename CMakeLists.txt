@@ -84,6 +84,7 @@ add_executable(
   src/apply_plan.cpp
   src/eda_api.cpp
   src/approval.cpp
+  src/policy.cpp
 )
 target_include_directories(
   apply_plan

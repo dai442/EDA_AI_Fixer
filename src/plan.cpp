@@ -1,8 +1,13 @@
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <regex>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "json.hpp"
 #include "policy.hpp"
@@ -57,6 +62,56 @@ std::string plan_status(eda_fixer::RiskLevel level) {
     return "blocked";
 }
 
+std::string designator_prefix(const std::string& designator) {
+    std::string prefix;
+    for (char ch : designator) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            prefix.push_back(ch);
+        } else {
+            break;
+        }
+    }
+    return prefix;
+}
+
+bool valid_designator(const std::string& designator) {
+    static const std::regex pattern("^[A-Za-z]+[0-9]+$");
+    return std::regex_match(designator, pattern);
+}
+
+std::string allocate_designator(const std::string& prefix,
+                                std::set<std::string>& used) {
+    for (int number = 1; number <= 999999; ++number) {
+        const std::string candidate = prefix + std::to_string(number);
+        if (used.insert(candidate).second) {
+            return candidate;
+        }
+    }
+    throw std::runtime_error("designator space exhausted for prefix " +
+                             prefix);
+}
+
+json base_action(const json& issue, const std::string& issue_id,
+                 const eda_fixer::PolicyDecision& policy) {
+    return {
+        {"issueId", issue_id},
+        {"code", issue.value("code", std::string("UNKNOWN"))},
+        {"rule", issue.value("rule", std::string{})},
+        {"fingerprint", issue.value("fingerprint", std::string{})},
+        {"severity", issue.value("severity", std::string("warning"))},
+        {"message", issue.value("message", std::string{})},
+        {"designator", issue.value("designator", std::string{})},
+        {"primitiveIds", issue.value("primitiveIds", json::array())},
+        {"riskLevel", eda_fixer::risk_level_name(policy.level)},
+        {"status", plan_status(policy.level)},
+        {"requiresHumanApproval", policy.requires_human_approval},
+        {"autoRepairable", policy.auto_repairable},
+        {"allowedActions", policy.allowed_actions},
+        {"selectedAction", nullptr},
+        {"reason", policy.reason},
+    };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -94,6 +149,18 @@ int main(int argc, char** argv) {
         std::size_t suggestion_count = 0;
         std::size_t blocked_count = 0;
 
+        std::set<std::string> used_designators;
+        if (detection.contains("components") &&
+            detection["components"].is_array()) {
+            for (const json& component : detection["components"]) {
+                const std::string designator =
+                    component.value("designator", std::string{});
+                if (valid_designator(designator)) {
+                    used_designators.insert(designator);
+                }
+            }
+        }
+
         std::size_t index = 0;
         for (const json& issue : detection["issues"]) {
             ++index;
@@ -102,48 +169,95 @@ int main(int argc, char** argv) {
             const eda_fixer::PolicyDecision policy =
                 eda_fixer::classify_issue(code);
 
-            json action = {
-                {"issueId", "issue-" + std::to_string(index)},
-                {"code", code},
-                {"rule", issue.value("rule", std::string{})},
-                {"fingerprint",
-                 issue.value("fingerprint", std::string{})},
-                {"severity", issue.value("severity", std::string("warning"))},
-                {"message", issue.value("message", std::string{})},
-                {"designator",
-                 issue.value("designator", std::string{})},
-                {"primitiveIds",
-                 issue.value("primitiveIds", json::array())},
-                {"riskLevel", eda_fixer::risk_level_name(policy.level)},
-                {"status", plan_status(policy.level)},
-                {"requiresHumanApproval",
-                 policy.requires_human_approval},
-                {"autoRepairable", policy.auto_repairable},
-                {"allowedActions", policy.allowed_actions},
-                {"selectedAction", nullptr},
-                {"reason", policy.reason},
-            };
-
             switch (policy.level) {
-                case eda_fixer::RiskLevel::Auto:
-                    ++auto_count;
-                    if (!policy.allowed_actions.empty()) {
-                        action["selectedAction"] =
-                            policy.allowed_actions.front();
+                case eda_fixer::RiskLevel::Auto: {
+                    std::vector<std::string> target_ids;
+                    if (issue.contains("primitiveIds") &&
+                        issue["primitiveIds"].is_array()) {
+                        for (const json& value : issue["primitiveIds"]) {
+                            if (value.is_string()) {
+                                target_ids.push_back(value.get<std::string>());
+                            }
+                        }
+                    }
+                    std::sort(target_ids.begin(), target_ids.end());
+                    target_ids.erase(
+                        std::unique(target_ids.begin(), target_ids.end()),
+                        target_ids.end());
+
+                    if (code == "DUPLICATE_DESIGNATOR" &&
+                        !target_ids.empty()) {
+                        target_ids.erase(target_ids.begin());
+                    }
+                    if (target_ids.empty()) {
+                        json blocked = base_action(
+                            issue, "issue-" + std::to_string(index), policy);
+                        blocked["status"] = "blocked";
+                        blocked["riskLevel"] = "refuse";
+                        blocked["reason"] =
+                            "No redundant component could be selected";
+                        actions.push_back(std::move(blocked));
+                        ++blocked_count;
+                        break;
+                    }
+
+                    const std::string prefix =
+                        designator_prefix(
+                            issue.value("designator", std::string{}));
+                    if (prefix.empty()) {
+                        json blocked = base_action(
+                            issue, "issue-" + std::to_string(index), policy);
+                        blocked["status"] = "blocked";
+                        blocked["riskLevel"] = "refuse";
+                        blocked["reason"] =
+                            "Cannot infer a safe designator prefix";
+                        actions.push_back(std::move(blocked));
+                        ++blocked_count;
+                        break;
+                    }
+
+                    for (std::size_t target_index = 0;
+                         target_index < target_ids.size(); ++target_index) {
+                        json action = base_action(
+                            issue,
+                            "issue-" + std::to_string(index) + "-" +
+                                std::to_string(target_index + 1),
+                            policy);
+                        const std::string proposed =
+                            allocate_designator(prefix, used_designators);
+                        action["primitiveIds"] =
+                            json::array({target_ids[target_index]});
+                        action["targetPrimitiveId"] =
+                            target_ids[target_index];
+                        action["currentDesignator"] =
+                            issue.value("designator", std::string{});
+                        action["proposedDesignator"] = proposed;
+                        action["selectedAction"] = "rename_designator";
+                        action["status"] = "ready_for_auto";
+                        action["reason"] =
+                            "Allocate the smallest unused designator with "
+                            "the same prefix";
+                        actions.push_back(std::move(action));
+                        ++auto_count;
                     }
                     break;
+                }
                 case eda_fixer::RiskLevel::Confirm:
+                    actions.push_back(base_action(
+                        issue, "issue-" + std::to_string(index), policy));
                     ++approval_count;
                     break;
                 case eda_fixer::RiskLevel::Suggest:
+                    actions.push_back(base_action(
+                        issue, "issue-" + std::to_string(index), policy));
                     ++suggestion_count;
                     break;
                 case eda_fixer::RiskLevel::Refuse:
+                    actions.push_back(base_action(
+                        issue, "issue-" + std::to_string(index), policy));
                     ++blocked_count;
                     break;
             }
-
-            actions.push_back(std::move(action));
         }
 
         std::cout << json({

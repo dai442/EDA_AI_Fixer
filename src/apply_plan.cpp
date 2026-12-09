@@ -1,11 +1,13 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <regex>
 #include <string>
 
 #include "approval.hpp"
 #include "eda_api.hpp"
 #include "json.hpp"
+#include "policy.hpp"
 
 namespace {
 
@@ -113,26 +115,60 @@ int main(int argc, char** argv) {
 
         json approved_actions = json::array();
         for (const json& action : plan["actions"]) {
-            if (action.value("status", std::string{}) != "approved") {
+            const std::string status =
+                action.value("status", std::string{});
+            const std::string selected_action =
+                action.value("selectedAction", std::string{});
+
+            if (status == "ready_for_auto") {
+                const eda_fixer::PolicyDecision policy =
+                    eda_fixer::classify_issue(
+                        action.value("code", std::string("UNKNOWN")));
+                if (policy.level != eda_fixer::RiskLevel::Auto ||
+                    !action.value("autoRepairable", false)) {
+                    return fail("Auto action is not allowed by policy");
+                }
+                if (selected_action != "rename_designator") {
+                    return fail("Unsupported automatic action: " +
+                                selected_action);
+                }
+            } else if (status == "approved") {
+                if (!action.contains("approval") ||
+                    !action["approval"].value("approved", false)) {
+                    return fail(
+                        "Approved action has no valid approval record");
+                }
+                std::string approval_error;
+                if (!eda_fixer::validate_approval(
+                        action, plan, args.snapshot_root,
+                        approval_error)) {
+                    return fail("Approval rejected: " + approval_error);
+                }
+            } else {
                 continue;
             }
-            if (!action.contains("approval") ||
-                !action["approval"].value("approved", false)) {
-                return fail("Approved action has no valid approval record");
-            }
-            std::string approval_error;
-            if (!eda_fixer::validate_approval(
-                    action, plan, args.snapshot_root, approval_error)) {
-                return fail("Approval rejected: " + approval_error);
-            }
-            if (action.value("selectedAction", std::string{}) ==
-                "set_no_connect") {
+
+            if (selected_action == "set_no_connect") {
                 approved_actions.push_back(action);
                 continue;
             }
-            return fail("Unsupported approved action: " +
-                        action.value("selectedAction",
-                                     std::string("(missing)")));
+            if (selected_action == "rename_designator") {
+                static const std::regex designator_pattern(
+                    "^[A-Za-z]+[0-9]+$");
+                const std::string target =
+                    action.value("targetPrimitiveId", std::string{});
+                const std::string proposed =
+                    action.value("proposedDesignator", std::string{});
+                if (target.empty() ||
+                    !std::regex_match(proposed, designator_pattern)) {
+                    return fail(
+                        "Rename action has invalid target or designator");
+                }
+                approved_actions.push_back(action);
+                continue;
+            }
+            return fail("Unsupported executable action: " +
+                        selected_action);
         }
 
         if (approved_actions.empty()) {
@@ -177,6 +213,34 @@ int main(int argc, char** argv) {
             "eda.sch_Drc.check(true, false, true); "
             "const updates = []; "
             "for (const action of actions) { "
+            "  if (action.selectedAction === 'rename_designator') { "
+            "    const targetId = action.targetPrimitiveId; "
+            "    const proposed = action.proposedDesignator; "
+            "    const current = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "      ...identity, primitiveId: targetId"
+            "    }); "
+            "    if (!current.ok) { "
+            "      updates.push({issueId: action.issueId, ok: false, "
+            "error: current.error}); continue; "
+            "    } "
+            "    const conflict = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "      ...identity, designator: proposed"
+            "    }); "
+            "    if (conflict.ok) { "
+            "      updates.push({issueId: action.issueId, ok: false, "
+            "error: 'proposed designator is occupied'}); continue; "
+            "    } "
+            "    const updated = await "
+            "eda.sch_SourcePrimitiveComponent.update({"
+            "      ...identity, primitiveId: targetId, "
+            "      designator: proposed"
+            "    }); "
+            "    updates.push({issueId: action.issueId, ok: updated.ok, "
+            "targetId, proposed, error: updated.ok ? null : updated.error}); "
+            "    continue; "
+            "  } "
             "  if (action.selectedAction !== 'set_no_connect') { "
             "    updates.push({issueId: action.issueId, ok: false, "
             "error: 'unsupported action'}); continue; "
@@ -216,7 +280,8 @@ int main(int argc, char** argv) {
             "eda.sch_SourceDocument.waitForPersistReady({"
             "projectId: identity.projectId, timeoutMs:30000}); "
             "const pinStates = {}; "
-            "for (const action of actions) { "
+            "for (const action of actions.filter("
+            "a => a.selectedAction === 'set_no_connect')) { "
             "  const pinId = action.primitiveIds[0]; "
             "  const componentId = pinId.slice(0, pinId.indexOf('-')); "
             "  const pins = await "
@@ -225,8 +290,19 @@ int main(int argc, char** argv) {
             "p => p.getState_PrimitiveId() === pinId); "
             "  pinStates[pinId] = pin ? pin.getState_NoConnected() : null; "
             "} "
+            "const designatorStates = {}; "
+            "for (const action of actions.filter("
+            "a => a.selectedAction === 'rename_designator')) { "
+            "  const current = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "    ...identity, primitiveId: action.targetPrimitiveId"
+            "  }); "
+            "  designatorStates[action.targetPrimitiveId] = "
+            "current.ok && current.value ? current.value.designator : null; "
+            "} "
             "return {tabId, beforeConsistent, afterConsistent, "
-            "saved, beforeDrc, afterDrc, persisted, updates, pinStates};";
+            "saved, beforeDrc, afterDrc, persisted, updates, "
+            "pinStates, designatorStates};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -273,6 +349,10 @@ int main(int argc, char** argv) {
             all_no_connect = false;
         } else {
             for (const json& action : approved_actions) {
+                if (action.value("selectedAction", std::string{}) !=
+                    "set_no_connect") {
+                    continue;
+                }
                 const std::string pin_id =
                     action["primitiveIds"][0].get<std::string>();
                 all_no_connect =
@@ -282,8 +362,28 @@ int main(int argc, char** argv) {
             }
         }
 
+        bool all_renamed = true;
+        if (!result.contains("designatorStates") ||
+            !result["designatorStates"].is_object()) {
+            all_renamed = false;
+        } else {
+            for (const json& action : approved_actions) {
+                if (action.value("selectedAction", std::string{}) !=
+                    "rename_designator") {
+                    continue;
+                }
+                const std::string target =
+                    action["targetPrimitiveId"].get<std::string>();
+                all_renamed =
+                    all_renamed &&
+                    result["designatorStates"].contains(target) &&
+                    result["designatorStates"][target] ==
+                        action["proposedDesignator"];
+            }
+        }
+
         std::cout << result.dump(2) << '\n';
-        if (!all_updated || !all_no_connect) {
+        if (!all_updated || !all_no_connect || !all_renamed) {
             return fail("Post-execution pin verification failed");
         }
         return 0;
