@@ -1,7 +1,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <regex>
+#include <set>
 #include <string>
 
 #include "approval.hpp"
@@ -46,6 +48,25 @@ bool read_argument(int argc, char** argv, int& index,
 int fail(const std::string& message) {
     std::cerr << message << '\n';
     return 1;
+}
+
+std::map<std::string, std::string> connection_map(const json& rows) {
+    std::map<std::string, std::string> result;
+    if (!rows.is_array()) {
+        return result;
+    }
+    for (const json& row : rows) {
+        const std::string unique_id =
+            row.value("uniqueId", std::string{});
+        const std::string pin_number =
+            row.value("pinNumber", std::string{});
+        if (unique_id.empty() || pin_number.empty()) {
+            continue;
+        }
+        result[unique_id + "|" + pin_number] =
+            row.value("net", std::string{});
+    }
+    return result;
 }
 
 }  // namespace
@@ -212,9 +233,28 @@ int main(int argc, char** argv) {
             "if (!ready) return { stage: 'document-not-ready', tabId }; "
             "const beforeConsistent = await "
             "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
+            "const readConnectivity = async () => { "
+            "  const text = await eda.sch_Netlist.getNetlist('JLCEDA'); "
+            "  if (!text) return []; "
+            "  const data = JSON.parse(text); "
+            "  const rows = []; "
+            "  const componentMap = data.components || {}; "
+            "  for (const [uniqueId, component] of Object.entries(componentMap)) { "
+            "    const pinMap = component.pinInfoMap || {}; "
+            "    for (const [pinKey, pin] of Object.entries(pinMap)) { "
+            "      rows.push({uniqueId, pinNumber: pin.number || pinKey, "
+            "        net: pin.net || ''}); "
+            "    } "
+            "  } "
+            "  rows.sort((a, b) => (a.uniqueId + '|' + a.pinNumber) "
+            "    .localeCompare(b.uniqueId + '|' + b.pinNumber)); "
+            "  return rows; "
+            "}; "
+            "const beforeNetlist = await readConnectivity(); "
             "const beforeDrc = await "
             "eda.sch_Drc.check(true, false, true); "
             "const updates = []; "
+            "const actionTargets = {}; "
             "for (const action of actions) { "
             "  if (action.selectedAction === 'rename_designator') { "
             "    const targetId = action.targetPrimitiveId; "
@@ -240,6 +280,10 @@ int main(int argc, char** argv) {
             "      ...identity, primitiveId: targetId, "
             "      designator: proposed"
             "    }); "
+            "    actionTargets[action.issueId] = {"
+            "      uniqueId: current.value.properties['Unique ID'] || '', "
+            "      pinNumber: null"
+            "    }; "
             "    updates.push({issueId: action.issueId, ok: updated.ok, "
             "targetId, proposed, error: updated.ok ? null : updated.error}); "
             "    continue; "
@@ -272,6 +316,17 @@ int main(int argc, char** argv) {
             "  const asyncPin = pin.toAsync(); "
             "  asyncPin.setState_NoConnected(true); "
             "  await asyncPin.done(); "
+            "  const componentDetail = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "    ...identity, primitiveId: componentId"
+            "  }); "
+            "  const pinDetail = componentDetail.ok && componentDetail.value "
+            "? componentDetail.value.pins.find(p => p.pinId === pinId) : null; "
+            "  actionTargets[action.issueId] = {"
+            "    uniqueId: componentDetail.ok && componentDetail.value "
+            "? componentDetail.value.properties['Unique ID'] : '', "
+            "    pinNumber: pinDetail ? pinDetail.pinNumber : null"
+            "  }; "
             "  updates.push({issueId: action.issueId, ok: true, pinId}); "
             "} "
             "const afterConsistent = await "
@@ -282,6 +337,7 @@ int main(int argc, char** argv) {
             "const persisted = await "
             "eda.sch_SourceDocument.waitForPersistReady({"
             "projectId: identity.projectId, timeoutMs:30000}); "
+            "const afterNetlist = await readConnectivity(); "
             "const pinStates = {}; "
             "for (const action of actions.filter("
             "a => a.selectedAction === 'set_no_connect')) { "
@@ -305,7 +361,8 @@ int main(int argc, char** argv) {
             "} "
             "return {tabId, beforeConsistent, afterConsistent, "
             "saved, beforeDrc, afterDrc, persisted, updates, "
-            "pinStates, designatorStates};";
+            "pinStates, designatorStates, beforeNetlist, afterNetlist, "
+            "actionTargets};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -385,8 +442,96 @@ int main(int argc, char** argv) {
             }
         }
 
-        std::cout << result.dump(2) << '\n';
-        if (!all_updated || !all_no_connect || !all_renamed) {
+        bool netlist_ok = false;
+        json netlist_verification = json::object();
+        if (result.contains("beforeNetlist") &&
+            result.contains("afterNetlist") &&
+            result["beforeNetlist"].is_array() &&
+            result["afterNetlist"].is_array()) {
+            const auto before =
+                connection_map(result["beforeNetlist"]);
+            const auto after = connection_map(result["afterNetlist"]);
+
+            std::set<std::string> keys;
+            for (const auto& entry : before) {
+                keys.insert(entry.first);
+            }
+            for (const auto& entry : after) {
+                keys.insert(entry.first);
+            }
+
+            std::set<std::string> allowed_changes;
+            if (result.contains("actionTargets") &&
+                result["actionTargets"].is_object()) {
+                for (const json& action : approved_actions) {
+                    if (action.value("selectedAction", std::string{}) !=
+                        "set_no_connect") {
+                        continue;
+                    }
+                    const std::string issue_id =
+                        action.value("issueId", std::string{});
+                    if (!result["actionTargets"].contains(issue_id)) {
+                        continue;
+                    }
+                    const json& target =
+                        result["actionTargets"][issue_id];
+                    const std::string unique_id =
+                        target.value("uniqueId", std::string{});
+                    const std::string pin_number =
+                        target.value("pinNumber", std::string{});
+                    if (!unique_id.empty() && !pin_number.empty()) {
+                        allowed_changes.insert(unique_id + "|" +
+                                               pin_number);
+                    }
+                }
+            }
+
+            json changed = json::array();
+            json unexpected = json::array();
+            for (const std::string& key : keys) {
+                const auto before_it = before.find(key);
+                const auto after_it = after.find(key);
+                const std::string before_net =
+                    before_it == before.end() ? "<missing>"
+                                              : before_it->second;
+                const std::string after_net =
+                    after_it == after.end() ? "<missing>"
+                                            : after_it->second;
+                if (before_net == after_net) {
+                    continue;
+                }
+                json difference = {
+                    {"connection", key},
+                    {"before", before_net},
+                    {"after", after_net},
+                    {"allowed",
+                     allowed_changes.find(key) != allowed_changes.end()},
+                };
+                changed.push_back(difference);
+                if (!difference["allowed"].get<bool>()) {
+                    unexpected.push_back(std::move(difference));
+                }
+            }
+
+            netlist_ok = unexpected.empty();
+            netlist_verification = {
+                {"ok", netlist_ok},
+                {"changed", !changed.empty()},
+                {"changedConnections", changed},
+                {"unexpectedDifferences", unexpected},
+            };
+        } else {
+            netlist_verification = {
+                {"ok", false},
+                {"error", "netlist snapshots are missing"},
+            };
+        }
+
+        json final_result = result;
+        final_result["netlistVerification"] = netlist_verification;
+        std::cout << final_result.dump(2) << '\n';
+        if (!all_updated || !all_no_connect || !all_renamed ||
+            !netlist_ok) {
             return fail("Post-execution pin verification failed");
         }
         return 0;

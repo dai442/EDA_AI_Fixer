@@ -42,6 +42,7 @@ tools execute only policy-approved changes and verify the result.
 | 审批绑定 | 绑定快照哈希、计划哈希、DRC 指纹和过期时间 |
 | NC 修复 | 对已批准的悬空引脚设置 `noConnected` |
 | DRC 回归 | 使用稳定指纹比较 resolved/persisting/introduced |
+| 网表语义门禁 | 规范化 Unique ID、引脚和网络，拦截非预期连接变化 |
 | 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
@@ -199,6 +200,7 @@ introduced  新引入的问题
 
 - 目标 DRC 指纹必须消失；
 - `introduced` 必须为空；
+- 网表变化必须符合动作预期；
 - 文档必须显式保存并完成持久化；
 - 工程文件哈希必须发生变化。
 
@@ -292,6 +294,7 @@ introduced  新引入的问题
 - 运行原生 DRC；
 - 将已批准悬空引脚设置为 NC；
 - DRC 目标错误从 `CHECKFLOATPIN` 消失；
+- 网表按 Unique ID + 引脚号规范化后，验证连接关系符合动作预期；
 - 创建 SHA-256 快照、检测文件差异并完整恢复；
 - 恢复后重新打开工程确认 Value 回到基线。
 
