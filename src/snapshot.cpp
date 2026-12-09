@@ -1,0 +1,313 @@
+#include <openssl/evp.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+constexpr const char* kManifestName = ".eda_fixer_snapshot.json";
+
+struct Arguments {
+    std::string command;
+    std::string project;
+    std::string target;
+    std::string root;
+};
+
+void usage() {
+    std::cout
+        << "Usage:\n"
+        << "  snapshot create --project DIR --target DIR\n"
+        << "  snapshot verify --root DIR\n";
+}
+
+bool read_argument(int argc, char** argv, int& index,
+                   std::string& destination) {
+    if (index + 1 >= argc) {
+        return false;
+    }
+    destination = argv[++index];
+    return true;
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+std::string sha256_file(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("cannot open " + path.string());
+    }
+
+    EVP_MD_CTX* context = EVP_MD_CTX_new();
+    if (context == nullptr) {
+        throw std::runtime_error("EVP_MD_CTX_new failed");
+    }
+
+    if (EVP_DigestInit_ex(context, EVP_sha256(), nullptr) != 1) {
+        EVP_MD_CTX_free(context);
+        throw std::runtime_error("EVP_DigestInit_ex failed");
+    }
+
+    std::array<char, 64 * 1024> buffer{};
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = input.gcount();
+        if (count > 0 &&
+            EVP_DigestUpdate(context, buffer.data(),
+                             static_cast<std::size_t>(count)) != 1) {
+            EVP_MD_CTX_free(context);
+            throw std::runtime_error("EVP_DigestUpdate failed");
+        }
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int digest_size = 0;
+    if (EVP_DigestFinal_ex(context, digest, &digest_size) != 1) {
+        EVP_MD_CTX_free(context);
+        throw std::runtime_error("EVP_DigestFinal_ex failed");
+    }
+    EVP_MD_CTX_free(context);
+
+    std::ostringstream output;
+    output << std::hex << std::setfill('0');
+    for (unsigned int i = 0; i < digest_size; ++i) {
+        output << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    }
+    return output.str();
+}
+
+std::vector<fs::path> collect_files(const fs::path& root) {
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::recursive_directory_iterator(root)) {
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        if (entry.path().filename() == kManifestName) {
+            continue;
+        }
+        files.push_back(fs::relative(entry.path(), root));
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+json build_manifest(const fs::path& root) {
+    json files = json::array();
+    for (const fs::path& relative : collect_files(root)) {
+        const fs::path absolute = root / relative;
+        files.push_back({
+            {"path", relative.generic_string()},
+            {"size", fs::file_size(absolute)},
+            {"sha256", sha256_file(absolute)},
+        });
+    }
+    return {
+        {"format", "EDA_AI_Fixer snapshot v1"},
+        {"fileCount", files.size()},
+        {"files", files},
+    };
+}
+
+bool is_within(const fs::path& child, const fs::path& parent) {
+    const fs::path normalized_child = fs::weakly_canonical(child);
+    const fs::path normalized_parent = fs::weakly_canonical(parent);
+    auto child_it = normalized_child.begin();
+    auto parent_it = normalized_parent.begin();
+    for (; parent_it != normalized_parent.end(); ++parent_it, ++child_it) {
+        if (child_it == normalized_child.end() || *child_it != *parent_it) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int create_snapshot(const Arguments& args) {
+    const fs::path project = args.project;
+    const fs::path target = args.target;
+
+    if (!fs::is_directory(project)) {
+        return fail("Project path is not a directory");
+    }
+    if (fs::exists(target)) {
+        return fail("Snapshot target already exists");
+    }
+    if (is_within(target, project)) {
+        return fail("Snapshot target cannot be inside the project");
+    }
+
+    std::size_t eprj3_count = 0;
+    for (const auto& entry : fs::directory_iterator(project)) {
+        if (entry.is_regular_file() &&
+            entry.path().extension() == ".eprj3") {
+            ++eprj3_count;
+        }
+    }
+    if (eprj3_count != 1) {
+        return fail("Project directory must contain exactly one .eprj3 file");
+    }
+
+    try {
+        fs::create_directories(target);
+        for (const auto& entry : fs::directory_iterator(project)) {
+            fs::copy(entry.path(), target / entry.path().filename(),
+                     fs::copy_options::recursive |
+                         fs::copy_options::copy_symlinks);
+        }
+
+        const json manifest = build_manifest(target);
+        std::ofstream output(target / kManifestName, std::ios::binary);
+        if (!output) {
+            return fail("Cannot write snapshot manifest");
+        }
+        output << manifest.dump(2) << '\n';
+
+        std::cout << json({
+                         {"ok", true},
+                         {"command", "create"},
+                         {"project", fs::absolute(project).string()},
+                         {"snapshot", fs::absolute(target).string()},
+                         {"fileCount", manifest["fileCount"]},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        return fail(std::string("Snapshot creation failed: ") + error.what());
+    }
+}
+
+int verify_snapshot(const Arguments& args) {
+    const fs::path root = args.root;
+    const fs::path manifest_path = root / kManifestName;
+
+    if (!fs::is_directory(root) || !fs::is_regular_file(manifest_path)) {
+        return fail("Snapshot root or manifest is missing");
+    }
+
+    try {
+        std::ifstream input(manifest_path, std::ios::binary);
+        json manifest;
+        input >> manifest;
+
+        json problems = json::array();
+        std::size_t verified = 0;
+
+        if (!manifest.contains("files") || !manifest["files"].is_array()) {
+            return fail("Snapshot manifest has no files list");
+        }
+
+        for (const json& item : manifest["files"]) {
+            const std::string relative =
+                item.value("path", std::string{});
+            if (relative.empty()) {
+                problems.push_back({
+                    {"path", relative},
+                    {"error", "missing path in manifest"},
+                });
+                continue;
+            }
+
+            const fs::path file = root / fs::path(relative);
+            if (!fs::is_regular_file(file)) {
+                problems.push_back({
+                    {"path", relative},
+                    {"error", "file is missing"},
+                });
+                continue;
+            }
+
+            const std::string hash = sha256_file(file);
+            if (hash != item.value("sha256", std::string{})) {
+                problems.push_back({
+                    {"path", relative},
+                    {"error", "sha256 mismatch"},
+                    {"expected", item.value("sha256", std::string{})},
+                    {"actual", hash},
+                });
+                continue;
+            }
+            ++verified;
+        }
+
+        std::cout << json({
+                         {"ok", problems.empty()},
+                         {"command", "verify"},
+                         {"snapshot", fs::absolute(root).string()},
+                         {"verifiedFiles", verified},
+                         {"problems", problems},
+                     }).dump(2)
+                  << '\n';
+        return problems.empty() ? 0 : 1;
+    } catch (const std::exception& error) {
+        return fail(std::string("Snapshot verification failed: ") +
+                    error.what());
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
+
+    Arguments args;
+    args.command = argv[1];
+
+    for (int i = 2; i < argc; ++i) {
+        const std::string option = argv[i];
+        bool parsed = true;
+
+        if (option == "--help") {
+            usage();
+            return 0;
+        } else if (option == "--project") {
+            parsed = read_argument(argc, argv, i, args.project);
+        } else if (option == "--target") {
+            parsed = read_argument(argc, argv, i, args.target);
+        } else if (option == "--root") {
+            parsed = read_argument(argc, argv, i, args.root);
+        } else {
+            return fail("Unknown option: " + option);
+        }
+
+        if (!parsed) {
+            return fail("Missing value for " + option);
+        }
+    }
+
+    if (args.command == "create") {
+        if (args.project.empty() || args.target.empty()) {
+            usage();
+            return 2;
+        }
+        return create_snapshot(args);
+    }
+    if (args.command == "verify") {
+        if (args.root.empty()) {
+            usage();
+            return 2;
+        }
+        return verify_snapshot(args);
+    }
+
+    usage();
+    return 2;
+}
