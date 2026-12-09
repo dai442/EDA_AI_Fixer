@@ -50,15 +50,26 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
-    if (code == "MISSING_DECOUPLING" ||
-        code == "ISOLATED_COMPONENT" ||
+    if (code == "MISSING_DECOUPLING") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_decoupling"},
+            "The system can recommend decoupling review but must not add "
+            "components.",
+        };
+    }
+
+    if (code == "ISOLATED_COMPONENT" ||
         code == "UNUSED_COMPONENT") {
         return {
             RiskLevel::Suggest,
             false,
             true,
-            {"review_decoupling", "review_component_removal"},
-            "The system can recommend a design change but must not apply it.",
+            {"review_component_removal", "mark_intentionally_unused"},
+            "The system can recommend component review but must not delete "
+            "components.",
         };
     }
 

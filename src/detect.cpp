@@ -1,6 +1,10 @@
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <map>
+#include <regex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -62,6 +66,57 @@ json issue(const std::string& code, const std::string& severity,
         {"designator", designator},
         {"primitiveIds", primitive_ids},
     };
+}
+
+bool is_power_net(const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char ch) {
+                       return static_cast<char>(std::toupper(ch));
+                   });
+    if (name.find("VCC") != std::string::npos ||
+        name.find("VDD") != std::string::npos ||
+        name.find("VIN") != std::string::npos ||
+        name.find("VBAT") != std::string::npos ||
+        name.find("VUSB") != std::string::npos) {
+        return true;
+    }
+    static const std::regex voltage_pattern(
+        R"(^\+?[0-9]+(\.[0-9]+)?V([0-9]+)?([_].*)?$)");
+    static const std::regex compact_voltage_pattern(
+        R"(^[0-9]+V[0-9]+([_].*)?$)");
+    return std::regex_match(name, voltage_pattern) ||
+           std::regex_match(name, compact_voltage_pattern);
+}
+
+bool is_ground_net(const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char ch) {
+                       return static_cast<char>(std::toupper(ch));
+                   });
+    return name == "0V" || name.find("GND") != std::string::npos;
+}
+
+bool is_capacitor(const std::string& designator,
+                  const std::string& device_name) {
+    std::string text = designator + " " + device_name;
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char ch) {
+                       return static_cast<char>(std::tolower(ch));
+                   });
+    return text.find("cap") != std::string::npos ||
+           text.find("capacitor") != std::string::npos ||
+           (!designator.empty() &&
+            (designator[0] == 'C' || designator[0] == 'c'));
+}
+
+json string_set_to_json(const std::set<std::string>& values) {
+    json result = json::array();
+    for (const std::string& value : values) {
+        result.push_back(value);
+    }
+    return result;
 }
 
 }  // namespace
@@ -174,9 +229,11 @@ int main(int argc, char** argv) {
             "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
             "const items = ready ? "
             "await eda.sch_Drc.check(true, false, true) : []; "
+            "const netlistText = ready ? "
+            "await eda.sch_Netlist.getNetlist('JLCEDA') : ''; "
             "return { components, drc: {"
             "pageUuid: page.uuid, tabId, ready, consistent, items"
-            "} };";
+            "}, netlistText };";
     }
 
     const eda_fixer::EdaCli cli(args.cli, args.session);
@@ -344,6 +401,153 @@ int main(int argc, char** argv) {
     }
     drc_report["fingerprints"] = fingerprints;
 
+    json design_report = {
+        {"available", false},
+        {"componentCount", 0},
+        {"powerNets", json::array()},
+        {"groundNets", json::array()},
+        {"decoupledPowerNets", json::array()},
+        {"diagnostics", 0},
+    };
+    std::size_t design_diagnostic_count = 0;
+    if (payload.contains("netlistText") &&
+        payload["netlistText"].is_string() &&
+        !payload["netlistText"].get<std::string>().empty()) {
+        try {
+            const json netlist =
+                json::parse(payload["netlistText"].get<std::string>());
+            const json components_map =
+                netlist.value("components", json::object());
+
+            std::set<std::string> power_nets;
+            std::set<std::string> ground_nets;
+            std::set<std::string> decoupled_power_nets;
+
+            for (auto component_it = components_map.begin();
+                 component_it != components_map.end(); ++component_it) {
+                const std::string unique_id = component_it.key();
+                const json& component = component_it.value();
+                const json props =
+                    component.value("props", json::object());
+                const std::string designator =
+                    props.value("Designator", std::string{});
+                const std::string device_name =
+                    props.value("DeviceName", std::string{});
+                const json pin_map =
+                    component.value("pinInfoMap", json::object());
+
+                std::vector<std::string> pin_nets;
+                json pin_evidence = json::array();
+                for (auto pin_it = pin_map.begin();
+                     pin_it != pin_map.end(); ++pin_it) {
+                    const json& pin = pin_it.value();
+                    const std::string net =
+                        pin.value("net", std::string{});
+                    pin_nets.push_back(net);
+                    pin_evidence.push_back({
+                        {"pinNumber",
+                         pin.value("number", pin_it.key())},
+                        {"net", net},
+                    });
+                    if (!net.empty()) {
+                        if (is_ground_net(net)) {
+                            ground_nets.insert(net);
+                        } else if (is_power_net(net)) {
+                            power_nets.insert(net);
+                        }
+                    }
+                }
+
+                const bool has_connected_pin =
+                    std::any_of(pin_nets.begin(), pin_nets.end(),
+                                [](const std::string& net) {
+                                    return !net.empty();
+                                });
+                if (!pin_nets.empty() && !has_connected_pin) {
+                    json isolated = issue(
+                        "ISOLATED_COMPONENT", "warning",
+                        "All pins of the component are unconnected",
+                        {}, designator);
+                    isolated["source"] = "netlist";
+                    isolated["uniqueId"] = unique_id;
+                    isolated["evidence"] = {
+                        {"deviceName", device_name},
+                        {"pins", pin_evidence},
+                    };
+                    isolated["confidence"] = "high";
+                    issues.push_back(std::move(isolated));
+                    ++design_diagnostic_count;
+                }
+
+                if (is_capacitor(designator, device_name)) {
+                    std::set<std::string> component_nets;
+                    for (const std::string& net : pin_nets) {
+                        if (!net.empty()) {
+                            component_nets.insert(net);
+                        }
+                    }
+                    bool has_power = false;
+                    bool has_ground = false;
+                    for (const std::string& net : component_nets) {
+                        has_power = has_power || is_power_net(net);
+                        has_ground = has_ground || is_ground_net(net);
+                    }
+                    if (has_power && has_ground) {
+                        for (const std::string& net : component_nets) {
+                            if (is_power_net(net)) {
+                                decoupled_power_nets.insert(net);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (const std::string& power_net : power_nets) {
+                if (decoupled_power_nets.find(power_net) !=
+                    decoupled_power_nets.end()) {
+                    continue;
+                }
+                json missing = issue(
+                    "MISSING_DECOUPLING", "warning",
+                    "No capacitor was found between this power net and a "
+                    "ground net",
+                    {});
+                missing["source"] = "netlist";
+                missing["powerNet"] = power_net;
+                missing["evidence"] = {
+                    {"powerNet", power_net},
+                    {"groundNets",
+                     string_set_to_json(ground_nets)},
+                    {"capacitorBridgingPowerAndGround", false},
+                };
+                missing["confidence"] = "medium";
+                missing["recommendation"] =
+                    "Review whether a 100nF local decoupling capacitor is "
+                    "required; do not add it automatically";
+                issues.push_back(std::move(missing));
+                ++design_diagnostic_count;
+            }
+
+            design_report = {
+                {"available", true},
+                {"componentCount", components_map.size()},
+                {"powerNets",
+                 string_set_to_json(power_nets)},
+                {"groundNets",
+                 string_set_to_json(ground_nets)},
+                {"decoupledPowerNets",
+                 string_set_to_json(decoupled_power_nets)},
+                {"diagnostics", design_diagnostic_count},
+            };
+        } catch (const std::exception& error) {
+            issues.push_back(issue(
+                "NETLIST_DIAGNOSTIC_FAILED", "warning",
+                std::string("Unable to parse netlist diagnostics: ") +
+                    error.what(),
+                {}));
+        }
+    }
+
     for (json& item : issues) {
         const eda_fixer::PolicyDecision decision =
             eda_fixer::classify_issue(
@@ -364,10 +568,13 @@ int main(int argc, char** argv) {
                           {"components", components.size()},
                           {"issues", issues.size()},
                           {"drcIssues", drc_issue_count},
+                          {"designDiagnostics",
+                           design_diagnostic_count},
                       }},
                      {"issues", issues},
                      {"components", components},
                      {"drc", drc_report},
+                     {"design", design_report},
                  }).dump(2)
               << '\n';
 
