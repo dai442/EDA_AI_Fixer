@@ -359,6 +359,7 @@ int main(int argc, char** argv) {
 
     const int current_round = state.value("round", 1);
     const int max_rounds = state.value("maxRounds", 3);
+    bool continue_auto = false;
     if (execution.exit_code == 0 && current_round < max_rounds) {
         const int next_round = current_round + 1;
         const std::string round_prefix =
@@ -472,6 +473,9 @@ int main(int argc, char** argv) {
                     {"snapshotRoot", next_snapshot.string()},
                     {"pendingApprovals", pending},
                 };
+                if (next_status == "ready_for_auto" && args.apply) {
+                    continue_auto = true;
+                }
             }
         }
     } else if (execution.exit_code == 0 &&
@@ -479,6 +483,29 @@ int main(int argc, char** argv) {
         state["maxRoundsReached"] = true;
         if (!write_json(state_path, state)) {
             return fail("Cannot update max-round state");
+        }
+    }
+
+    if (continue_auto) {
+        const auto continuation = run_tool(
+            "resume",
+            {"--run-dir", run_dir.string(), "--apply", "--cli", args.cli});
+        json continuation_value = continuation.value;
+        if (!continuation_value.is_object()) {
+            continuation_value = {
+                {"ok", false},
+                {"raw", continuation.raw},
+                {"exitCode", continuation.exit_code},
+            };
+        }
+        execution_value["autoContinuation"] = continuation_value;
+        append_trace(trace_path,
+                     {{"step", "auto-continuation"},
+                      {"ok", continuation.exit_code == 0},
+                      {"exitCode", continuation.exit_code}});
+        if (continuation.exit_code != 0) {
+            std::cout << execution_value.dump(2) << '\n';
+            return continuation.exit_code;
         }
     }
 
