@@ -81,3 +81,8 @@ target_include_directories(
   apply_plan
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(safe_run src/safe_run.cpp)
+target_include_directories(
+  safe_run
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)

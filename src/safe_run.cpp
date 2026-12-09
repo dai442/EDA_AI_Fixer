@@ -1,0 +1,335 @@
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <sys/wait.h>
+
+#include "json.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+struct Arguments {
+    std::string cli =
+        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string session;
+    std::string project_id;
+    std::string schematic;
+    std::string page;
+    std::string plan;
+    std::string project_path;
+    std::string snapshot_root;
+    std::string rescue;
+    bool apply = false;
+};
+
+struct ProcessResult {
+    int exit_code = -1;
+    std::string raw;
+    json value;
+};
+
+void usage() {
+    std::cout
+        << "Usage:\n"
+        << "  safe-run --plan APPROVED_JSON --session ID \\\n"
+        << "           --project-id ID --schematic NAME --page NAME \\\n"
+        << "           --project-path DIR --snapshot-root DIR \\\n"
+        << "           --rescue DIR [--apply] [--cli PATH]\n";
+}
+
+bool read_argument(int argc, char** argv, int& index,
+                   std::string& destination) {
+    if (index + 1 >= argc) {
+        return false;
+    }
+    destination = argv[++index];
+    return true;
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+std::string shell_quote(const std::string& value) {
+    std::string result = "'";
+    for (char ch : value) {
+        if (ch == '\'') {
+            result += "'\\''";
+        } else {
+            result += ch;
+        }
+    }
+    result += "'";
+    return result;
+}
+
+fs::path executable_directory() {
+    std::error_code error;
+    const fs::path executable = fs::read_symlink("/proc/self/exe", error);
+    return error ? fs::current_path() : executable.parent_path();
+}
+
+ProcessResult run_command(const fs::path& executable,
+                          const std::vector<std::string>& arguments,
+                          bool parse_json) {
+    std::ostringstream command;
+    command << shell_quote(executable.string());
+    for (const std::string& argument : arguments) {
+        command << ' ' << shell_quote(argument);
+    }
+    command << " 2>&1";
+
+    ProcessResult result;
+    FILE* pipe = popen(command.str().c_str(), "r");
+    if (pipe == nullptr) {
+        result.raw = "popen failed";
+        return result;
+    }
+
+    std::array<char, 4096> buffer{};
+    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
+        result.raw += buffer.data();
+    }
+    const int status = pclose(pipe);
+    result.exit_code =
+        WIFEXITED(status) ? WEXITSTATUS(status) : status;
+
+    if (parse_json) {
+        const std::size_t start = result.raw.find('{');
+        const std::size_t end = result.raw.rfind('}');
+        if (start != std::string::npos && end != std::string::npos &&
+            end >= start) {
+            try {
+                result.value =
+                    json::parse(result.raw.substr(start, end - start + 1));
+            } catch (const std::exception&) {
+                result.value = nullptr;
+            }
+        }
+    }
+    return result;
+}
+
+ProcessResult run_tool(const std::string& name,
+                       const std::vector<std::string>& arguments) {
+    return run_command(executable_directory() / name, arguments, true);
+}
+
+std::size_t drc_count(const json& result) {
+    if (!result.contains("afterDrc") || !result["afterDrc"].is_array()) {
+        return static_cast<std::size_t>(-1);
+    }
+    return result["afterDrc"].size();
+}
+
+int recover(const Arguments& args) {
+    std::cerr << "Verification failed; starting recovery\n";
+
+    run_command(fs::path(args.cli),
+                {"session", "close", "--session", args.session,
+                 "--destroy"},
+                true);
+    run_command(fs::path(args.cli), {"stop"}, true);
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+
+    ProcessResult restore;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        restore = run_tool(
+            "snapshot",
+            {"restore", "--project", args.project_path, "--root",
+             args.snapshot_root, "--rescue", args.rescue, "--apply"});
+        if (restore.exit_code == 0) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+    if (restore.exit_code != 0) {
+        std::cerr << restore.raw << '\n';
+        return fail("Automatic snapshot restore failed");
+    }
+
+    const auto compare =
+        run_tool("snapshot", {"compare", "--project", args.project_path,
+                              "--root", args.snapshot_root});
+    if (compare.exit_code != 0 || !compare.value.is_object() ||
+        !compare.value.value("identical", false)) {
+        std::cerr << compare.raw << '\n';
+        return fail("Recovery completed but verification failed");
+    }
+
+    std::cout << json({
+                     {"ok", false},
+                     {"status", "rolled_back"},
+                     {"recoveryVerified", true},
+                     {"restore", restore.value},
+                     {"compare", compare.value},
+                 }).dump(2)
+              << '\n';
+    return 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Arguments args;
+
+    if (const char* cli = std::getenv("EDA_CLI")) {
+        args.cli = cli;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+
+        if (option == "--help") {
+            usage();
+            return 0;
+        }
+        if (option == "--apply") {
+            args.apply = true;
+            continue;
+        }
+
+        bool parsed = true;
+        if (option == "--cli") {
+            parsed = read_argument(argc, argv, i, args.cli);
+        } else if (option == "--session") {
+            parsed = read_argument(argc, argv, i, args.session);
+        } else if (option == "--project-id") {
+            parsed = read_argument(argc, argv, i, args.project_id);
+        } else if (option == "--schematic") {
+            parsed = read_argument(argc, argv, i, args.schematic);
+        } else if (option == "--page") {
+            parsed = read_argument(argc, argv, i, args.page);
+        } else if (option == "--plan") {
+            parsed = read_argument(argc, argv, i, args.plan);
+        } else if (option == "--project-path") {
+            parsed = read_argument(argc, argv, i, args.project_path);
+        } else if (option == "--snapshot-root") {
+            parsed = read_argument(argc, argv, i, args.snapshot_root);
+        } else if (option == "--rescue") {
+            parsed = read_argument(argc, argv, i, args.rescue);
+        } else {
+            return fail("Unknown option: " + option);
+        }
+
+        if (!parsed) {
+            return fail("Missing value for " + option);
+        }
+    }
+
+    if (args.session.empty() || args.project_id.empty() ||
+        args.schematic.empty() || args.page.empty() ||
+        args.plan.empty() || args.project_path.empty() ||
+        args.snapshot_root.empty() || args.rescue.empty()) {
+        usage();
+        return 2;
+    }
+    if (!fs::is_directory(args.project_path) ||
+        !fs::is_directory(args.snapshot_root)) {
+        return fail("Project or snapshot directory is missing");
+    }
+    if (fs::exists(args.rescue)) {
+        return fail("Rescue directory already exists");
+    }
+
+    const auto baseline =
+        run_tool("snapshot", {"compare", "--project", args.project_path,
+                              "--root", args.snapshot_root});
+    if (baseline.exit_code != 0 || !baseline.value.is_object() ||
+        !baseline.value.value("identical", false)) {
+        std::cerr << baseline.raw << '\n';
+        return fail("Project does not match its pre-repair snapshot");
+    }
+
+    std::vector<std::string> apply_arguments = {
+        "--plan",       args.plan,       "--session",
+        args.session,   "--project-id",  args.project_id,
+        "--schematic",  args.schematic,  "--page",
+        args.page,      "--cli",         args.cli,
+    };
+    if (args.apply) {
+        apply_arguments.push_back("--apply");
+    }
+
+    if (!args.apply) {
+        std::cout << json({
+                         {"ok", true},
+                         {"dryRun", true},
+                         {"steps",
+                          {
+                              "verify baseline snapshot",
+                              "execute approved plan",
+                              "compare native DRC counts",
+                              "restore snapshot on failure",
+                          }},
+                         {"applyArguments", apply_arguments},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
+    const auto applied = run_tool("apply_plan", apply_arguments);
+    if (applied.exit_code != 0 || !applied.value.is_object()) {
+        std::cerr << applied.raw << '\n';
+        return recover(args);
+    }
+
+    const std::size_t before_count =
+        applied.value.contains("beforeDrc") &&
+                applied.value["beforeDrc"].is_array()
+            ? applied.value["beforeDrc"].size()
+            : static_cast<std::size_t>(-1);
+    const std::size_t after_count = drc_count(applied.value);
+
+    if (before_count == static_cast<std::size_t>(-1) ||
+        after_count == static_cast<std::size_t>(-1) ||
+        after_count > before_count) {
+        std::cerr << applied.raw << '\n';
+        return recover(args);
+    }
+
+    ProcessResult difference;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        difference =
+            run_tool("snapshot", {"compare", "--project", args.project_path,
+                                  "--root", args.snapshot_root});
+        if (difference.exit_code == 0 &&
+            difference.value.is_object() &&
+            !difference.value.value("identical", true)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+
+    if (difference.exit_code != 0 || !difference.value.is_object()) {
+        std::cerr << difference.raw << '\n';
+        return recover(args);
+    }
+    if (difference.value.value("identical", true)) {
+        std::cerr << "No persisted project change was detected\n";
+        return recover(args);
+    }
+
+    std::cout << json({
+                     {"ok", true},
+                     {"status", "applied_and_verified"},
+                     {"drcBefore", before_count},
+                     {"drcAfter", after_count},
+                     {"rescueCreated", false},
+                     {"applyResult", applied.value},
+                     {"difference", difference.value},
+                 }).dump(2)
+              << '\n';
+    return 0;
+}

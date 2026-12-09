@@ -199,8 +199,12 @@ int main(int argc, char** argv) {
             "} "
             "const afterConsistent = await "
             "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
+            "const saved = await eda.sch_Document.save(); "
             "const afterDrc = await "
             "eda.sch_Drc.check(true, false, true); "
+            "const persisted = await "
+            "eda.sch_SourceDocument.waitForPersistReady({"
+            "projectId: identity.projectId, timeoutMs:30000}); "
             "const pinStates = {}; "
             "for (const action of actions) { "
             "  const pinId = action.primitiveIds[0]; "
@@ -212,7 +216,7 @@ int main(int argc, char** argv) {
             "  pinStates[pinId] = pin ? pin.getState_NoConnected() : null; "
             "} "
             "return {tabId, beforeConsistent, afterConsistent, "
-            "beforeDrc, afterDrc, updates, pinStates};";
+            "saved, beforeDrc, afterDrc, persisted, updates, pinStates};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -230,6 +234,18 @@ int main(int argc, char** argv) {
         if (result.value("stage", "") != "") {
             std::cerr << result.dump(2) << '\n';
             return fail("EDA document preparation failed");
+        }
+
+        if (!result.contains("persisted") ||
+            !result["persisted"].value("ok", false)) {
+            std::cerr << result.dump(2) << '\n';
+            return fail("EDA persisted write verification failed");
+        }
+        if (!result.contains("saved") ||
+            !result["saved"].is_boolean() ||
+            !result["saved"].get<bool>()) {
+            std::cerr << result.dump(2) << '\n';
+            return fail("EDA document save failed");
         }
 
         bool all_updated = true;
