@@ -29,13 +29,25 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
-    if (code == "FLOATING_PIN" || code == "DANGLING_WIRE") {
+    if (code == "FLOATING_PIN") {
         return {
             RiskLevel::Confirm,
             false,
             true,
-            {"connect_pin", "set_no_connect", "remove_dangling_wire"},
-            "The repair changes electrical intent and needs human approval.",
+            {"set_no_connect"},
+            "Marking a floating pin as no-connect changes electrical intent "
+            "and needs human approval.",
+        };
+    }
+
+    if (code == "DANGLING_WIRE") {
+        return {
+            RiskLevel::Confirm,
+            false,
+            true,
+            {"remove_dangling_wire"},
+            "Removing the exact wire reported by DRC changes electrical "
+            "intent and needs human approval.",
         };
     }
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -167,6 +168,16 @@ int main(int argc, char** argv) {
                         action, plan, args.snapshot_root,
                         approval_error)) {
                     return fail("Approval rejected: " + approval_error);
+                }
+                const eda_fixer::PolicyDecision policy =
+                    eda_fixer::classify_issue(
+                        action.value("code", std::string("UNKNOWN")));
+                if (std::find(policy.allowed_actions.begin(),
+                              policy.allowed_actions.end(),
+                              selected_action) ==
+                    policy.allowed_actions.end()) {
+                    return fail("Selected action is not allowed for issue: " +
+                                selected_action);
                 }
             } else {
                 continue;

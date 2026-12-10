@@ -134,11 +134,22 @@ json read_json(const fs::path& path) {
 
 std::vector<std::string> action_values(const json& pending) {
     std::vector<std::string> actions;
+    const std::string code =
+        pending.value("code", std::string("UNKNOWN"));
     if (pending.contains("allowedActions") &&
         pending["allowedActions"].is_array()) {
         for (const json& action : pending["allowedActions"]) {
-            if (action.is_string()) {
-                actions.push_back(action.get<std::string>());
+            if (!action.is_string()) {
+                continue;
+            }
+            const std::string value = action.get<std::string>();
+            const bool implemented =
+                (code == "FLOATING_PIN" &&
+                 value == "set_no_connect") ||
+                (code == "DANGLING_WIRE" &&
+                 value == "remove_dangling_wire");
+            if (implemented) {
+                actions.push_back(value);
             }
         }
     }
