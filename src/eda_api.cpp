@@ -45,7 +45,7 @@ CliResponse EdaCli::run(const std::string& arguments) const {
     CliResponse response;
 
     const std::string command =
-        "timeout 60s " + shell_quote(executable_) + " " + arguments +
+        "timeout -k 5s 60s " + shell_quote(executable_) + " " + arguments +
         " 2>&1";
 
     FILE* pipe = popen(command.c_str(), "r");

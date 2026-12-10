@@ -111,3 +111,8 @@ target_include_directories(
   resume
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_executable(fix src/fix.cpp)
+target_include_directories(
+  fix
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)

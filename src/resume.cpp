@@ -83,7 +83,7 @@ ProcessResult run_tool(const std::string& name,
                        const std::vector<std::string>& arguments) {
     const fs::path executable = executable_directory() / name;
     std::ostringstream command;
-    command << "timeout 120s " << shell_quote(executable.string());
+    command << "timeout -k 10s 120s " << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }

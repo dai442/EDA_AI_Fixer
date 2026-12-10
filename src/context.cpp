@@ -80,16 +80,31 @@ int main(int argc, char** argv) {
     }
 
     eda_fixer::EdaCli cli(args.cli, "");
-    const auto opened = cli.execute(
-        "open --path " + eda_fixer::shell_quote(args.project));
-    if (!opened.ok || !opened.body.contains("value") ||
-        !opened.body["value"].is_object()) {
-        std::cerr << opened.raw << '\n';
-        return fail("Failed to open project");
+    std::string session_id;
+    const auto sessions = cli.execute("session list");
+    if (sessions.ok && sessions.body.contains("value") &&
+        sessions.body["value"].is_array()) {
+        for (const json& session : sessions.body["value"]) {
+            if (session.value("status", std::string{}) == "alive" &&
+                session.value("path", std::string{}) == args.project) {
+                session_id =
+                    session.value("sessionId", std::string{});
+                break;
+            }
+        }
     }
 
-    const std::string session_id =
-        opened.body["value"].value("sessionId", std::string{});
+    if (session_id.empty()) {
+        const auto opened = cli.execute(
+            "open --path " + eda_fixer::shell_quote(args.project));
+        if (!opened.ok || !opened.body.contains("value") ||
+            !opened.body["value"].is_object()) {
+            std::cerr << opened.raw << '\n';
+            return fail("Failed to open project");
+        }
+        session_id =
+            opened.body["value"].value("sessionId", std::string{});
+    }
     if (session_id.empty()) {
         return fail("EDA did not return a session ID");
     }

@@ -31,6 +31,7 @@ tools execute only policy-approved changes and verify the result.
 | 模块 | 当前能力 |
 | --- | --- |
 | 统一入口 | `eda-fixer` 命令行 |
+| 一条命令修复 | `fix` 自动检测、安全动作、交互审批和 3 轮推进 |
 | 工程上下文 | 从 `.eprj3` 自动打开工程并解析 session、project、schematic、page |
 | 运行状态 | `run` 检测后创建快照、计划和可恢复的 run-state |
 | 恢复执行 | `resume` 加载运行状态、审批并继续 safe-run |
@@ -83,6 +84,7 @@ build/eda-fixer
 build/context
 build/run
 build/resume
+build/fix
 build/detect
 build/inspect
 build/set_value
@@ -106,6 +108,45 @@ export DEEPSEEK_API_KEY='<your-key>'
 ```
 
 ## 使用流程
+
+### 推荐：一条命令修复
+
+默认只生成计划和快照：
+
+```bash
+./build/eda-fixer fix \
+  --project '/path/to/project/project.eprj3' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --runs-root runs
+```
+
+增加 `--apply` 后会：
+
+1. 自动执行 `ready_for_auto` 动作；
+2. 交互展示需要人工确认的电气问题；
+3. 执行选择后的动作；
+4. 运行 DRC、网表、持久化验证；
+5. 自动进入下一轮，最多 3 轮；
+6. 失败时恢复运行前快照。
+
+```bash
+./build/eda-fixer fix \
+  --project '/path/to/project/project.eprj3' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --runs-root runs \
+  --apply
+```
+
+只执行安全自动动作、遇到确认项立即停止：
+
+```bash
+./build/eda-fixer fix \
+  --project '/path/to/project/project.eprj3' \
+  --safe-auto \
+  --apply
+```
 
 ### 0. 自动创建一次检测运行
 
