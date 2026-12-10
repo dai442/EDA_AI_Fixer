@@ -148,6 +148,9 @@ int main(int argc, char** argv) {
         std::size_t approval_count = 0;
         std::size_t suggestion_count = 0;
         std::size_t blocked_count = 0;
+        const json available_nets =
+            detection.value("design", json::object())
+                .value("nets", json::array());
 
         std::set<std::string> used_designators;
         if (detection.contains("components") &&
@@ -242,11 +245,16 @@ int main(int argc, char** argv) {
                     }
                     break;
                 }
-                case eda_fixer::RiskLevel::Confirm:
-                    actions.push_back(base_action(
-                        issue, "issue-" + std::to_string(index), policy));
+                case eda_fixer::RiskLevel::Confirm: {
+                    json action = base_action(
+                        issue, "issue-" + std::to_string(index), policy);
+                    if (code == "FLOATING_PIN") {
+                        action["availableNets"] = available_nets;
+                    }
+                    actions.push_back(std::move(action));
                     ++approval_count;
                     break;
+                }
                 case eda_fixer::RiskLevel::Suggest:
                     actions.push_back(base_action(
                         issue, "issue-" + std::to_string(index), policy));

@@ -35,6 +35,7 @@ struct Arguments {
     std::string rollback_run_id;
     std::string diff_run_id;
     std::string resume_run_id;
+    std::string target_net;
     std::map<std::string, std::string> selections;
     std::size_t history_limit = 10;
     bool apply = false;
@@ -61,7 +62,8 @@ void usage() {
         << "      [--select ISSUE_ID=ACTION]... [--safe-auto]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
-        << "      [--select ISSUE_ID=ACTION]... [--cli PATH]\n"
+        << "      [--select ISSUE_ID=ACTION]... [--target-net NET] \\\n"
+        << "      [--cli PATH]\n"
         << "\n"
         << "Without --apply the command only detects and prints the plan.\n"
         << "With --apply, safe actions run automatically; confirm actions\n"
@@ -523,6 +525,47 @@ std::string choose_action(const json& pending) {
     return actions[static_cast<std::size_t>(choice - 1)];
 }
 
+bool available_nets_contains(const json& pending,
+                             const std::string& target_net) {
+    if (!pending.contains("availableNets") ||
+        !pending["availableNets"].is_array()) {
+        return true;
+    }
+    for (const json& net : pending["availableNets"]) {
+        if (net.is_string() &&
+            net.get<std::string>() == target_net) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string prompt_target_net(const json& pending) {
+    if (pending.contains("availableNets") &&
+        pending["availableNets"].is_array() &&
+        !pending["availableNets"].empty()) {
+        std::cout << "  Available nets:\n";
+        for (const json& net : pending["availableNets"]) {
+            if (net.is_string()) {
+                std::cout << "    - " << net.get<std::string>()
+                          << '\n';
+            }
+        }
+    }
+    std::cout << "Target net (exact existing name): ";
+    std::string target_net;
+    if (!std::getline(std::cin, target_net) ||
+        target_net.empty()) {
+        std::cout << "No target net; skipping\n";
+        return {};
+    }
+    if (!available_nets_contains(pending, target_net)) {
+        std::cout << "Target net is not in the candidate list; skipping\n";
+        return {};
+    }
+    return target_net;
+}
+
 int execute_rounds(const Arguments& args, const fs::path& run_dir,
                    int selection_round) {
     const fs::path state_path = run_dir / "run-state.json";
@@ -625,27 +668,50 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
         std::size_t approved_count = 0;
         for (const json& item : pending) {
             std::string action;
+            std::string target_net;
             if (use_selections) {
                 const auto selection =
                     args.selections.find(
                         item.value("issueId", std::string{}));
                 if (selection != args.selections.end()) {
                     action = selection->second;
+                    if (action == "connect_pin") {
+                        target_net = args.target_net;
+                        if (!available_nets_contains(
+                                item, target_net)) {
+                            return fail(
+                                "Target net is not available for " +
+                                item.value("issueId",
+                                           std::string{}));
+                        }
+                    }
                 }
             } else {
                 action = choose_action(item);
+                if (action == "connect_pin") {
+                    target_net = prompt_target_net(item);
+                    if (target_net.empty()) {
+                        continue;
+                    }
+                }
             }
             if (action.empty()) {
                 continue;
             }
-            const auto approval = run_tool(
-                "resume",
-                {"--run-dir", run_dir.string(), "--issue-id",
-                 item.value("issueId", std::string{}), "--action", action,
-                 "--note",
-                 use_selections ? "explicit fix selection"
-                                : "interactive fix approval",
-                 "--cli", args.cli});
+            std::vector<std::string> approval_arguments = {
+                "--run-dir", run_dir.string(), "--issue-id",
+                item.value("issueId", std::string{}), "--action", action,
+                "--note",
+                use_selections ? "explicit fix selection"
+                               : "interactive fix approval",
+                "--cli", args.cli,
+            };
+            if (!target_net.empty()) {
+                approval_arguments.push_back("--target-net");
+                approval_arguments.push_back(target_net);
+            }
+            const auto approval =
+                run_tool("resume", approval_arguments);
             if (approval.exit_code != 0) {
                 std::cerr << approval.raw << '\n';
                 continue;
@@ -818,6 +884,8 @@ int main(int argc, char** argv) {
         } else if (option == "--resume") {
             parsed = read_argument(
                 argc, argv, i, args.resume_run_id);
+        } else if (option == "--target-net") {
+            parsed = read_argument(argc, argv, i, args.target_net);
         } else if (option == "--limit") {
             std::string value;
             parsed = read_argument(argc, argv, i, value);
@@ -861,6 +929,19 @@ int main(int argc, char** argv) {
         if (!parsed) {
             return fail("Missing value for " + option);
         }
+    }
+
+    bool has_connect_selection = false;
+    for (const auto& selection : args.selections) {
+        has_connect_selection =
+            has_connect_selection ||
+            selection.second == "connect_pin";
+    }
+    if (!args.target_net.empty() && !has_connect_selection) {
+        return fail("--target-net requires a connect_pin selection");
+    }
+    if (has_connect_selection && args.target_net.empty()) {
+        return fail("connect_pin requires --target-net");
     }
 
     if (args.history) {

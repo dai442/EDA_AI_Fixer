@@ -404,6 +404,7 @@ int main(int argc, char** argv) {
     json design_report = {
         {"available", false},
         {"componentCount", 0},
+        {"nets", json::array()},
         {"powerNets", json::array()},
         {"groundNets", json::array()},
         {"decoupledPowerNets", json::array()},
@@ -422,6 +423,7 @@ int main(int argc, char** argv) {
             std::set<std::string> power_nets;
             std::set<std::string> ground_nets;
             std::set<std::string> decoupled_power_nets;
+            std::set<std::string> all_nets;
 
             for (auto component_it = components_map.begin();
                  component_it != components_map.end(); ++component_it) {
@@ -450,6 +452,7 @@ int main(int argc, char** argv) {
                         {"net", net},
                     });
                     if (!net.empty()) {
+                        all_nets.insert(net);
                         if (is_ground_net(net)) {
                             ground_nets.insert(net);
                         } else if (is_power_net(net)) {
@@ -531,6 +534,7 @@ int main(int argc, char** argv) {
             design_report = {
                 {"available", true},
                 {"componentCount", components_map.size()},
+                {"nets", string_set_to_json(all_nets)},
                 {"powerNets",
                  string_set_to_json(power_nets)},
                 {"groundNets",

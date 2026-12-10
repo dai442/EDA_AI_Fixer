@@ -372,6 +372,8 @@ int main(int argc, char** argv) {
                  action.value("fingerprint", std::string{})},
                 {"allowedActions",
                  action.value("allowedActions", json::array())},
+                {"availableNets",
+                 action.value("availableNets", json::array())},
             });
         } else if (status == "suggestion_only") {
             ++suggestion_actions;

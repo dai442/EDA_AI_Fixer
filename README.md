@@ -45,6 +45,7 @@ tools execute only policy-approved changes and verify the result.
 | 位号修改 | 冲突检查、格式检查、自动/手动修改和回读 |
 | 审批门禁 | 仅允许策略白名单中的动作 |
 | 审批绑定 | 绑定快照哈希、计划哈希、DRC 指纹和过期时间 |
+| 引脚连接 | 将已批准的悬空引脚连接到用户明确指定的现有网络 |
 | NC 修复 | 对已批准的悬空引脚设置 `noConnected` |
 | 悬空导线 | 对已批准的 DRC 导线组执行定向删除，并检查网表不变 |
 | DRC 回归 | 使用稳定指纹比较 resolved/persisting/introduced |
@@ -159,6 +160,23 @@ export DEEPSEEK_API_KEY='<your-key>'
 
 `--select` 可以使用多次，但只绑定第一轮的问题编号。执行后进入下一轮时，
 程序会停止并保留新的待审批项，避免不同轮次复用同一编号造成误操作。
+
+将悬空引脚连接到现有网络时，必须显式指定 `--target-net`：
+
+```bash
+./build/eda-fixer fix \
+  --project '/path/to/project/project.eprj3' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --runs-root runs \
+  --apply \
+  --select 'issue-2=connect_pin' \
+  --target-net '$1N1'
+```
+
+交互模式会在选择 `connect_pin` 后列出当前工程已有网络。程序不会创建新的
+目标网络，也不会猜测连接意图；批准记录会绑定 `targetNet`，执行后只允许
+目标引脚发生预期的网络变化。
 
 查看最近运行历史：
 

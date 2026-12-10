@@ -34,8 +34,8 @@ PolicyDecision classify_issue(const std::string& code) {
             RiskLevel::Confirm,
             false,
             true,
-            {"set_no_connect"},
-            "Marking a floating pin as no-connect changes electrical intent "
+            {"connect_pin", "set_no_connect"},
+            "Connecting or marking a floating pin changes electrical intent "
             "and needs human approval.",
         };
     }

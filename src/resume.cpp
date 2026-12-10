@@ -27,6 +27,7 @@ struct Arguments {
     std::string run_dir;
     std::string issue_id;
     std::string action;
+    std::string target_net;
     std::string note;
     bool apply = false;
 };
@@ -41,7 +42,8 @@ void usage() {
     std::cout
         << "Usage:\n"
         << "  resume --run-id ID [--runs-root DIR] \\\n"
-        << "         [--issue-id ID --action ACTION] [--note TEXT] \\\n"
+        << "         [--issue-id ID --action ACTION] \\\n"
+        << "         [--target-net NET] [--note TEXT] \\\n"
         << "         [--apply] [--cli PATH]\n"
         << "  resume --run-dir DIR [same options]\n";
 }
@@ -194,6 +196,8 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.issue_id);
         } else if (option == "--action") {
             parsed = read_argument(argc, argv, i, args.action);
+        } else if (option == "--target-net") {
+            parsed = read_argument(argc, argv, i, args.target_net);
         } else if (option == "--note") {
             parsed = read_argument(argc, argv, i, args.note);
         } else {
@@ -216,6 +220,14 @@ int main(int argc, char** argv) {
         if (args.issue_id.empty() || args.action.empty()) {
             return fail("--issue-id and --action must be used together");
         }
+    }
+    if (!args.target_net.empty() &&
+        (args.issue_id.empty() || args.action != "connect_pin")) {
+        return fail("--target-net is only valid with connect_pin");
+    }
+    if (args.action == "connect_pin" &&
+        args.target_net.empty()) {
+        return fail("connect_pin requires --target-net");
     }
 
     const fs::path run_dir = fs::absolute(args.run_dir);
@@ -241,15 +253,21 @@ int main(int argc, char** argv) {
 
     if (!args.issue_id.empty()) {
         const fs::path approved_path = run_dir / "round-1-approved.json";
-        const auto approval = run_tool(
-            "approve",
-            {"--input", plan_path.string(),
-             "--issue-id", args.issue_id,
-             "--action", args.action,
-             "--output", approved_path.string(),
-             "--snapshot-root",
-             state.value("snapshotRoot", std::string{}),
-             "--note", args.note});
+        std::vector<std::string> approval_arguments = {
+            "--input", plan_path.string(),
+            "--issue-id", args.issue_id,
+            "--action", args.action,
+            "--output", approved_path.string(),
+            "--snapshot-root",
+            state.value("snapshotRoot", std::string{}),
+            "--note", args.note,
+        };
+        if (!args.target_net.empty()) {
+            approval_arguments.push_back("--target-net");
+            approval_arguments.push_back(args.target_net);
+        }
+        const auto approval =
+            run_tool("approve", approval_arguments);
         if (approval.exit_code != 0 || !approval.value.is_object() ||
             !approval.value.value("ok", false)) {
             std::cerr << approval.raw << '\n';
@@ -440,6 +458,9 @@ int main(int argc, char** argv) {
                              action.value("fingerprint", std::string{})},
                             {"allowedActions",
                              action.value("allowedActions",
+                                          json::array())},
+                            {"availableNets",
+                             action.value("availableNets",
                                           json::array())},
                         });
                     } else if (status == "suggestion_only") {

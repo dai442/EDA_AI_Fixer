@@ -21,6 +21,7 @@ struct Arguments {
     std::string output;
     std::string issue_id;
     std::string action;
+    std::string target_net;
     std::string note;
     std::string snapshot_root;
 };
@@ -30,7 +31,8 @@ void usage() {
         << "Usage:\n"
         << "  approve --input PLAN_JSON --issue-id ID \\\n"
         << "          --action ACTION --output APPROVED_JSON \\\n"
-        << "          --snapshot-root DIR [--note TEXT]\n";
+        << "          --snapshot-root DIR [--target-net NET] \\\n"
+        << "          [--note TEXT]\n";
 }
 
 int fail(const std::string& message) {
@@ -77,6 +79,8 @@ int main(int argc, char** argv) {
             args.issue_id = value;
         } else if (option == "--action") {
             args.action = value;
+        } else if (option == "--target-net") {
+            args.target_net = value;
         } else if (option == "--note") {
             args.note = value;
         } else if (option == "--snapshot-root") {
@@ -131,6 +135,13 @@ int main(int argc, char** argv) {
         if (!eda_fixer::is_executable_action(args.action)) {
             return fail("Requested action has no executable implementation");
         }
+        if (args.action == "connect_pin" && args.target_net.empty()) {
+            return fail("connect_pin requires --target-net");
+        }
+        if (args.action != "connect_pin" &&
+            !args.target_net.empty()) {
+            return fail("--target-net is only valid for connect_pin");
+        }
         if (selected->value("status", std::string{}) !=
             "awaiting_approval") {
             return fail("Issue is not awaiting approval");
@@ -140,11 +151,15 @@ int main(int argc, char** argv) {
         }
 
         (*selected)["selectedAction"] = args.action;
+        if (args.action == "connect_pin") {
+            (*selected)["targetNet"] = args.target_net;
+        }
         (*selected)["status"] = "approved";
         (*selected)["approval"] = {
             {"approved", true},
             {"approvalId", approval_id()},
             {"action", args.action},
+            {"targetNet", args.target_net},
             {"note", args.note},
             {"issueFingerprint",
              selected->value("fingerprint", std::string{})},

@@ -186,6 +186,23 @@ int main(int argc, char** argv) {
                             selected_action);
             }
 
+            if (selected_action == "connect_pin") {
+                const std::string target_net =
+                    action.value("targetNet", std::string{});
+                if (target_net.empty()) {
+                    return fail(
+                        "Connect-pin action requires a target net");
+                }
+                if (!action.contains("primitiveIds") ||
+                    !action["primitiveIds"].is_array() ||
+                    action["primitiveIds"].size() != 1 ||
+                    !action["primitiveIds"][0].is_string()) {
+                    return fail(
+                        "Connect-pin action must target exactly one pin ID");
+                }
+                approved_actions.push_back(action);
+                continue;
+            }
             if (selected_action == "set_no_connect") {
                 approved_actions.push_back(action);
                 continue;
@@ -327,6 +344,56 @@ int main(int argc, char** argv) {
             "      updates.push({issueId: action.issueId, ok: removed.ok, "
             "wireId: wireIds[0], error: removed.ok ? null : removed.error}); "
             "      continue; "
+            "    } "
+            "    if (action.selectedAction === 'connect_pin') { "
+            "      const pinIds = action.primitiveIds || []; "
+            "      const targetNet = action.targetNet || ''; "
+            "      if (pinIds.length !== 1 || !targetNet) { "
+            "        updates.push({issueId: action.issueId, ok: false, "
+            "error: 'connect_pin requires one pin and a target net'}); "
+            "        continue; "
+            "      } "
+            "      const targetExists = beforeNetlist.some("
+            "row => row.net === targetNet); "
+            "      if (!targetExists) { "
+            "        updates.push({issueId: action.issueId, ok: false, "
+            "error: 'target net does not exist'}); continue; "
+            "      } "
+            "      const pinId = pinIds[0]; "
+            "      const separator = pinId.indexOf('-'); "
+            "      const componentId = separator > 0 "
+            "? pinId.slice(0, separator) : ''; "
+            "      if (!componentId) { "
+            "        updates.push({issueId: action.issueId, ok: false, "
+            "error: 'cannot derive component ID'}); continue; "
+            "      } "
+            "      const pins = await "
+            "eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(componentId); "
+            "      const pin = pins && pins.find("
+            "p => p.getState_PrimitiveId() === pinId); "
+            "      if (!pin) { "
+            "        updates.push({issueId: action.issueId, ok: false, "
+            "error: 'target pin not found'}); continue; "
+            "      } "
+            "      const asyncPin = pin.toAsync(); "
+            "      asyncPin.setState_NoConnected(false); "
+            "      await asyncPin.done(); "
+            "      await eda.sch_PrimitiveAttribute.createNetLabel("
+            "pin.getState_X(), pin.getState_Y(), targetNet); "
+            "      const componentDetail = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "        ...identity, primitiveId: componentId"
+            "      }); "
+            "      const pinDetail = componentDetail.ok && componentDetail.value "
+            "? componentDetail.value.pins.find(p => p.pinId === pinId) : null; "
+            "      actionTargets[action.issueId] = {"
+            "        uniqueId: componentDetail.ok && componentDetail.value "
+            "? componentDetail.value.properties['Unique ID'] : '', "
+            "        pinNumber: pinDetail ? pinDetail.pinNumber : null, "
+            "        targetNet"
+            "      }; "
+            "      updates.push({issueId: action.issueId, ok: true, pinId, "
+            "targetNet}); continue; "
             "    } "
             "    updates.push({issueId: action.issueId, ok: false, "
             "error: 'unsupported action'}); continue; "
@@ -525,12 +592,14 @@ int main(int argc, char** argv) {
                 keys.insert(entry.first);
             }
 
-            std::set<std::string> allowed_changes;
+            std::map<std::string, std::string> expected_changes;
             if (result.contains("actionTargets") &&
                 result["actionTargets"].is_object()) {
                 for (const json& action : approved_actions) {
-                    if (action.value("selectedAction", std::string{}) !=
-                        "set_no_connect") {
+                    const std::string selected_action =
+                        action.value("selectedAction", std::string{});
+                    if (selected_action != "set_no_connect" &&
+                        selected_action != "connect_pin") {
                         continue;
                     }
                     const std::string issue_id =
@@ -545,8 +614,11 @@ int main(int argc, char** argv) {
                     const std::string pin_number =
                         target.value("pinNumber", std::string{});
                     if (!unique_id.empty() && !pin_number.empty()) {
-                        allowed_changes.insert(unique_id + "|" +
-                                               pin_number);
+                        expected_changes[unique_id + "|" + pin_number] =
+                            selected_action == "connect_pin"
+                                ? target.value("targetNet",
+                                               std::string{})
+                                : std::string{};
                     }
                 }
             }
@@ -565,12 +637,15 @@ int main(int argc, char** argv) {
                 if (before_net == after_net) {
                     continue;
                 }
+                const auto expected_it =
+                    expected_changes.find(key);
                 json difference = {
                     {"connection", key},
                     {"before", before_net},
                     {"after", after_net},
                     {"allowed",
-                     allowed_changes.find(key) != allowed_changes.end()},
+                     expected_it != expected_changes.end() &&
+                         after_net == expected_it->second},
                 };
                 changed.push_back(difference);
                 if (!difference["allowed"].get<bool>()) {
@@ -578,12 +653,29 @@ int main(int argc, char** argv) {
                 }
             }
 
-            netlist_ok = unexpected.empty();
+            json missing_expected = json::array();
+            for (const auto& expected : expected_changes) {
+                const auto after_it = after.find(expected.first);
+                const std::string actual =
+                    after_it == after.end() ? "<missing>"
+                                            : after_it->second;
+                if (actual != expected.second) {
+                    missing_expected.push_back({
+                        {"connection", expected.first},
+                        {"expected", expected.second},
+                        {"actual", actual},
+                    });
+                }
+            }
+
+            netlist_ok =
+                unexpected.empty() && missing_expected.empty();
             netlist_verification = {
                 {"ok", netlist_ok},
                 {"changed", !changed.empty()},
                 {"changedConnections", changed},
                 {"unexpectedDifferences", unexpected},
+                {"missingExpectedChanges", missing_expected},
             };
         } else {
             netlist_verification = {
