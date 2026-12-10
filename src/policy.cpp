@@ -54,11 +54,12 @@ PolicyDecision classify_issue(const std::string& code) {
     if (code == "MISSING_VALUE" ||
         code == "COMPONENT_DETAIL_UNAVAILABLE") {
         return {
-            RiskLevel::Confirm,
+            RiskLevel::Suggest,
             false,
             true,
             {"set_property", "request_component_data"},
-            "The correct replacement value or missing data is not inferable.",
+            "The correct replacement value or missing data is not inferable, "
+            "so it must be reviewed manually.",
         };
     }
 

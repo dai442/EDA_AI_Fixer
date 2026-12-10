@@ -125,10 +125,11 @@ int main(int argc, char** argv) {
         if (policy.level != eda_fixer::RiskLevel::Confirm) {
             return fail("Issue does not require interactive approval");
         }
-        if (std::find(policy.allowed_actions.begin(),
-                      policy.allowed_actions.end(),
-                      args.action) == policy.allowed_actions.end()) {
+        if (!eda_fixer::action_is_allowed(policy, args.action)) {
             return fail("Requested action is not allowed by policy");
+        }
+        if (!eda_fixer::is_executable_action(args.action)) {
+            return fail("Requested action has no executable implementation");
         }
         if (selected->value("status", std::string{}) !=
             "awaiting_approval") {

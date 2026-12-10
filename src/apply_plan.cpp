@@ -172,15 +172,18 @@ int main(int argc, char** argv) {
                 const eda_fixer::PolicyDecision policy =
                     eda_fixer::classify_issue(
                         action.value("code", std::string("UNKNOWN")));
-                if (std::find(policy.allowed_actions.begin(),
-                              policy.allowed_actions.end(),
-                              selected_action) ==
-                    policy.allowed_actions.end()) {
+                if (!eda_fixer::action_is_allowed(policy,
+                                                  selected_action)) {
                     return fail("Selected action is not allowed for issue: " +
                                 selected_action);
                 }
             } else {
                 continue;
+            }
+
+            if (!eda_fixer::is_executable_action(selected_action)) {
+                return fail("Selected action has no executable implementation: " +
+                            selected_action);
             }
 
             if (selected_action == "set_no_connect") {
