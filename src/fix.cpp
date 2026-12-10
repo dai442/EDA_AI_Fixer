@@ -33,6 +33,7 @@ struct Arguments {
     std::string runs_root = "runs";
     std::string run_id;
     std::string rollback_run_id;
+    std::string diff_run_id;
     std::map<std::string, std::string> selections;
     std::size_t history_limit = 10;
     bool apply = false;
@@ -54,6 +55,7 @@ void usage() {
         << "  fix --status [--runs-root DIR] [--run-id ID]\n"
         << "  fix --history [--runs-root DIR] [--limit N]\n"
         << "  fix --rollback RUN_ID|latest [--runs-root DIR]\n"
+        << "  fix --diff RUN_ID|latest [--runs-root DIR]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--cli PATH]\n"
@@ -303,6 +305,66 @@ int show_history(const Arguments& args) {
                      {"runsRoot", fs::absolute(args.runs_root).string()},
                      {"count", items.size()},
                      {"runs", items},
+                 }).dump(2)
+              << '\n';
+    return 0;
+}
+
+int diff_run(const Arguments& args) {
+    fs::path run_dir;
+    if (args.diff_run_id == "latest") {
+        const auto runs = discover_runs(args.runs_root);
+        if (runs.empty()) {
+            return fail("No run state was found under " +
+                        args.runs_root);
+        }
+        run_dir = runs.front().directory;
+    } else {
+        if (!valid_run_id(args.diff_run_id)) {
+            return fail("Invalid run ID: " + args.diff_run_id);
+        }
+        run_dir = fs::path(args.runs_root) / args.diff_run_id;
+    }
+    run_dir = fs::absolute(run_dir);
+
+    const fs::path state_path = run_dir / "run-state.json";
+    const json state = read_json(state_path);
+    if (!state.is_object()) {
+        return fail("Cannot read run state: " +
+                    state_path.string());
+    }
+    const fs::path project_root =
+        state.value("projectRoot", std::string{});
+    const fs::path snapshot_root = run_dir / "snapshot";
+    if (project_root.empty()) {
+        return fail("Run state has no project root");
+    }
+    if (!fs::is_regular_file(snapshot_root / kSnapshotManifest)) {
+        return fail("Run snapshot is missing: " +
+                    snapshot_root.string());
+    }
+
+    const auto compare = run_tool(
+        "snapshot",
+        {"compare", "--project", project_root.string(),
+         "--root", snapshot_root.string()});
+    if (compare.exit_code != 0 || !compare.value.is_object() ||
+        !compare.value.value("ok", false)) {
+        std::cerr << compare.raw << '\n';
+        return fail("Run diff failed");
+    }
+
+    std::cout << json({
+                     {"ok", true},
+                     {"command", "diff"},
+                     {"runId",
+                      state.value("runId",
+                                  run_dir.filename().string())},
+                     {"projectRoot", project_root.string()},
+                     {"snapshotRoot", snapshot_root.string()},
+                     {"rolledBack",
+                      state.value("rolledBack", false)},
+                     {"compare", compare.value},
                  }).dump(2)
               << '\n';
     return 0;
@@ -669,6 +731,9 @@ int main(int argc, char** argv) {
         } else if (option == "--rollback") {
             parsed = read_argument(
                 argc, argv, i, args.rollback_run_id);
+        } else if (option == "--diff") {
+            parsed = read_argument(
+                argc, argv, i, args.diff_run_id);
         } else if (option == "--limit") {
             std::string value;
             parsed = read_argument(argc, argv, i, value);
@@ -716,6 +781,7 @@ int main(int argc, char** argv) {
 
     if (args.history) {
         if (args.status || !args.rollback_run_id.empty() ||
+            !args.diff_run_id.empty() ||
             !args.run_id.empty() || args.apply || args.safe_auto ||
             !args.selections.empty()) {
             return fail(
@@ -726,8 +792,18 @@ int main(int argc, char** argv) {
     if (args.history_limit_set) {
         return fail("--limit requires --history");
     }
+    if (!args.diff_run_id.empty()) {
+        if (args.status || !args.rollback_run_id.empty() ||
+            !args.run_id.empty() || args.apply || args.safe_auto ||
+            !args.selections.empty()) {
+            return fail(
+                "--diff cannot be combined with run or apply options");
+        }
+        return diff_run(args);
+    }
     if (!args.rollback_run_id.empty()) {
-        if (args.status || !args.run_id.empty() || args.apply ||
+        if (args.status || !args.diff_run_id.empty() ||
+            !args.run_id.empty() || args.apply ||
             args.safe_auto || !args.selections.empty()) {
             return fail(
                 "--rollback cannot be combined with run or apply options");
@@ -736,6 +812,7 @@ int main(int argc, char** argv) {
     }
     if (args.status) {
         if (args.apply || args.safe_auto || args.history ||
+            !args.diff_run_id.empty() ||
             !args.selections.empty()) {
             return fail(
                 "--status cannot be combined with apply options");

@@ -166,6 +166,21 @@ export DEEPSEEK_API_KEY='<your-key>'
 ./build/eda-fixer fix --history --limit 10
 ```
 
+只读比较当前工程与某次运行前快照：
+
+```bash
+./build/eda-fixer fix --diff '<run-id>'
+```
+
+比较最近一次运行：
+
+```bash
+./build/eda-fixer fix --diff latest
+```
+
+`--diff` 不会启动 EDA 或修改工程；输出中的 `identical`、`modified`、
+`added` 和 `removed` 可直接用于查看某次运行究竟改动了哪些文件。
+
 回滚指定运行前的快照：
 
 ```bash
