@@ -47,6 +47,7 @@ tools execute only policy-approved changes and verify the result.
 | 审批绑定 | 绑定快照哈希、计划哈希、DRC 指纹和过期时间 |
 | 引脚连接 | 将已批准的悬空引脚连接到用户明确指定的现有网络 |
 | NC 修复 | 对已批准的悬空引脚设置 `noConnected` |
+| 缺失值修复 | 对已批准的 `MISSING_VALUE` 显式写入 `Value` 并回读验证 |
 | 悬空导线 | 对已批准的 DRC 导线组执行定向删除，并检查网表不变 |
 | DRC 回归 | 使用稳定指纹比较 resolved/persisting/introduced |
 | 网表语义门禁 | 规范化 Unique ID、引脚和网络，拦截非预期连接变化 |
@@ -177,6 +178,20 @@ export DEEPSEEK_API_KEY='<your-key>'
 交互模式会在选择 `connect_pin` 后列出当前工程已有网络。程序不会创建新的
 目标网络，也不会猜测连接意图；批准记录会绑定 `targetNet`，执行后只允许
 目标引脚发生预期的网络变化。
+
+修复 `MISSING_VALUE` 时必须显式指定属性和值：
+
+```bash
+./build/eda-fixer fix --resume latest \
+  --apply \
+  --select 'issue-1=set_property' \
+  --property Value \
+  --value 10K
+```
+
+当前只开放 `Value` 属性，避免在未知属性语义下扩大写入面。审批记录会绑定
+`property` 和 `propertyValue`；执行后必须回读为目标值，且网表不得发生任何
+连接变化。
 
 查看最近运行历史：
 

@@ -35,12 +35,12 @@ struct RepairActionSpec {
     bool executable;
 };
 
-inline constexpr std::array<RepairActionSpec, 9> kRepairActionCatalog{{
+inline constexpr std::array<RepairActionSpec, 10> kRepairActionCatalog{{
     {"rename_designator", ActionTargetKind::Component, true},
     {"connect_pin", ActionTargetKind::Pin, true},
     {"set_no_connect", ActionTargetKind::Pin, true},
     {"remove_dangling_wire", ActionTargetKind::Wire, true},
-    {"set_property", ActionTargetKind::Component, false},
+    {"set_property", ActionTargetKind::Component, true},
     {"request_component_data", ActionTargetKind::Component, false},
     {"review_decoupling", ActionTargetKind::Review, false},
     {"review_component_removal", ActionTargetKind::Review, false},

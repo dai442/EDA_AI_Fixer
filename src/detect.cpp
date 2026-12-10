@@ -305,10 +305,14 @@ int main(int argc, char** argv) {
         }
 
         if (value.empty()) {
-            issues.push_back(issue(
+            json missing_value = issue(
                 "MISSING_VALUE", "warning",
                 "Component has no Value property",
-                {primitive_id}, designator));
+                {primitive_id}, designator);
+            missing_value["fingerprint"] =
+                "rule=MISSING_VALUE|primitives=" + primitive_id;
+            missing_value["source"] = "component";
+            issues.push_back(std::move(missing_value));
         }
     }
 

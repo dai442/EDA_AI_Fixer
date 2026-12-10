@@ -203,6 +203,26 @@ int main(int argc, char** argv) {
                 approved_actions.push_back(action);
                 continue;
             }
+            if (selected_action == "set_property") {
+                const std::string property =
+                    action.value("property", std::string{});
+                const std::string property_value =
+                    action.value("propertyValue", std::string{});
+                if (property != "Value" || property_value.empty()) {
+                    return fail(
+                        "Set-property action requires property Value "
+                        "and a non-empty value");
+                }
+                if (!action.contains("primitiveIds") ||
+                    !action["primitiveIds"].is_array() ||
+                    action["primitiveIds"].size() != 1 ||
+                    !action["primitiveIds"][0].is_string()) {
+                    return fail(
+                        "Set-property action must target exactly one component");
+                }
+                approved_actions.push_back(action);
+                continue;
+            }
             if (selected_action == "set_no_connect") {
                 approved_actions.push_back(action);
                 continue;
@@ -330,6 +350,44 @@ int main(int argc, char** argv) {
             "targetId, proposed, error: updated.ok ? null : updated.error}); "
             "    continue; "
             "  } "
+            "  if (action.selectedAction === 'set_property') { "
+            "    const targetId = action.primitiveIds && "
+            "action.primitiveIds[0]; "
+            "    const property = action.property; "
+            "    const propertyValue = action.propertyValue; "
+            "    if (!targetId || property !== 'Value' || !propertyValue) { "
+            "      updates.push({issueId: action.issueId, ok: false, "
+            "error: 'invalid set_property target or value'}); continue; "
+            "    } "
+            "    const current = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "      ...identity, primitiveId: targetId"
+            "    }); "
+            "    if (!current.ok || !current.value) { "
+            "      updates.push({issueId: action.issueId, ok: false, "
+            "error: current.error || 'component not found'}); continue; "
+            "    } "
+            "    const reserved = new Set(['Symbol', 'SymbolName', "
+            "'Device', 'DeviceName', 'Devices', 'Footprint', "
+            "'FootprintName', 'Footprints', 'Unique ID']); "
+            "    const writable = {}; "
+            "    for (const [key, value] of Object.entries("
+            "current.value.properties || {})) { "
+            "      if (!reserved.has(key)) writable[key] = value; "
+            "    } "
+            "    writable[property] = propertyValue; "
+            "    const updated = await "
+            "eda.sch_SourcePrimitiveComponent.update({"
+            "      ...identity, primitiveId: targetId, properties: writable"
+            "    }); "
+            "    actionTargets[action.issueId] = {"
+            "      uniqueId: current.value.properties['Unique ID'] || '', "
+            "      pinNumber: null, property, propertyValue"
+            "    }; "
+            "    updates.push({issueId: action.issueId, ok: updated.ok, "
+            "targetId, property, propertyValue, "
+            "error: updated.ok ? null : updated.error}); continue; "
+            "  } "
             "  if (action.selectedAction !== 'set_no_connect') { "
             "    if (action.selectedAction === 'remove_dangling_wire') { "
             "      const wireIds = action.primitiveIds || []; "
@@ -455,6 +513,20 @@ int main(int argc, char** argv) {
             "p => p.getState_PrimitiveId() === pinId); "
             "  pinStates[pinId] = pin ? pin.getState_NoConnected() : null; "
             "} "
+            "const propertyStates = {}; "
+            "for (const action of actions.filter("
+            "a => a.selectedAction === 'set_property')) { "
+            "  const targetId = action.primitiveIds[0]; "
+            "  const current = await "
+            "eda.sch_SourcePrimitiveComponent.get({"
+            "    ...identity, primitiveId: targetId"
+            "  }); "
+            "  propertyStates[action.issueId] = {"
+            "    primitiveId: targetId, property: action.property, "
+            "    value: current.ok && current.value "
+            "? current.value.properties[action.property] : null"
+            "  }; "
+            "} "
             "const designatorStates = {}; "
             "for (const action of actions.filter("
             "a => a.selectedAction === 'rename_designator')) { "
@@ -474,8 +546,8 @@ int main(int argc, char** argv) {
             "} "
             "return {tabId, beforeConsistent, afterConsistent, "
             "saved, beforeDrc, afterDrc, persisted, updates, "
-            "pinStates, designatorStates, removedStates, beforeNetlist, "
-            "afterNetlist, actionTargets};";
+            "pinStates, propertyStates, designatorStates, removedStates, "
+            "beforeNetlist, afterNetlist, actionTargets};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -533,6 +605,31 @@ int main(int argc, char** argv) {
                     result["pinStates"].contains(pin_id) &&
                     result["pinStates"][pin_id] == true;
             }
+        }
+
+        bool all_properties_updated = true;
+        bool has_property_update = false;
+        for (const json& action : approved_actions) {
+            if (action.value("selectedAction", std::string{}) !=
+                "set_property") {
+                continue;
+            }
+            has_property_update = true;
+            const std::string issue_id =
+                action.value("issueId", std::string{});
+            const std::string expected =
+                action.value("propertyValue", std::string{});
+            all_properties_updated =
+                all_properties_updated &&
+                result.contains("propertyStates") &&
+                result["propertyStates"].is_object() &&
+                result["propertyStates"].contains(issue_id) &&
+                result["propertyStates"][issue_id].value(
+                    "value", std::string{}) == expected;
+        }
+        if (has_property_update &&
+            !result.contains("propertyStates")) {
+            all_properties_updated = false;
         }
 
         bool all_renamed = true;
@@ -687,7 +784,8 @@ int main(int argc, char** argv) {
         json final_result = result;
         final_result["netlistVerification"] = netlist_verification;
         std::cout << final_result.dump(2) << '\n';
-        if (!all_updated || !all_no_connect || !all_renamed ||
+        if (!all_updated || !all_no_connect ||
+            !all_properties_updated || !all_renamed ||
             !all_removed || !netlist_ok) {
             return fail("Post-execution pin verification failed");
         }

@@ -51,15 +51,25 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
-    if (code == "MISSING_VALUE" ||
-        code == "COMPONENT_DETAIL_UNAVAILABLE") {
+    if (code == "MISSING_VALUE") {
+        return {
+            RiskLevel::Confirm,
+            false,
+            true,
+            {"set_property"},
+            "The value to assign must be supplied explicitly and verified "
+            "after the update.",
+        };
+    }
+
+    if (code == "COMPONENT_DETAIL_UNAVAILABLE") {
         return {
             RiskLevel::Suggest,
             false,
             true,
-            {"set_property", "request_component_data"},
-            "The correct replacement value or missing data is not inferable, "
-            "so it must be reviewed manually.",
+            {"request_component_data"},
+            "Component details are unavailable, so the target cannot be "
+            "modified safely.",
         };
     }
 

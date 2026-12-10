@@ -28,6 +28,8 @@ struct Arguments {
     std::string issue_id;
     std::string action;
     std::string target_net;
+    std::string property;
+    std::string value;
     std::string note;
     bool apply = false;
 };
@@ -44,6 +46,7 @@ void usage() {
         << "  resume --run-id ID [--runs-root DIR] \\\n"
         << "         [--issue-id ID --action ACTION] \\\n"
         << "         [--target-net NET] [--note TEXT] \\\n"
+        << "         [--property NAME --value VALUE] \\\n"
         << "         [--apply] [--cli PATH]\n"
         << "  resume --run-dir DIR [same options]\n";
 }
@@ -198,6 +201,10 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.action);
         } else if (option == "--target-net") {
             parsed = read_argument(argc, argv, i, args.target_net);
+        } else if (option == "--property") {
+            parsed = read_argument(argc, argv, i, args.property);
+        } else if (option == "--value") {
+            parsed = read_argument(argc, argv, i, args.value);
         } else if (option == "--note") {
             parsed = read_argument(argc, argv, i, args.note);
         } else {
@@ -228,6 +235,22 @@ int main(int argc, char** argv) {
     if (args.action == "connect_pin" &&
         args.target_net.empty()) {
         return fail("connect_pin requires --target-net");
+    }
+    if (!args.property.empty() || !args.value.empty()) {
+        if (args.action != "set_property") {
+            return fail(
+                "--property and --value require set_property");
+        }
+        if (args.property != "Value" || args.value.empty()) {
+            return fail(
+                "set_property requires --property Value "
+                "and a non-empty --value");
+        }
+    }
+    if (args.action == "set_property" &&
+        (args.property.empty() || args.value.empty())) {
+        return fail(
+            "set_property requires --property Value and --value");
     }
 
     const fs::path run_dir = fs::absolute(args.run_dir);
@@ -265,6 +288,12 @@ int main(int argc, char** argv) {
         if (!args.target_net.empty()) {
             approval_arguments.push_back("--target-net");
             approval_arguments.push_back(args.target_net);
+        }
+        if (!args.property.empty()) {
+            approval_arguments.push_back("--property");
+            approval_arguments.push_back(args.property);
+            approval_arguments.push_back("--value");
+            approval_arguments.push_back(args.value);
         }
         const auto approval =
             run_tool("approve", approval_arguments);

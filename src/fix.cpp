@@ -36,6 +36,8 @@ struct Arguments {
     std::string diff_run_id;
     std::string resume_run_id;
     std::string target_net;
+    std::string property;
+    std::string value;
     std::map<std::string, std::string> selections;
     std::size_t history_limit = 10;
     bool apply = false;
@@ -63,7 +65,7 @@ void usage() {
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--target-net NET] \\\n"
-        << "      [--cli PATH]\n"
+        << "      [--property NAME --value VALUE] [--cli PATH]\n"
         << "\n"
         << "Without --apply the command only detects and prints the plan.\n"
         << "With --apply, safe actions run automatically; confirm actions\n"
@@ -669,6 +671,8 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
         for (const json& item : pending) {
             std::string action;
             std::string target_net;
+            std::string property;
+            std::string value;
             if (use_selections) {
                 const auto selection =
                     args.selections.find(
@@ -684,6 +688,9 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
                                 item.value("issueId",
                                            std::string{}));
                         }
+                    } else if (action == "set_property") {
+                        property = args.property;
+                        value = args.value;
                     }
                 }
             } else {
@@ -691,6 +698,14 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
                 if (action == "connect_pin") {
                     target_net = prompt_target_net(item);
                     if (target_net.empty()) {
+                        continue;
+                    }
+                } else if (action == "set_property") {
+                    property = "Value";
+                    std::cout << "New Value: ";
+                    if (!std::getline(std::cin, value) ||
+                        value.empty()) {
+                        std::cout << "No value; skipping\n";
                         continue;
                     }
                 }
@@ -709,6 +724,12 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
             if (!target_net.empty()) {
                 approval_arguments.push_back("--target-net");
                 approval_arguments.push_back(target_net);
+            }
+            if (!property.empty()) {
+                approval_arguments.push_back("--property");
+                approval_arguments.push_back(property);
+                approval_arguments.push_back("--value");
+                approval_arguments.push_back(value);
             }
             const auto approval =
                 run_tool("resume", approval_arguments);
@@ -886,6 +907,10 @@ int main(int argc, char** argv) {
                 argc, argv, i, args.resume_run_id);
         } else if (option == "--target-net") {
             parsed = read_argument(argc, argv, i, args.target_net);
+        } else if (option == "--property") {
+            parsed = read_argument(argc, argv, i, args.property);
+        } else if (option == "--value") {
+            parsed = read_argument(argc, argv, i, args.value);
         } else if (option == "--limit") {
             std::string value;
             parsed = read_argument(argc, argv, i, value);
@@ -932,16 +957,30 @@ int main(int argc, char** argv) {
     }
 
     bool has_connect_selection = false;
+    bool has_property_selection = false;
     for (const auto& selection : args.selections) {
         has_connect_selection =
             has_connect_selection ||
             selection.second == "connect_pin";
+        has_property_selection =
+            has_property_selection ||
+            selection.second == "set_property";
     }
     if (!args.target_net.empty() && !has_connect_selection) {
         return fail("--target-net requires a connect_pin selection");
     }
     if (has_connect_selection && args.target_net.empty()) {
         return fail("connect_pin requires --target-net");
+    }
+    if ((!args.property.empty() || !args.value.empty()) &&
+        !has_property_selection) {
+        return fail(
+            "--property and --value require a set_property selection");
+    }
+    if (has_property_selection &&
+        (args.property != "Value" || args.value.empty())) {
+        return fail(
+            "set_property requires --property Value and --value");
     }
 
     if (args.history) {

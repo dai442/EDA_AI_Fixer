@@ -22,6 +22,8 @@ struct Arguments {
     std::string issue_id;
     std::string action;
     std::string target_net;
+    std::string property;
+    std::string value;
     std::string note;
     std::string snapshot_root;
 };
@@ -32,6 +34,7 @@ void usage() {
         << "  approve --input PLAN_JSON --issue-id ID \\\n"
         << "          --action ACTION --output APPROVED_JSON \\\n"
         << "          --snapshot-root DIR [--target-net NET] \\\n"
+        << "          [--property NAME --value VALUE] \\\n"
         << "          [--note TEXT]\n";
 }
 
@@ -81,6 +84,10 @@ int main(int argc, char** argv) {
             args.action = value;
         } else if (option == "--target-net") {
             args.target_net = value;
+        } else if (option == "--property") {
+            args.property = value;
+        } else if (option == "--value") {
+            args.value = value;
         } else if (option == "--note") {
             args.note = value;
         } else if (option == "--snapshot-root") {
@@ -142,17 +149,29 @@ int main(int argc, char** argv) {
             !args.target_net.empty()) {
             return fail("--target-net is only valid for connect_pin");
         }
+        if (args.action == "set_property") {
+            if (args.property != "Value" || args.value.empty()) {
+                return fail(
+                    "set_property currently requires --property Value "
+                    "and a non-empty --value");
+            }
+        } else if (!args.property.empty() || !args.value.empty()) {
+            return fail("--property and --value require set_property");
+        }
         if (selected->value("status", std::string{}) !=
             "awaiting_approval") {
             return fail("Issue is not awaiting approval");
         }
         if (selected->value("fingerprint", std::string{}).empty()) {
-            return fail("Plan issue has no DRC fingerprint");
+            return fail("Plan issue has no stable fingerprint");
         }
 
         (*selected)["selectedAction"] = args.action;
         if (args.action == "connect_pin") {
             (*selected)["targetNet"] = args.target_net;
+        } else if (args.action == "set_property") {
+            (*selected)["property"] = args.property;
+            (*selected)["propertyValue"] = args.value;
         }
         (*selected)["status"] = "approved";
         (*selected)["approval"] = {
@@ -160,6 +179,8 @@ int main(int argc, char** argv) {
             {"approvalId", approval_id()},
             {"action", args.action},
             {"targetNet", args.target_net},
+            {"property", args.property},
+            {"propertyValue", args.value},
             {"note", args.note},
             {"issueFingerprint",
              selected->value("fingerprint", std::string{})},
