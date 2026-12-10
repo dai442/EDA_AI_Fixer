@@ -1,4 +1,6 @@
 #include <array>
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -7,6 +9,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <sys/wait.h>
@@ -19,6 +22,8 @@ namespace {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
+constexpr const char* kSnapshotManifest = ".eda_fixer_snapshot.json";
+
 struct Arguments {
     std::string cli =
         "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
@@ -27,10 +32,14 @@ struct Arguments {
     std::string page;
     std::string runs_root = "runs";
     std::string run_id;
+    std::string rollback_run_id;
     std::map<std::string, std::string> selections;
+    std::size_t history_limit = 10;
     bool apply = false;
     bool safe_auto = false;
     bool status = false;
+    bool history = false;
+    bool history_limit_set = false;
 };
 
 struct ProcessResult {
@@ -43,6 +52,8 @@ void usage() {
     std::cout
         << "Usage:\n"
         << "  fix --status [--runs-root DIR] [--run-id ID]\n"
+        << "  fix --history [--runs-root DIR] [--limit N]\n"
+        << "  fix --rollback RUN_ID|latest [--runs-root DIR]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--cli PATH]\n"
@@ -87,9 +98,8 @@ fs::path executable_directory() {
     return error ? fs::current_path() : executable.parent_path();
 }
 
-ProcessResult run_tool(const std::string& name,
-                       const std::vector<std::string>& arguments) {
-    const fs::path executable = executable_directory() / name;
+ProcessResult run_process(const fs::path& executable,
+                          const std::vector<std::string>& arguments) {
     std::ostringstream command;
     command << "timeout -k 10s 120s " << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
@@ -131,6 +141,11 @@ ProcessResult run_tool(const std::string& name,
     return result;
 }
 
+ProcessResult run_tool(const std::string& name,
+                       const std::vector<std::string>& arguments) {
+    return run_process(executable_directory() / name, arguments);
+}
+
 json read_json(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -141,33 +156,90 @@ json read_json(const fs::path& path) {
     return value;
 }
 
+bool write_json(const fs::path& path, const json& value) {
+    std::ofstream output(path, std::ios::binary);
+    if (!output) {
+        return false;
+    }
+    output << value.dump(2) << '\n';
+    return true;
+}
+
+std::string timestamp_suffix() {
+    const auto now =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    return std::to_string(now);
+}
+
+bool valid_run_id(const std::string& run_id) {
+    return !run_id.empty() && run_id != "." && run_id != ".." &&
+           run_id.find('/') == std::string::npos &&
+           run_id.find('\\') == std::string::npos;
+}
+
+struct RunHistoryEntry {
+    fs::path directory;
+    fs::file_time_type modified;
+    json state;
+};
+
+std::vector<RunHistoryEntry> discover_runs(const fs::path& root) {
+    std::vector<RunHistoryEntry> entries;
+    std::error_code error;
+    for (const fs::directory_entry& entry :
+         fs::directory_iterator(root, error)) {
+        if (error || !entry.is_directory()) {
+            continue;
+        }
+        const fs::path state_path =
+            entry.path() / "run-state.json";
+        std::error_code time_error;
+        const fs::file_time_type modified =
+            fs::last_write_time(state_path, time_error);
+        if (time_error) {
+            continue;
+        }
+        const json state = read_json(state_path);
+        if (!state.is_object()) {
+            continue;
+        }
+        entries.push_back({entry.path(), modified, state});
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const RunHistoryEntry& left,
+                 const RunHistoryEntry& right) {
+                  const std::string left_id =
+                      left.state.value(
+                          "runId",
+                          left.directory.filename().string());
+                  const std::string right_id =
+                      right.state.value(
+                          "runId",
+                          right.directory.filename().string());
+                  if (left_id != right_id) {
+                      return left_id > right_id;
+                  }
+                  return left.modified > right.modified;
+              });
+    return entries;
+}
+
 int show_status(const Arguments& args) {
     fs::path run_dir;
     if (!args.run_id.empty()) {
+        if (!valid_run_id(args.run_id)) {
+            return fail("Invalid run ID: " + args.run_id);
+        }
         run_dir = fs::path(args.runs_root) / args.run_id;
     } else {
-        std::error_code error;
-        fs::file_time_type latest_time{};
-        for (const fs::directory_entry& entry :
-             fs::directory_iterator(args.runs_root, error)) {
-            if (error || !entry.is_directory()) {
-                continue;
-            }
-            const fs::path state_path =
-                entry.path() / "run-state.json";
-            std::error_code time_error;
-            const fs::file_time_type modified =
-                fs::last_write_time(state_path, time_error);
-            if (!time_error && (run_dir.empty() ||
-                                modified > latest_time)) {
-                run_dir = entry.path();
-                latest_time = modified;
-            }
-        }
-        if (run_dir.empty()) {
+        const auto runs = discover_runs(args.runs_root);
+        if (runs.empty()) {
             return fail("No run state was found under " +
                         args.runs_root);
         }
+        run_dir = runs.front().directory;
     }
 
     const fs::path state_path = run_dir / "run-state.json";
@@ -194,7 +266,147 @@ int show_status(const Arguments& args) {
         output["lastExecutionStatus"] =
             state["lastExecutionStatus"];
     }
+    if (state.value("rolledBack", false)) {
+        output["rolledBack"] = true;
+    }
     std::cout << output.dump(2) << '\n';
+    return 0;
+}
+
+int show_history(const Arguments& args) {
+    const auto runs = discover_runs(args.runs_root);
+    json items = json::array();
+    const std::size_t count =
+        std::min(args.history_limit, runs.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const RunHistoryEntry& run = runs[i];
+        items.push_back({
+            {"runId",
+             run.state.value("runId",
+                             run.directory.filename().string())},
+            {"status", run.state.value("status", std::string{})},
+            {"round", run.state.value("round", 1)},
+            {"projectPath",
+             run.state.value("projectPath", std::string{})},
+            {"pendingApprovals",
+             run.state.value("counts", json::object())
+                 .value("pendingApprovals", 0)},
+            {"sessionActive",
+             run.state.value("sessionActive", false)},
+            {"rolledBack",
+             run.state.value("rolledBack", false)},
+            {"runDirectory", fs::absolute(run.directory).string()},
+        });
+    }
+    std::cout << json({
+                     {"ok", true},
+                     {"runsRoot", fs::absolute(args.runs_root).string()},
+                     {"count", items.size()},
+                     {"runs", items},
+                 }).dump(2)
+              << '\n';
+    return 0;
+}
+
+int rollback_run(const Arguments& args) {
+    fs::path run_dir;
+    if (args.rollback_run_id == "latest") {
+        const auto runs = discover_runs(args.runs_root);
+        if (runs.empty()) {
+            return fail("No run state was found under " +
+                        args.runs_root);
+        }
+        run_dir = runs.front().directory;
+    } else {
+        if (!valid_run_id(args.rollback_run_id)) {
+            return fail("Invalid run ID: " +
+                        args.rollback_run_id);
+        }
+        run_dir = fs::path(args.runs_root) /
+                  args.rollback_run_id;
+    }
+    run_dir = fs::absolute(run_dir);
+
+    const fs::path state_path = run_dir / "run-state.json";
+    json state = read_json(state_path);
+    if (!state.is_object()) {
+        return fail("Cannot read run state: " +
+                    state_path.string());
+    }
+
+    const fs::path project_root =
+        state.value("projectRoot", std::string{});
+    const fs::path snapshot_root = run_dir / "snapshot";
+    if (project_root.empty()) {
+        return fail("Run state has no project root");
+    }
+    if (!fs::is_regular_file(snapshot_root / kSnapshotManifest)) {
+        return fail("Run snapshot is missing: " +
+                    snapshot_root.string());
+    }
+
+    const std::string session_id =
+        state.value("sessionId", std::string{});
+    if (!session_id.empty()) {
+        run_process(fs::path(args.cli),
+                    {"session", "close", "--session", session_id,
+                     "--destroy"});
+    }
+    run_process(fs::path(args.cli), {"stop"});
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+
+    const std::string run_id =
+        state.value("runId", run_dir.filename().string());
+    const fs::path rescue =
+        fs::path(project_root.string() + "-rollback-" + run_id +
+                 "-" + timestamp_suffix());
+
+    const auto restore = run_tool(
+        "snapshot",
+        {"restore", "--project", project_root.string(),
+         "--root", snapshot_root.string(), "--rescue",
+         rescue.string(), "--apply"});
+    if (restore.exit_code != 0 || !restore.value.is_object() ||
+        !restore.value.value("ok", false)) {
+        std::cerr << restore.raw << '\n';
+        return fail("Rollback restore failed");
+    }
+
+    const auto compare = run_tool(
+        "snapshot",
+        {"compare", "--project", project_root.string(),
+         "--root", snapshot_root.string()});
+    if (compare.exit_code != 0 || !compare.value.is_object() ||
+        !compare.value.value("identical", false)) {
+        std::cerr << compare.raw << '\n';
+        return fail("Rollback verification failed");
+    }
+
+    const json record = {
+        {"ok", true},
+        {"command", "rollback"},
+        {"runId", run_id},
+        {"projectRoot", project_root.string()},
+        {"snapshotRoot", snapshot_root.string()},
+        {"rescue", rescue.string()},
+        {"rolledBackAtUnix",
+         std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+             .count()},
+        {"restore", restore.value},
+        {"compare", compare.value},
+    };
+    if (!write_json(run_dir / "rollback.json", record)) {
+        return fail("Rollback succeeded but result artifact could not be written");
+    }
+    state["rolledBack"] = true;
+    state["rollbackArtifact"] = "rollback.json";
+    state["sessionActive"] = false;
+    if (!write_json(state_path, state)) {
+        return fail("Rollback succeeded but run state could not be updated");
+    }
+
+    std::cout << record.dump(2) << '\n';
     return 0;
 }
 
@@ -428,6 +640,10 @@ int main(int argc, char** argv) {
             args.status = true;
             continue;
         }
+        if (option == "--history") {
+            args.history = true;
+            continue;
+        }
         if (option == "--apply") {
             args.apply = true;
             continue;
@@ -450,6 +666,25 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.runs_root);
         } else if (option == "--run-id") {
             parsed = read_argument(argc, argv, i, args.run_id);
+        } else if (option == "--rollback") {
+            parsed = read_argument(
+                argc, argv, i, args.rollback_run_id);
+        } else if (option == "--limit") {
+            std::string value;
+            parsed = read_argument(argc, argv, i, value);
+            if (parsed) {
+                try {
+                    const int limit = std::stoi(value);
+                    if (limit <= 0) {
+                        return fail("--limit must be positive");
+                    }
+                    args.history_limit =
+                        static_cast<std::size_t>(limit);
+                    args.history_limit_set = true;
+                } catch (const std::exception&) {
+                    return fail("--limit must be an integer");
+                }
+            }
         } else if (option == "--select") {
             std::string selection;
             parsed = read_argument(argc, argv, i, selection);
@@ -479,8 +714,28 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (args.history) {
+        if (args.status || !args.rollback_run_id.empty() ||
+            !args.run_id.empty() || args.apply || args.safe_auto ||
+            !args.selections.empty()) {
+            return fail(
+                "--history cannot be combined with run or apply options");
+        }
+        return show_history(args);
+    }
+    if (args.history_limit_set) {
+        return fail("--limit requires --history");
+    }
+    if (!args.rollback_run_id.empty()) {
+        if (args.status || !args.run_id.empty() || args.apply ||
+            args.safe_auto || !args.selections.empty()) {
+            return fail(
+                "--rollback cannot be combined with run or apply options");
+        }
+        return rollback_run(args);
+    }
     if (args.status) {
-        if (args.apply || args.safe_auto ||
+        if (args.apply || args.safe_auto || args.history ||
             !args.selections.empty()) {
             return fail(
                 "--status cannot be combined with apply options");

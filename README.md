@@ -160,6 +160,28 @@ export DEEPSEEK_API_KEY='<your-key>'
 `--select` 可以使用多次，但只绑定第一轮的问题编号。执行后进入下一轮时，
 程序会停止并保留新的待审批项，避免不同轮次复用同一编号造成误操作。
 
+查看最近运行历史：
+
+```bash
+./build/eda-fixer fix --history --limit 10
+```
+
+回滚指定运行前的快照：
+
+```bash
+./build/eda-fixer fix --rollback '<run-id>'
+```
+
+回滚最近一次运行：
+
+```bash
+./build/eda-fixer fix --rollback latest
+```
+
+回滚会先关闭 EDA，将当前工程备份为工程目录同级的 `*-rollback-*` rescue，
+再恢复运行快照并执行完整比较。成功后 `fix --status` 会显示
+`rolledBack: true`。
+
 只执行安全自动动作、遇到确认项立即停止：
 
 ```bash
