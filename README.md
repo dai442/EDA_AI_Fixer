@@ -197,6 +197,22 @@ export DEEPSEEK_API_KEY='<your-key>'
 再恢复运行快照并执行完整比较。成功后 `fix --status` 会显示
 `rolledBack: true`。
 
+继续一个停在待审批状态的运行：
+
+```bash
+./build/eda-fixer fix --resume '<run-id>' --apply
+```
+
+继续最近一次运行：
+
+```bash
+./build/eda-fixer fix --resume latest --apply
+```
+
+`--resume` 会复用同工程的活动 EDA 会话；会话不存在时会自动重新打开工程。
+恢复运行时也可以使用 `--select` 明确批准当前这一轮的动作，进入下一轮后
+仍会停止并等待人工确认。
+
 只执行安全自动动作、遇到确认项立即停止：
 
 ```bash

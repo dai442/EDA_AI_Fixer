@@ -34,6 +34,7 @@ struct Arguments {
     std::string run_id;
     std::string rollback_run_id;
     std::string diff_run_id;
+    std::string resume_run_id;
     std::map<std::string, std::string> selections;
     std::size_t history_limit = 10;
     bool apply = false;
@@ -56,6 +57,8 @@ void usage() {
         << "  fix --history [--runs-root DIR] [--limit N]\n"
         << "  fix --rollback RUN_ID|latest [--runs-root DIR]\n"
         << "  fix --diff RUN_ID|latest [--runs-root DIR]\n"
+        << "  fix --resume RUN_ID|latest --apply \\\n"
+        << "      [--select ISSUE_ID=ACTION]... [--safe-auto]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--cli PATH]\n"
@@ -520,7 +523,8 @@ std::string choose_action(const json& pending) {
     return actions[static_cast<std::size_t>(choice - 1)];
 }
 
-int execute_rounds(const Arguments& args, const fs::path& run_dir) {
+int execute_rounds(const Arguments& args, const fs::path& run_dir,
+                   int selection_round) {
     const fs::path state_path = run_dir / "run-state.json";
     json state = read_json(state_path);
     if (!state.is_object()) {
@@ -574,7 +578,7 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir) {
             state.value("pendingApprovals", json::array());
         const bool use_selections =
             !args.selections.empty() &&
-            state.value("round", 1) == 1;
+            state.value("round", 1) == selection_round;
         if (!args.selections.empty() && !use_selections) {
             std::cout << json({
                              {"ok", true},
@@ -683,6 +687,83 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir) {
     return 0;
 }
 
+int resume_run(const Arguments& args) {
+    if (!args.apply) {
+        return fail("--resume requires --apply");
+    }
+
+    fs::path run_dir;
+    if (args.resume_run_id == "latest") {
+        const auto runs = discover_runs(args.runs_root);
+        if (runs.empty()) {
+            return fail("No run state was found under " +
+                        args.runs_root);
+        }
+        run_dir = runs.front().directory;
+    } else {
+        if (!valid_run_id(args.resume_run_id)) {
+            return fail("Invalid run ID: " +
+                        args.resume_run_id);
+        }
+        run_dir = fs::path(args.runs_root) / args.resume_run_id;
+    }
+    run_dir = fs::absolute(run_dir);
+
+    const fs::path state_path = run_dir / "run-state.json";
+    json state = read_json(state_path);
+    if (!state.is_object()) {
+        return fail("Cannot read run state: " +
+                    state_path.string());
+    }
+    if (state.value("rolledBack", false)) {
+        return fail("Run has been rolled back and cannot be resumed");
+    }
+    if (state.value("maxRoundsReached", false)) {
+        return fail("Run has reached its maximum round count");
+    }
+    const std::string status =
+        state.value("status", std::string{});
+    if (status != "awaiting_approval" &&
+        status != "ready_for_auto") {
+        return fail("Run is not resumable; current status: " + status);
+    }
+
+    const auto context = run_tool(
+        "context",
+        {"--project", state.value("projectPath", std::string{}),
+         "--schematic",
+         state.value("schematicName", std::string{}),
+         "--page", state.value("pageName", std::string{}),
+         "--cli", args.cli});
+    if (context.exit_code != 0 || !context.value.is_object() ||
+        !context.value.value("ok", false)) {
+        std::cerr << context.raw << '\n';
+        return fail("Cannot reopen project context");
+    }
+
+    state["sessionId"] =
+        context.value.value("sessionId", std::string{});
+    state["projectId"] =
+        context.value.value("projectId", std::string{});
+    state["schematicName"] =
+        context.value.value("schematicName", std::string{});
+    state["pageName"] =
+        context.value.value("pageName", std::string{});
+    state["pageUuid"] =
+        context.value.value("pageUuid", std::string{});
+    state["sessionActive"] = true;
+    state["lastResumedAtUnix"] =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    if (!write_json(state_path, state)) {
+        return fail("Cannot update run state after reopening context");
+    }
+
+    return execute_rounds(
+        args, run_dir, state.value("round", 1));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -734,6 +815,9 @@ int main(int argc, char** argv) {
         } else if (option == "--diff") {
             parsed = read_argument(
                 argc, argv, i, args.diff_run_id);
+        } else if (option == "--resume") {
+            parsed = read_argument(
+                argc, argv, i, args.resume_run_id);
         } else if (option == "--limit") {
             std::string value;
             parsed = read_argument(argc, argv, i, value);
@@ -782,6 +866,7 @@ int main(int argc, char** argv) {
     if (args.history) {
         if (args.status || !args.rollback_run_id.empty() ||
             !args.diff_run_id.empty() ||
+            !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply || args.safe_auto ||
             !args.selections.empty()) {
             return fail(
@@ -794,6 +879,7 @@ int main(int argc, char** argv) {
     }
     if (!args.diff_run_id.empty()) {
         if (args.status || !args.rollback_run_id.empty() ||
+            !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply || args.safe_auto ||
             !args.selections.empty()) {
             return fail(
@@ -803,6 +889,7 @@ int main(int argc, char** argv) {
     }
     if (!args.rollback_run_id.empty()) {
         if (args.status || !args.diff_run_id.empty() ||
+            !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply ||
             args.safe_auto || !args.selections.empty()) {
             return fail(
@@ -810,9 +897,27 @@ int main(int argc, char** argv) {
         }
         return rollback_run(args);
     }
+    if (!args.resume_run_id.empty()) {
+        if (args.status || !args.diff_run_id.empty() ||
+            !args.rollback_run_id.empty() || !args.run_id.empty() ||
+            !args.project.empty() || !args.schematic.empty() ||
+            !args.page.empty()) {
+            return fail(
+                "--resume cannot be combined with project or inspection options");
+        }
+        if (!args.apply) {
+            return fail("--resume requires --apply");
+        }
+        if (!args.selections.empty() && args.safe_auto) {
+            return fail(
+                "--select cannot be combined with --safe-auto");
+        }
+        return resume_run(args);
+    }
     if (args.status) {
         if (args.apply || args.safe_auto || args.history ||
             !args.diff_run_id.empty() ||
+            !args.resume_run_id.empty() ||
             !args.selections.empty()) {
             return fail(
                 "--status cannot be combined with apply options");
@@ -866,5 +971,5 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    return execute_rounds(args, fs::absolute(run_dir));
+    return execute_rounds(args, fs::absolute(run_dir), 1);
 }
