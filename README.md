@@ -139,6 +139,27 @@ export DEEPSEEK_API_KEY='<your-key>'
   --apply
 ```
 
+查看最近一次运行状态，不会打开 EDA：
+
+```bash
+./build/eda-fixer fix --status
+```
+
+只明确批准第一轮中的一个动作，其余确认项自动跳过：
+
+```bash
+./build/eda-fixer fix \
+  --project '/path/to/project/project.eprj3' \
+  --schematic 'Schematic1' \
+  --page 'P1' \
+  --runs-root runs \
+  --apply \
+  --select 'issue-2=set_no_connect'
+```
+
+`--select` 可以使用多次，但只绑定第一轮的问题编号。执行后进入下一轮时，
+程序会停止并保留新的待审批项，避免不同轮次复用同一编号造成误操作。
+
 只执行安全自动动作、遇到确认项立即停止：
 
 ```bash
