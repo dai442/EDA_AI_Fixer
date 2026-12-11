@@ -206,17 +206,19 @@ class Handler(BaseHTTPRequestHandler):
                 run_id = str(payload.get("runId", "")).strip()
                 selection = payload.get("selection") or {}
                 code = str(selection.get("code", "")).strip()
+                fingerprint = str(selection.get("fingerprint", "")).strip()
                 action = str(selection.get("action", "")).strip()
-                if not run_id or not code or not action:
-                    raise ValueError("runId, issue code, and action are required")
+                if not run_id or not action or (not code and not fingerprint):
+                    raise ValueError("runId, issue selector, and action are required")
 
-                args = [
-                    "--resume",
-                    run_id,
-                    "--apply",
-                    "--select-code",
-                    f"{code}={action}",
-                ]
+                args = ["--resume", run_id, "--apply"]
+                if fingerprint:
+                    args.extend([
+                        "--select-fingerprint",
+                        f"{fingerprint}={action}",
+                    ])
+                else:
+                    args.extend(["--select-code", f"{code}={action}"])
                 target_net = str(selection.get("targetNet", "")).strip()
                 property_name = str(selection.get("property", "")).strip()
                 value = str(selection.get("value", "")).strip()

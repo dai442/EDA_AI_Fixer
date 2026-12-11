@@ -40,6 +40,15 @@ int fail(const std::string& message) {
     return 1;
 }
 
+std::string string_field(const json& object, const char* key,
+                         const std::string& fallback = {}) {
+    if (object.is_object() && object.contains(key) &&
+        object[key].is_string()) {
+        return object[key].get<std::string>();
+    }
+    return fallback;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -85,10 +94,10 @@ int main(int argc, char** argv) {
     if (sessions.ok && sessions.body.contains("value") &&
         sessions.body["value"].is_array()) {
         for (const json& session : sessions.body["value"]) {
-            if (session.value("status", std::string{}) == "alive" &&
-                session.value("path", std::string{}) == args.project) {
+            if (string_field(session, "status") == "alive" &&
+                string_field(session, "path") == args.project) {
                 session_id =
-                    session.value("sessionId", std::string{});
+                    string_field(session, "sessionId");
                 break;
             }
         }
@@ -103,7 +112,7 @@ int main(int argc, char** argv) {
             return fail("Failed to open project");
         }
         session_id =
-            opened.body["value"].value("sessionId", std::string{});
+            string_field(opened.body["value"], "sessionId");
     }
     if (session_id.empty()) {
         return fail("EDA did not return a session ID");
@@ -133,7 +142,7 @@ int main(int argc, char** argv) {
     const json* selected_schematic = nullptr;
     for (const json& schematic : schematics) {
         if (args.schematic.empty() ||
-            schematic.value("name", std::string{}) == args.schematic) {
+            string_field(schematic, "name") == args.schematic) {
             selected_schematic = &schematic;
             break;
         }
@@ -151,7 +160,7 @@ int main(int argc, char** argv) {
     const json* selected_page = nullptr;
     for (const json& page : (*selected_schematic)["page"]) {
         if (args.page.empty() ||
-            page.value("name", std::string{}) == args.page) {
+            string_field(page, "name") == args.page) {
             selected_page = &page;
             break;
         }
@@ -161,7 +170,7 @@ int main(int argc, char** argv) {
     }
 
     const std::string project_id =
-        selected_schematic->value("parentProjectUuid", std::string{});
+        string_field(*selected_schematic, "parentProjectUuid");
     if (project_id.empty()) {
         return fail("Selected schematic has no project UUID");
     }
@@ -172,14 +181,14 @@ int main(int argc, char** argv) {
         if (schematic.contains("page") && schematic["page"].is_array()) {
             for (const json& page : schematic["page"]) {
                 pages.push_back({
-                    {"name", page.value("name", std::string{})},
-                    {"uuid", page.value("uuid", std::string{})},
+                    {"name", string_field(page, "name")},
+                    {"uuid", string_field(page, "uuid")},
                 });
             }
         }
         choices.push_back({
-            {"name", schematic.value("name", std::string{})},
-            {"uuid", schematic.value("uuid", std::string{})},
+            {"name", string_field(schematic, "name")},
+            {"uuid", string_field(schematic, "uuid")},
             {"pages", pages},
         });
     }
@@ -190,11 +199,11 @@ int main(int argc, char** argv) {
                      {"projectPath", args.project},
                      {"projectId", project_id},
                      {"schematicName",
-                      selected_schematic->value("name", std::string{})},
+                      string_field(*selected_schematic, "name")},
                      {"pageName",
-                      selected_page->value("name", std::string{})},
+                      string_field(*selected_page, "name")},
                      {"pageUuid",
-                      selected_page->value("uuid", std::string{})},
+                      string_field(*selected_page, "uuid")},
                      {"available", choices},
                  }).dump(2)
               << '\n';

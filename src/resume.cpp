@@ -411,6 +411,9 @@ int main(int argc, char** argv) {
 
     const std::string execution_status =
         execution_value.value("status", std::string{});
+    if (execution_status == "rolled_back") {
+        state["rolledBack"] = true;
+    }
     state["status"] = execution_status.empty()
                           ? (execution.exit_code == 0 ? "applied" : "failed")
                           : execution_status;
@@ -493,6 +496,32 @@ int main(int argc, char** argv) {
                              action.value("code", std::string{})},
                             {"designator",
                              action.value("designator", std::string{})},
+                            {"message",
+                             action.value("message", std::string{})},
+                            {"rule",
+                             action.value("rule", std::string{})},
+                            {"net",
+                             action.value("net", std::string{})},
+                            {"uniqueId",
+                             action.value("uniqueId",
+                                          std::string{})},
+                            {"source",
+                             action.value("source", std::string{})},
+                            {"confidence",
+                             action.value("confidence",
+                                          std::string{})},
+                            {"evidence",
+                             action.value("evidence",
+                                          json::object())},
+                            {"objects",
+                             action.value("objects",
+                                          json::array())},
+                            {"recommendation",
+                             action.value("recommendation",
+                                          std::string{})},
+                            {"primitiveIds",
+                             action.value("primitiveIds",
+                                          json::array())},
                             {"fingerprint",
                              action.value("fingerprint", std::string{})},
                             {"allowedActions",

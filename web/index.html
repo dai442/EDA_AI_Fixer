@@ -93,6 +93,88 @@
       margin: 3px 0;
     }
     .issue .reason { color: #40546a; margin: 8px 0; }
+    .badge {
+      display: inline-block;
+      margin-right: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .badge.warn { background: #fff4df; color: var(--warn); }
+    .coordination {
+      margin: 7px 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #fff7e8;
+      color: var(--warn);
+    }
+    .location {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 8px 0;
+    }
+    .location span {
+      padding: 3px 8px;
+      border: 1px solid #cad7e3;
+      border-radius: 5px;
+      background: white;
+      color: #274258;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .evidence {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border: 1px solid #e0e6ec;
+      border-radius: 7px;
+      background: #f8fafc;
+    }
+    .evidence-title {
+      font-weight: 750;
+      color: #24445f;
+      margin-bottom: 6px;
+    }
+    .evidence-row {
+      display: grid;
+      grid-template-columns: 92px 1fr;
+      gap: 8px;
+      padding: 3px 0;
+      font-size: 13px;
+    }
+    .evidence-row .key { color: var(--muted); }
+    .evidence-row .value {
+      font-family: var(--mono);
+      word-break: break-all;
+    }
+    .copy-id {
+      margin-left: 6px;
+      padding: 2px 7px;
+      font-size: 11px;
+      background: #e9eef3;
+      color: #26384b;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .summary-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 11px 12px;
+      background: #f8fafc;
+    }
+    .summary-card .label { color: var(--muted); font-size: 12px; }
+    .summary-card .value { font-size: 18px; font-weight: 750; margin-top: 3px; }
+    .summary-card .value.ok { color: var(--ok); }
+    .summary-card .value.bad { color: var(--danger); }
+    details.advanced { margin-top: 10px; }
+    details.advanced summary { cursor: pointer; color: var(--muted); }
     .issue-controls {
       display: flex;
       gap: 8px;
@@ -101,6 +183,7 @@
       margin-top: 10px;
     }
     .issue-controls .field { flex: 0 1 240px; min-width: 220px; }
+    .issue-controls .action-help { flex-basis: 100%; margin: 0; }
     pre {
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -143,26 +226,30 @@
       </div>
     </div>
     <div class="toolbar">
-      <button id="planButton">检测并生成计划</button>
-      <button id="statusButton" class="secondary">当前状态</button>
+      <button id="planButton">开始检查</button>
+      <button id="statusButton" class="secondary">当前运行</button>
       <button id="historyButton" class="secondary">运行历史</button>
       <button id="metricsButton" class="secondary">运行指标</button>
-      <button id="reportButton" class="secondary">最新报告</button>
-      <button id="diffButton" class="secondary">最新差异</button>
-      <button id="rollbackButton" class="danger">回滚最新运行</button>
+      <button id="reportButton" class="secondary">修复报告</button>
+      <button id="diffButton" class="secondary">快照差异</button>
+      <button id="rollbackButton" class="danger">回滚上次运行</button>
     </div>
     <div id="notice"></div>
   </section>
 
   <section class="panel">
-    <h2>待审批问题</h2>
-    <div id="issues" class="empty">先检测并生成计划。</div>
+    <h2>发现的问题</h2>
+    <div id="issues" class="empty">先点击“开始检查”。</div>
   </section>
 
   <section class="split">
     <section class="panel">
       <h2>执行结果</h2>
-      <pre id="result">尚未执行。</pre>
+      <div id="executionSummary" class="empty">尚未执行。</div>
+      <details class="advanced">
+        <summary>原始执行数据</summary>
+        <pre id="result">尚未执行。</pre>
+      </details>
     </section>
     <section class="panel">
       <h2>状态 / 报告 / 历史</h2>
@@ -176,6 +263,134 @@ let currentRunId = "";
 let currentRunsRoot = "runs";
 let busy = false;
 
+const codeLabels = {
+  FLOATING_PIN: "悬空引脚",
+  DANGLING_WIRE: "悬空导线",
+  MISSING_VALUE: "缺少元件参数",
+  COMPONENT_DETAIL_UNAVAILABLE: "元件信息不可读取",
+  ISOLATED_COMPONENT: "孤立器件",
+  MISSING_DECOUPLING: "缺失去耦电容",
+  DUPLICATE_DESIGNATOR: "位号重复",
+  UNASSIGNED_DESIGNATOR: "位号未分配",
+  INVALID_DESIGNATOR: "位号格式非法",
+};
+
+const actionLabels = {
+  rename_designator: "自动整理位号",
+  connect_pin: "连接到已有网络",
+  set_no_connect: "标记为不连接",
+  remove_dangling_wire: "删除指定悬空导线",
+  set_property: "修改元件参数",
+  review_decoupling: "检查去耦设计",
+  review_component_removal: "检查器件是否需要保留",
+};
+
+const issueExplanations = {
+  FLOATING_PIN: "这个元件的引脚没有连接到网络，也没有标记为“不连接”，因此处于电气悬空状态。",
+  DANGLING_WIRE: "这段导线的端点没有连接到有效引脚，可能是画图时留下的未完成导线。",
+  MISSING_VALUE: "这个元件缺少参数值，后续无法正确进行 BOM、采购或设计检查。",
+  ISOLATED_COMPONENT: "这个元件的所有引脚都没有网络连接，可能被误放或尚未完成连线。",
+  MISSING_DECOUPLING: "电源网络附近没有检测到连接电源与地的去耦电容。",
+};
+
+const actionExplanations = {
+  connect_pin: "把这个引脚连接到工程中已经存在的网络。",
+  set_no_connect: "确认该引脚本来就应当不连接，并放置 NC 标记。",
+  remove_dangling_wire: "删除 DRC 指定的这段悬空导线。系统会检查是否误删其他连接。",
+  set_property: "为这个元件写入明确的参数值。",
+  rename_designator: "自动整理重复或非法的元件位号。",
+};
+
+const ruleLabels = {
+  CHECKFLOATPIN: "悬空引脚检查",
+  SHOWDANDLING: "悬空导线检查",
+  MISSING_VALUE: "元件参数检查",
+};
+
+function labelOf(map, value) {
+  return map[value] ? `${map[value]}（${value}）` : value;
+}
+
+function sourceLabel(value) {
+  return {
+    "native-drc": "嘉立创原生 DRC",
+    netlist: "网表分析",
+    component: "元件属性检查",
+  }[value] || value || "-";
+}
+
+function displayValue(value) {
+  if (value === null || value === undefined || value === "") return "未连接";
+  if (Array.isArray(value)) return value.join("、");
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function addEvidenceRow(host, key, value) {
+  const row = document.createElement("div");
+  row.className = "evidence-row";
+  const keyNode = document.createElement("div");
+  keyNode.className = "key";
+  keyNode.textContent = key;
+  const valueNode = document.createElement("div");
+  valueNode.className = "value";
+  valueNode.textContent = displayValue(value);
+  row.append(keyNode, valueNode);
+  host.appendChild(row);
+}
+
+function appendEvidence(card, issue) {
+  const box = document.createElement("div");
+  box.className = "evidence";
+  const title = document.createElement("div");
+  title.className = "evidence-title";
+  title.textContent = "问题位置与原因";
+  box.appendChild(title);
+
+  addEvidenceRow(box, "问题", issueExplanations[issue.code] ||
+    issue.message || "系统检测到该问题");
+  addEvidenceRow(box, "检测依据", sourceLabel(issue.source));
+  addEvidenceRow(box, "当前网络", issue.net || "没有网络连接");
+  if (issue.evidence && typeof issue.evidence === "object") {
+    for (const [key, value] of Object.entries(issue.evidence)) {
+      addEvidenceRow(box, key, value);
+    }
+  }
+  if (issue.recommendation) {
+    addEvidenceRow(box, "建议", issue.recommendation);
+  }
+  card.appendChild(box);
+
+  const technical = document.createElement("details");
+  technical.className = "advanced";
+  const technicalTitle = document.createElement("summary");
+  technicalTitle.textContent = "查看检测细节";
+  const technicalBody = document.createElement("div");
+  technicalBody.className = "evidence";
+  addEvidenceRow(technicalBody, "检测来源",
+    sourceLabel(issue.source));
+  addEvidenceRow(technicalBody, "检查规则",
+    ruleLabels[issue.rule] || issue.rule || issue.code || "-");
+  addEvidenceRow(technicalBody, "原始信息", issue.message || "-");
+  addEvidenceRow(technicalBody, "元件", issue.designator || "-");
+  addEvidenceRow(technicalBody, "网络", issue.net);
+  if (issue.primitiveIds?.length) {
+    addEvidenceRow(technicalBody, "图元 ID",
+      issue.primitiveIds.join("、"));
+  }
+  if (issue.uniqueId) {
+    addEvidenceRow(technicalBody, "Unique ID", issue.uniqueId);
+  }
+  if (issue.fingerprint) {
+    addEvidenceRow(technicalBody, "问题指纹", issue.fingerprint);
+  }
+  if (issue.confidence) {
+    addEvidenceRow(technicalBody, "置信度", issue.confidence);
+  }
+  technical.append(technicalTitle, technicalBody);
+  card.appendChild(technical);
+}
+
 function notice(text, kind = "") {
   const node = $("notice");
   node.textContent = text || "";
@@ -184,6 +399,46 @@ function notice(text, kind = "") {
 
 function pretty(value) {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
+function renderExecutionSummary(result) {
+  const host = $("executionSummary");
+  const data = result.data || {};
+  const applyResult = data.applyResult || {};
+  const regression = data.drcRegression || {};
+  const netlist = data.netlistVerification ||
+    applyResult.netlistVerification || {};
+  if (!Object.keys(data).length) {
+    host.className = "empty";
+    host.textContent = "执行命令没有返回结构化结果，请查看原始数据。";
+    return;
+  }
+
+  const cards = [
+    ["执行状态", data.status || (result.ok ? "完成" : "失败"), data.ok ? "ok" : "bad"],
+    ["DRC", `${data.drcBefore ?? "-"} → ${data.drcAfter ?? "-"}`, ""],
+    ["目标问题", regression.targetResolved ? "已解决" : "未确认", regression.targetResolved ? "ok" : "bad"],
+    ["网表验证", netlist.ok ? "通过" : "失败", netlist.ok ? "ok" : "bad"],
+    ["非预期变化", String((netlist.unexpectedDifferences || []).length), ""],
+  ];
+
+  host.className = "";
+  host.innerHTML = "";
+  const grid = document.createElement("div");
+  grid.className = "summary-grid";
+  for (const [label, value, kind] of cards) {
+    const card = document.createElement("div");
+    card.className = "summary-card";
+    const labelNode = document.createElement("div");
+    labelNode.className = "label";
+    labelNode.textContent = label;
+    const valueNode = document.createElement("div");
+    valueNode.className = `value ${kind}`.trim();
+    valueNode.textContent = value;
+    card.append(labelNode, valueNode);
+    grid.appendChild(card);
+  }
+  host.appendChild(grid);
 }
 
 function setBusy(value) {
@@ -251,19 +506,55 @@ function renderIssues(result) {
     card.className = "issue";
 
     const title = document.createElement("h3");
-    title.textContent = `${issue.code || "UNKNOWN"}  ${issue.designator || ""}`;
+    title.textContent = `${codeLabels[issue.code] || issue.code || "未知问题"}  ${issue.designator || ""}`;
     card.appendChild(title);
 
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `issue: ${issue.issueId || "-"}  |  ${issue.fingerprint || "-"}`;
+    meta.textContent = `问题编号：${issue.issueId || "-"}`;
     card.appendChild(meta);
+
+    const location = document.createElement("div");
+    location.className = "location";
+    const objects = issue.objects || [];
+    if (objects.length) {
+      for (const object of objects) {
+        const item = document.createElement("span");
+        if (object.designator) {
+          item.textContent = `元件 ${object.designator} · 引脚 ${object.name || "-"}`;
+        } else if (object.name) {
+          item.textContent = `导线 ${object.name}`;
+        } else {
+          item.textContent = "检测对象";
+        }
+        location.appendChild(item);
+      }
+    } else if (issue.designator) {
+      const part = document.createElement("span");
+      part.textContent = `元件 ${issue.designator}`;
+      location.appendChild(part);
+    }
+    if (issue.net) {
+      const net = document.createElement("span");
+      net.textContent = `网络 ${issue.net}`;
+      location.appendChild(net);
+    }
+    card.appendChild(location);
 
     const reason = document.createElement("div");
     reason.className = "reason";
     reason.textContent = issue.coordinationReason ||
-      "该动作会改变设计意图，执行前需要明确选择。";
+      "这是设计意图相关修改，执行前需要工程师确认。";
     card.appendChild(reason);
+
+    if ((issue.coordinationIssueIds || []).length > 1) {
+      const grouped = document.createElement("div");
+      grouped.className = "coordination";
+      grouped.textContent = `该问题与 ${issue.coordinationIssueIds.join("、")} 相关，建议一起评审。`;
+      card.appendChild(grouped);
+    }
+
+    appendEvidence(card, issue);
 
     const controls = document.createElement("div");
     controls.className = "issue-controls";
@@ -273,24 +564,42 @@ function renderIssues(result) {
     const actionLabel = document.createElement("label");
     actionLabel.textContent = "处理动作";
     const select = document.createElement("select");
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "请选择处理动作";
+    select.appendChild(placeholder);
     for (const action of issue.allowedActions || []) {
       const option = document.createElement("option");
       option.value = action;
-      option.textContent = action;
+      option.textContent = actionLabels[action] || action;
       select.appendChild(option);
     }
     actionField.append(actionLabel, select);
     controls.appendChild(actionField);
+
+    const actionHelp = document.createElement("div");
+    actionHelp.className = "reason action-help";
+    controls.appendChild(actionHelp);
 
     const targetField = document.createElement("div");
     targetField.className = "field";
     targetField.style.display = "none";
     const targetLabel = document.createElement("label");
     targetLabel.textContent = "目标网络";
-    const targetInput = document.createElement("input");
     const nets = issue.availableNets || [];
-    targetInput.placeholder = nets.length ? nets.join(", ") : "输入现有网络名";
-    targetInput.value = nets[0] || "";
+    let targetInput;
+    if (nets.length) {
+      targetInput = document.createElement("select");
+      for (const net of nets) {
+        const option = document.createElement("option");
+        option.value = net;
+        option.textContent = net;
+        targetInput.appendChild(option);
+      }
+    } else {
+      targetInput = document.createElement("input");
+      targetInput.placeholder = "输入已有网络名";
+    }
     targetField.append(targetLabel, targetInput);
     controls.appendChild(targetField);
 
@@ -298,21 +607,29 @@ function renderIssues(result) {
     valueField.className = "field";
     valueField.style.display = "none";
     const valueLabel = document.createElement("label");
-    valueLabel.textContent = "Value";
+    valueLabel.textContent = "元件参数值";
     const valueInput = document.createElement("input");
     valueInput.placeholder = "例如 10K";
     valueField.append(valueLabel, valueInput);
     controls.appendChild(valueField);
 
     const execute = document.createElement("button");
-    execute.textContent = "批准并执行";
+    execute.textContent = "确认执行";
     controls.appendChild(execute);
     card.appendChild(controls);
     host.appendChild(card);
 
     const updateFields = () => {
+      if (!select.value) {
+        targetField.style.display = "none";
+        valueField.style.display = "none";
+        actionHelp.textContent = "请选择处理动作后查看说明。";
+        return;
+      }
       targetField.style.display = select.value === "connect_pin" ? "flex" : "none";
       valueField.style.display = select.value === "set_property" ? "flex" : "none";
+      actionHelp.textContent =
+        actionExplanations[select.value] || "执行前会进行安全验证。";
     };
     select.addEventListener("change", updateFields);
     updateFields();
@@ -320,13 +637,30 @@ function renderIssues(result) {
     execute.addEventListener("click", async () => {
       if (busy) return;
       const action = select.value;
+      if (!action) {
+        notice("请先选择处理动作。", "error");
+        return;
+      }
       const selection = {
         code: issue.code,
+        fingerprint: issue.fingerprint || "",
         action,
         targetNet: targetInput.value.trim(),
         property: action === "set_property" ? "Value" : "",
         value: valueInput.value.trim(),
       };
+      if (action === "connect_pin" && !selection.targetNet) {
+        notice("请选择要连接的目标网络。", "error");
+        return;
+      }
+      if (action === "set_property" && !selection.value) {
+        notice("请输入元件参数值，例如 10K。", "error");
+        return;
+      }
+      const actionName = labelOf(actionLabels, action);
+      if (!confirm(`确定执行“${actionName}”吗？系统会修改工程，但失败时会自动回滚。`)) {
+        return;
+      }
       try {
         setBusy(true);
         notice("正在执行并验证，请等待 EDA 返回结果……");
@@ -340,12 +674,15 @@ function renderIssues(result) {
           }),
         });
         $("result").textContent = result.stdout || pretty(result.data);
+        renderExecutionSummary(result);
         notice("执行命令返回成功。请查看状态和报告。", "ok");
         invalidateIssues("本次计划卡片已失效。点击“当前状态”查看最新轮次，或重新检测生成新计划。");
       } catch (error) {
         $("result").textContent = String(error);
+        $("executionSummary").className = "empty";
+        $("executionSummary").textContent =
+          `执行失败：${String(error)}`;
         notice("执行失败，请查看结果。", "error");
-        invalidateIssues("执行已结束，旧计划卡片不再可靠。请重新读取状态或重新检测。");
       } finally {
         setBusy(false);
       }

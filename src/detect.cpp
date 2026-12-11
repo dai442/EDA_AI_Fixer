@@ -386,6 +386,8 @@ int main(int argc, char** argv) {
                     primitive_ids, designator);
                 native_issue["source"] = "native-drc";
                 native_issue["rule"] = rule;
+                native_issue["objects"] =
+                    drc_item.value("primitives", json::array());
                 const std::string fingerprint =
                     eda_fixer::drc_fingerprint(drc_item);
                 native_issue["fingerprint"] = fingerprint;

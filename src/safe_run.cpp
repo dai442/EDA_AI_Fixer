@@ -163,8 +163,11 @@ bool contains_target_primitive(const std::map<std::string, json>& drc,
     return false;
 }
 
-int recover(const Arguments& args) {
+int recover(const Arguments& args, const json& failure) {
     std::cerr << "Verification failed; starting recovery\n";
+    if (!failure.is_null()) {
+        std::cerr << failure.dump(2) << '\n';
+    }
 
     run_command(fs::path(args.cli),
                 {"session", "close", "--session", args.session,
@@ -202,6 +205,7 @@ int recover(const Arguments& args) {
                      {"ok", false},
                      {"status", "rolled_back"},
                      {"recoveryVerified", true},
+                     {"failure", failure},
                      {"restore", restore.value},
                      {"compare", compare.value},
                  }).dump(2)
@@ -334,7 +338,15 @@ int main(int argc, char** argv) {
     const auto applied = run_tool("apply_plan", apply_arguments);
     if (applied.exit_code != 0 || !applied.value.is_object()) {
         std::cerr << applied.raw << '\n';
-        return recover(args);
+        json failure = {
+            {"stage", "apply_plan"},
+            {"exitCode", applied.exit_code},
+            {"raw", applied.raw},
+        };
+        if (applied.value.is_object()) {
+            failure["result"] = applied.value;
+        }
+        return recover(args, failure);
     }
 
     const std::size_t before_count =
@@ -347,7 +359,13 @@ int main(int argc, char** argv) {
     if (before_count == static_cast<std::size_t>(-1) ||
         after_count == static_cast<std::size_t>(-1)) {
         std::cerr << applied.raw << '\n';
-        return recover(args);
+        return recover(
+            args,
+            {
+                {"stage", "verification_data"},
+                {"reason", "beforeDrc or afterDrc is missing"},
+                {"result", applied.value},
+            });
     }
 
     const auto before_fingerprints =
@@ -416,7 +434,17 @@ int main(int argc, char** argv) {
                          {"targetResolved", target_resolved},
                      }).dump(2)
                   << '\n';
-        return recover(args);
+        return recover(
+            args,
+            {
+                {"stage", "drc_regression"},
+                {"reason", "introduced DRC or unresolved target"},
+                {"introduced", introduced},
+                {"resolved", resolved},
+                {"persisting", persisting},
+                {"targetResolved", target_resolved},
+                {"result", applied.value},
+            });
     }
 
     ProcessResult difference;
@@ -434,11 +462,24 @@ int main(int argc, char** argv) {
 
     if (difference.exit_code != 0 || !difference.value.is_object()) {
         std::cerr << difference.raw << '\n';
-        return recover(args);
+        return recover(
+            args,
+            {
+                {"stage", "snapshot_compare"},
+                {"exitCode", difference.exit_code},
+                {"raw", difference.raw},
+                {"result", applied.value},
+            });
     }
     if (difference.value.value("identical", true)) {
         std::cerr << "No persisted project change was detected\n";
-        return recover(args);
+        return recover(
+            args,
+            {
+                {"stage", "no_persisted_change"},
+                {"compare", difference.value},
+                {"result", applied.value},
+            });
     }
 
     std::cout << json({

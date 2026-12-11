@@ -414,7 +414,8 @@ bool generate_run_report(const fs::path& run_dir,
     const std::string status =
         json_string(state, "status");
     const bool rolled_back =
-        state.value("rolledBack", false);
+        state.value("rolledBack", false) ||
+        status == "rolled_back";
 
     std::ostringstream output;
     output << "# EDA Fixer 修复报告\n\n";
@@ -774,7 +775,8 @@ int show_status(const Arguments& args) {
         output["lastExecutionStatus"] =
             state["lastExecutionStatus"];
     }
-    if (state.value("rolledBack", false)) {
+    if (state.value("rolledBack", false) ||
+        json_string(state, "status") == "rolled_back") {
         output["rolledBack"] = true;
     }
     std::cout << output.dump(2) << '\n';
@@ -956,7 +958,8 @@ int show_metrics(const Arguments& args) {
         if (last_status == "applied_and_verified") {
             ++successful_runs;
         }
-        if (state.value("rolledBack", false)) {
+        if (state.value("rolledBack", false) ||
+            json_string(state, "status") == "rolled_back") {
             ++rolled_back_runs;
         }
 
@@ -1101,7 +1104,9 @@ int show_history(const Arguments& args) {
             {"sessionActive",
              run.state.value("sessionActive", false)},
             {"rolledBack",
-             run.state.value("rolledBack", false)},
+             run.state.value("rolledBack", false) ||
+                 json_string(run.state, "status") ==
+                     "rolled_back"},
             {"runDirectory", fs::absolute(run.directory).string()},
         });
     }
@@ -1168,7 +1173,9 @@ int diff_run(const Arguments& args) {
                      {"projectRoot", project_root.string()},
                      {"snapshotRoot", snapshot_root.string()},
                      {"rolledBack",
-                      state.value("rolledBack", false)},
+                      state.value("rolledBack", false) ||
+                          json_string(state, "status") ==
+                              "rolled_back"},
                      {"compare", compare.value},
                  }).dump(2)
               << '\n';
@@ -1755,7 +1762,8 @@ int resume_run(const Arguments& args) {
         return fail("Cannot read run state: " +
                     state_path.string());
     }
-    if (state.value("rolledBack", false)) {
+    if (state.value("rolledBack", false) ||
+        json_string(state, "status") == "rolled_back") {
         return fail("Run has been rolled back and cannot be resumed");
     }
     if (state.value("maxRoundsReached", false)) {
