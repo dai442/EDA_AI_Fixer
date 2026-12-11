@@ -166,6 +166,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if parsed.path == "/api/metrics":
+                limit = query.get("limit", ["20"])[0]
+                output_format = query.get("format", ["markdown"])[0]
+                args = ["--metrics", "--limit", limit]
+                if output_format in {"markdown", "json"}:
+                    args.extend(["--metrics-format", output_format])
+                result = run_fix(args, runs_root)
+                if output_format == "markdown":
+                    result["text"] = result["stdout"]
+                self.send_json(result)
+                return
+
             self.send_json({"ok": False, "error": "Not found"}, 404)
         except Exception as error:
             self.send_json({"ok": False, "error": str(error)}, 500)

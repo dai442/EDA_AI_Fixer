@@ -54,6 +54,9 @@ struct Arguments {
     bool history = false;
     bool history_limit_set = false;
     bool report_format_set = false;
+    bool metrics = false;
+    bool metrics_format_set = false;
+    std::string metrics_format = "markdown";
 };
 
 struct ProcessResult {
@@ -71,6 +74,8 @@ void usage() {
         << "  fix --diff RUN_ID|latest [--runs-root DIR]\n"
         << "  fix --report RUN_ID|latest [--runs-root DIR] \\\n"
         << "      [--report-format markdown|json]\n"
+        << "  fix --metrics [--runs-root DIR] [--limit N] \\\n"
+        << "      [--metrics-format markdown|json]\n"
         << "  fix --resume RUN_ID|latest --apply \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--safe-auto]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
@@ -798,6 +803,279 @@ int show_report(const Arguments& args) {
         std::cout << report.dump(2) << '\n';
     } else {
         std::cout << markdown;
+    }
+    return 0;
+}
+
+json count_map_to_json(
+    const std::map<std::string, std::size_t>& values) {
+    json result = json::object();
+    for (const auto& entry : values) {
+        result[entry.first] = entry.second;
+    }
+    return result;
+}
+
+int show_metrics(const Arguments& args) {
+    if (args.metrics_format != "markdown" &&
+        args.metrics_format != "json") {
+        return fail("--metrics-format must be markdown or json");
+    }
+
+    const auto runs = discover_runs(args.runs_root);
+    const std::size_t count =
+        std::min(args.history_limit, runs.size());
+
+    std::size_t detected_issues = 0;
+    std::size_t drc_issues = 0;
+    std::size_t approved_actions = 0;
+    std::size_t successful_runs = 0;
+    std::size_t rolled_back_runs = 0;
+    std::size_t target_resolved_runs = 0;
+    std::size_t netlist_pass_runs = 0;
+    std::size_t introduced_drc = 0;
+    std::size_t resolved_drc = 0;
+    std::size_t duration_samples = 0;
+    double duration_total_ms = 0;
+
+    std::map<std::string, std::size_t> issue_counts;
+    std::map<std::string, std::size_t> action_counts;
+    std::map<std::string, std::size_t> selector_counts;
+
+    for (std::size_t run_index = 0;
+         run_index < count; ++run_index) {
+        const RunHistoryEntry& run = runs[run_index];
+        const json& state = run.state;
+
+        const std::string detect_relative =
+            json_string(state, "detectArtifact");
+        if (!detect_relative.empty()) {
+            const json detect =
+                read_json(run.directory / detect_relative);
+            if (detect.is_object()) {
+                const json summary =
+                    detect.value("summary", json::object());
+                detected_issues +=
+                    summary.value("issues", 0);
+                drc_issues +=
+                    summary.value("drcIssues", 0);
+                if (detect.contains("issues") &&
+                    detect["issues"].is_array()) {
+                    for (const json& issue : detect["issues"]) {
+                        ++issue_counts[
+                            json_string(issue, "code", "UNKNOWN")];
+                    }
+                }
+            }
+        }
+
+        std::error_code iteration_error;
+        std::map<std::string, json> unique_actions;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(
+                 run.directory, iteration_error)) {
+            if (iteration_error || !entry.is_regular_file()) {
+                continue;
+            }
+            const std::string name =
+                entry.path().filename().string();
+            const bool approved =
+                string_ends_with(name, "-approved.json");
+            const bool planned =
+                string_ends_with(name, "-plan.json");
+            if (!approved && !planned) {
+                continue;
+            }
+            const json plan = read_json(entry.path());
+            if (!plan.is_object() || !plan.contains("actions") ||
+                !plan["actions"].is_array()) {
+                continue;
+            }
+            std::string base = name;
+            if (approved) {
+                base.erase(base.size() - 14);
+            } else {
+                base.erase(base.size() - 10);
+            }
+            for (const json& action : plan["actions"]) {
+                unique_actions.emplace(
+                    base + ":" + json_string(action, "issueId"),
+                    action);
+                if (action.contains("approval") &&
+                    action["approval"].is_object()) {
+                    const std::string source =
+                        json_string(action["approval"],
+                                    "selectionSource", "unknown");
+                    ++selector_counts[source];
+                }
+            }
+        }
+        for (const auto& entry : unique_actions) {
+            const std::string selected =
+                json_string(entry.second, "selectedAction");
+            if (selected.empty()) {
+                continue;
+            }
+            ++approved_actions;
+            ++action_counts[selected];
+        }
+
+        const std::string execution_relative =
+            json_string(state, "executionArtifact");
+        if (!execution_relative.empty()) {
+            const json execution =
+                read_json(run.directory / execution_relative);
+            if (execution.is_object()) {
+                const json apply_result =
+                    execution.value("applyResult", json::object());
+                const json regression =
+                    execution.value("drcRegression", json::object());
+                if (regression.value("targetResolved", false)) {
+                    ++target_resolved_runs;
+                }
+                introduced_drc +=
+                    regression.value("introduced",
+                                     json::array()).size();
+                resolved_drc +=
+                    regression.value("resolved",
+                                     json::array()).size();
+                const json netlist =
+                    execution.value(
+                        "netlistVerification",
+                        apply_result.value(
+                            "netlistVerification",
+                            json::object()));
+                if (netlist.value("ok", false)) {
+                    ++netlist_pass_runs;
+                }
+            }
+        }
+
+        const std::string last_status =
+            json_string(state, "lastExecutionStatus");
+        if (last_status == "applied_and_verified") {
+            ++successful_runs;
+        }
+        if (state.value("rolledBack", false)) {
+            ++rolled_back_runs;
+        }
+
+        std::ifstream trace(run.directory / "trace.jsonl");
+        std::string line;
+        while (std::getline(trace, line)) {
+            try {
+                const json item = json::parse(line);
+                if (item.contains("durationMs") &&
+                    item["durationMs"].is_number()) {
+                    duration_total_ms +=
+                        item["durationMs"].get<double>();
+                    ++duration_samples;
+                }
+            } catch (const std::exception&) {
+            }
+        }
+    }
+
+    const double average_duration =
+        duration_samples == 0
+            ? 0.0
+            : duration_total_ms /
+                  static_cast<double>(duration_samples);
+    const double success_rate =
+        count == 0
+            ? 0.0
+            : 100.0 *
+                  static_cast<double>(successful_runs) /
+                  static_cast<double>(count);
+    const double rollback_rate =
+        count == 0
+            ? 0.0
+            : 100.0 *
+                  static_cast<double>(rolled_back_runs) /
+                  static_cast<double>(count);
+
+    const json metrics = {
+        {"ok", true},
+        {"runsRoot", fs::absolute(args.runs_root).string()},
+        {"runCount", count},
+        {"totals",
+         {
+             {"detectedIssues", detected_issues},
+             {"drcIssues", drc_issues},
+             {"approvedActions", approved_actions},
+             {"successfulRuns", successful_runs},
+             {"rolledBackRuns", rolled_back_runs},
+             {"targetResolvedRuns", target_resolved_runs},
+             {"netlistPassRuns", netlist_pass_runs},
+             {"introducedDrc", introduced_drc},
+             {"resolvedDrc", resolved_drc},
+         }},
+        {"rates",
+         {
+             {"successPercent", success_rate},
+             {"rollbackPercent", rollback_rate},
+             {"averageStepDurationMs", average_duration},
+         }},
+        {"issueTypes", count_map_to_json(issue_counts)},
+        {"actionCounts", count_map_to_json(action_counts)},
+        {"selectionSources",
+         count_map_to_json(selector_counts)},
+    };
+
+    std::ostringstream markdown;
+    markdown << "# EDA Fixer 运行指标\n\n";
+    markdown << "## 总览\n\n";
+    markdown << "| 指标 | 值 |\n| --- | ---: |\n";
+    markdown << "| 统计运行数 | " << count << " |\n";
+    markdown << "| 检测问题数 | " << detected_issues
+             << " |\n";
+    markdown << "| DRC 问题数 | " << drc_issues << " |\n";
+    markdown << "| 已批准动作数 | " << approved_actions
+             << " |\n";
+    markdown << "| 成功运行数 | " << successful_runs
+             << " |\n";
+    markdown << "| 自动回滚运行数 | " << rolled_back_runs
+             << " |\n";
+    markdown << "| 成功率 | " << success_rate << "% |\n";
+    markdown << "| 回滚率 | " << rollback_rate << "% |\n";
+    markdown << "| 平均步骤耗时 | " << average_duration
+             << " ms |\n\n";
+    markdown << "## 问题类型\n\n";
+    markdown << "| 类型 | 次数 |\n| --- | ---: |\n";
+    for (const auto& entry : issue_counts) {
+        markdown << "| " << markdown_cell(entry.first)
+                 << " | " << entry.second << " |\n";
+    }
+    markdown << "\n## 动作与选择来源\n\n";
+    markdown << "| 动作 | 次数 |\n| --- | ---: |\n";
+    for (const auto& entry : action_counts) {
+        markdown << "| " << markdown_cell(entry.first)
+                 << " | " << entry.second << " |\n";
+    }
+    markdown << "\n| 选择来源 | 次数 |\n| --- | ---: |\n";
+    for (const auto& entry : selector_counts) {
+        markdown << "| " << markdown_cell(entry.first)
+                 << " | " << entry.second << " |\n";
+    }
+
+    fs::create_directories(args.runs_root);
+    const fs::path metrics_json =
+        fs::path(args.runs_root) / "metrics.json";
+    const fs::path metrics_md =
+        fs::path(args.runs_root) / "metrics.md";
+    if (!write_json(metrics_json, metrics)) {
+        return fail("Cannot write metrics.json");
+    }
+    std::ofstream markdown_file(metrics_md, std::ios::binary);
+    if (!markdown_file) {
+        return fail("Cannot write metrics.md");
+    }
+    markdown_file << markdown.str();
+
+    if (args.metrics_format == "json") {
+        std::cout << metrics.dump(2) << '\n';
+    } else {
+        std::cout << markdown.str();
     }
     return 0;
 }
@@ -1549,6 +1827,10 @@ int main(int argc, char** argv) {
             args.history = true;
             continue;
         }
+        if (option == "--metrics") {
+            args.metrics = true;
+            continue;
+        }
         if (option == "--apply") {
             args.apply = true;
             continue;
@@ -1585,6 +1867,12 @@ int main(int argc, char** argv) {
                 argc, argv, i, args.report_format);
             if (parsed) {
                 args.report_format_set = true;
+            }
+        } else if (option == "--metrics-format") {
+            parsed = read_argument(
+                argc, argv, i, args.metrics_format);
+            if (parsed) {
+                args.metrics_format_set = true;
             }
         } else if (option == "--resume") {
             parsed = read_argument(
@@ -1732,6 +2020,24 @@ int main(int argc, char** argv) {
     }
     if (args.report_format_set) {
         return fail("--report-format requires --report");
+    }
+
+    if (args.metrics) {
+        if (args.status || args.history ||
+            !args.report_run_id.empty() ||
+            !args.diff_run_id.empty() ||
+            !args.rollback_run_id.empty() ||
+            !args.resume_run_id.empty() || !args.run_id.empty() ||
+            !args.project.empty() || !args.schematic.empty() ||
+            !args.page.empty() || args.apply || args.safe_auto ||
+            has_any_selection(args)) {
+            return fail(
+                "--metrics cannot be combined with run or apply options");
+        }
+        return show_metrics(args);
+    }
+    if (args.metrics_format_set) {
+        return fail("--metrics-format requires --metrics");
     }
 
     if (args.history) {

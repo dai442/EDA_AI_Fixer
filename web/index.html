@@ -146,6 +146,7 @@
       <button id="planButton">检测并生成计划</button>
       <button id="statusButton" class="secondary">当前状态</button>
       <button id="historyButton" class="secondary">运行历史</button>
+      <button id="metricsButton" class="secondary">运行指标</button>
       <button id="reportButton" class="secondary">最新报告</button>
       <button id="diffButton" class="secondary">最新差异</button>
       <button id="rollbackButton" class="danger">回滚最新运行</button>
@@ -388,6 +389,7 @@ async function getAux(path, label) {
 
 $("statusButton").addEventListener("click", () => getAux("/api/status", "当前状态"));
 $("historyButton").addEventListener("click", () => getAux("/api/history?limit=10", "运行历史"));
+$("metricsButton").addEventListener("click", () => getAux("/api/metrics?limit=20", "运行指标"));
 $("reportButton").addEventListener("click", () => getAux("/api/report?runId=latest", "修复报告"));
 $("diffButton").addEventListener("click", () => getAux("/api/diff?runId=latest", "运行差异"));
 

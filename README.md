@@ -56,6 +56,7 @@ tools execute only policy-approved changes and verify the result.
 | 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
+| 运行指标 | 成功率、回滚率、动作分布、问题类型和选择来源统计 |
 
 ## 安全策略
 
@@ -166,6 +167,16 @@ http://127.0.0.1:8787
 页面支持工程检测、问题卡片、动作选择、连接网络、属性值、执行结果、状态、
 历史、报告、差异和最新运行回滚。服务默认只监听 `127.0.0.1`，不提供远程
 访问、账号或云端工程上传。
+
+命令行或 Web 都可以查看运行指标：
+
+```bash
+./build/eda-fixer fix --metrics --limit 20
+./build/eda-fixer fix --metrics --limit 20 --metrics-format json
+```
+
+指标会写入 `runs/metrics.md` 和 `runs/metrics.json`，包括问题类型、动作
+分布、选择来源、成功率和自动回滚率。
 
 只明确批准第一轮中的一个动作，其余确认项自动跳过：
 
