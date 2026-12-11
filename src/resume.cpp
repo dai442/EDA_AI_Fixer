@@ -501,6 +501,20 @@ int main(int argc, char** argv) {
                             {"availableNets",
                              action.value("availableNets",
                                           json::array())},
+                            {"coordinationGroupId",
+                             action.contains(
+                                 "coordinationGroupId")
+                                 ? action["coordinationGroupId"]
+                                 : json(nullptr)},
+                            {"coordinationIssueIds",
+                             action.value(
+                                 "coordinationIssueIds",
+                                 json::array())},
+                            {"coordinationReason",
+                             action.contains(
+                                 "coordinationReason")
+                                 ? action["coordinationReason"]
+                                 : json(nullptr)},
                         });
                     } else if (status == "suggestion_only") {
                         ++suggestion_count;

@@ -287,10 +287,12 @@ int main(int argc, char** argv) {
         });
 
         if (!item.value("detailOk", false)) {
-            issues.push_back(issue(
+            json unavailable = issue(
                 "COMPONENT_DETAIL_UNAVAILABLE", "error",
                 "Unable to read component details",
-                {primitive_id}, designator));
+                {primitive_id}, designator);
+            unavailable["uniqueId"] = unique_id;
+            issues.push_back(std::move(unavailable));
             continue;
         }
 
@@ -312,6 +314,7 @@ int main(int argc, char** argv) {
             missing_value["fingerprint"] =
                 "rule=MISSING_VALUE|primitives=" + primitive_id;
             missing_value["source"] = "component";
+            missing_value["uniqueId"] = unique_id;
             issues.push_back(std::move(missing_value));
         }
     }

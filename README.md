@@ -52,6 +52,7 @@ tools execute only policy-approved changes and verify the result.
 | DRC 回归 | 使用稳定指纹比较 resolved/persisting/introduced |
 | 网表语义门禁 | 规范化 Unique ID、引脚和网络，拦截非预期连接变化 |
 | 设计意图诊断 | 网表级孤立器件和电源缺失去耦检测，仅给建议 |
+| 协同问题分析 | 同一元件的多个问题形成 `review_together` 组，提示整体评审 |
 | 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
@@ -239,6 +240,11 @@ export DEEPSEEK_API_KEY='<your-key>'
 每次 `fix` 结束都会在运行目录生成 `report.md` 和 `report.json`。报告只读取
 已有产物，不启动 EDA；内容包含问题、候选/最终动作、选择来源、审批指纹、
 网表变化、DRC 回归、属性回读、证据文件和回滚信息。
+
+同一元件上存在多个问题时，计划会生成 `coordinationGroups`，每个动作带有
+`coordinationGroupId` 和关联 Issue。系统不会擅自把多个电气动作绑定执行，
+但会在命令行和报告中明确提示这些修复应一起评审，避免只处理部分问题时
+掩盖整板影响。
 
 回滚指定运行前的快照：
 

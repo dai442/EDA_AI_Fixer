@@ -101,6 +101,8 @@ json base_action(const json& issue, const std::string& issue_id,
         {"severity", issue.value("severity", std::string("warning"))},
         {"message", issue.value("message", std::string{})},
         {"designator", issue.value("designator", std::string{})},
+        {"net", issue.value("net", std::string{})},
+        {"uniqueId", issue.value("uniqueId", std::string{})},
         {"primitiveIds", issue.value("primitiveIds", json::array())},
         {"riskLevel", eda_fixer::risk_level_name(policy.level)},
         {"status", plan_status(policy.level)},
@@ -268,6 +270,64 @@ int main(int argc, char** argv) {
             }
         }
 
+        std::map<std::string, std::vector<std::size_t>>
+            coordination_groups;
+        for (std::size_t action_index = 0;
+             action_index < actions.size(); ++action_index) {
+            const json& action = actions[action_index];
+            const std::string unique_id =
+                action.value("uniqueId", std::string{});
+            const std::string designator =
+                action.value("designator", std::string{});
+            if (!unique_id.empty()) {
+                coordination_groups["unique:" + unique_id]
+                    .push_back(action_index);
+            } else if (!designator.empty()) {
+                coordination_groups["designator:" + designator]
+                    .push_back(action_index);
+            }
+        }
+
+        json coordination_groups_json = json::array();
+        std::size_t coordination_index = 0;
+        for (const auto& entry : coordination_groups) {
+            if (entry.second.size() < 2) {
+                continue;
+            }
+            ++coordination_index;
+            const std::string group_id =
+                "group-" + std::to_string(coordination_index);
+            json issue_ids = json::array();
+            json codes = json::array();
+            for (std::size_t action_index : entry.second) {
+                issue_ids.push_back(
+                    actions[action_index].value(
+                        "issueId", std::string{}));
+                codes.push_back(
+                    actions[action_index].value(
+                        "code", std::string{}));
+            }
+            const std::string reason =
+                "Multiple issues target the same component; review the "
+                "repairs together before applying a partial plan.";
+            for (std::size_t action_index : entry.second) {
+                actions[action_index]["coordinationGroupId"] =
+                    group_id;
+                actions[action_index]["coordinationIssueIds"] =
+                    issue_ids;
+                actions[action_index]["coordinationReason"] =
+                    reason;
+            }
+            coordination_groups_json.push_back({
+                {"groupId", group_id},
+                {"key", entry.first},
+                {"issueIds", issue_ids},
+                {"codes", codes},
+                {"reason", reason},
+                {"mode", "review_together"},
+            });
+        }
+
         std::cout << json({
                          {"ok", true},
                          {"mode", "plan-only"},
@@ -280,6 +340,8 @@ int main(int argc, char** argv) {
                               {"blocked", blocked_count},
                           }},
                          {"actions", actions},
+                         {"coordinationGroups",
+                          coordination_groups_json},
                      }).dump(2)
                   << '\n';
         return 0;

@@ -489,6 +489,50 @@ bool generate_run_report(const fs::path& run_dir,
     }
     output << "\n";
 
+    std::map<std::string, json> coordination_details;
+    for (const json& action : report_actions) {
+        const std::string group_id =
+            json_string(action, "coordinationGroupId");
+        if (group_id.empty() ||
+            coordination_details.find(group_id) !=
+                coordination_details.end()) {
+            continue;
+        }
+        coordination_details[group_id] = {
+            {"groupId", group_id},
+            {"issueIds",
+             action.value("coordinationIssueIds",
+                          json::array())},
+            {"reason",
+             json_string(action, "coordinationReason")},
+        };
+    }
+    if (!coordination_details.empty()) {
+        output << "## 协同问题组\n\n";
+        output << "| 组 | 关联 Issue | 说明 |\n";
+        output << "| --- | --- | --- |\n";
+        for (const auto& entry : coordination_details) {
+            std::string ids;
+            for (const json& id :
+                 entry.second.value("issueIds", json::array())) {
+                if (!id.is_string()) {
+                    continue;
+                }
+                if (!ids.empty()) {
+                    ids += ", ";
+                }
+                ids += id.get<std::string>();
+            }
+            output << "| " << markdown_cell(entry.first)
+                   << " | " << markdown_cell(ids)
+                   << " | "
+                   << markdown_cell(entry.second.value(
+                          "reason", std::string{}))
+                   << " |\n";
+        }
+        output << "\n";
+    }
+
     if (!report_actions.empty()) {
         for (const json& action : report_actions) {
             if (!action.contains("approval") ||
@@ -645,6 +689,14 @@ bool generate_run_report(const fs::path& run_dir,
         {"pendingApprovals",
          state.value("pendingApprovals", json::array())},
         {"actions", report_actions},
+        {"coordinationGroups",
+         [&coordination_details]() {
+             json groups = json::array();
+             for (const auto& entry : coordination_details) {
+                 groups.push_back(entry.second);
+             }
+             return groups;
+         }()},
         {"execution", execution},
         {"rollback", rollback},
         {"markdown", (run_dir / "report.md").string()},
@@ -1296,6 +1348,30 @@ int execute_rounds_impl(const Arguments& args,
             }
             if (action.empty()) {
                 continue;
+            }
+            const std::string coordination_group =
+                json_string(item, "coordinationGroupId");
+            if (!coordination_group.empty()) {
+                std::string grouped_ids;
+                const json ids =
+                    item.value("coordinationIssueIds",
+                               json::array());
+                if (ids.is_array()) {
+                    for (const json& id : ids) {
+                        if (!id.is_string()) {
+                            continue;
+                        }
+                        if (!grouped_ids.empty()) {
+                            grouped_ids += ", ";
+                        }
+                        grouped_ids += id.get<std::string>();
+                    }
+                }
+                std::cerr
+                    << "[fix] coordination warning: "
+                    << coordination_group
+                    << " groups " << grouped_ids
+                    << "; review related repairs together\n";
             }
             std::vector<std::string> approval_arguments = {
                 "--run-dir", run_dir.string(), "--issue-id",
