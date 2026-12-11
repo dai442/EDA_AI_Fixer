@@ -38,6 +38,8 @@ struct Arguments {
     std::string rollback_run_id;
     std::string diff_run_id;
     std::string resume_run_id;
+    std::string report_run_id;
+    std::string report_format = "markdown";
     std::string target_net;
     std::string property;
     std::string value;
@@ -51,6 +53,7 @@ struct Arguments {
     bool status = false;
     bool history = false;
     bool history_limit_set = false;
+    bool report_format_set = false;
 };
 
 struct ProcessResult {
@@ -66,6 +69,8 @@ void usage() {
         << "  fix --history [--runs-root DIR] [--limit N]\n"
         << "  fix --rollback RUN_ID|latest [--runs-root DIR]\n"
         << "  fix --diff RUN_ID|latest [--runs-root DIR]\n"
+        << "  fix --report RUN_ID|latest [--runs-root DIR] \\\n"
+        << "      [--report-format markdown|json]\n"
         << "  fix --resume RUN_ID|latest --apply \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--safe-auto]\n"
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
@@ -288,6 +293,390 @@ std::vector<RunHistoryEntry> discover_runs(const fs::path& root) {
     return entries;
 }
 
+std::string markdown_cell(const std::string& value) {
+    std::string result;
+    result.reserve(value.size());
+    for (char ch : value) {
+        if (ch == '|') {
+            result += "\\|";
+        } else if (ch == '\n' || ch == '\r') {
+            result += ' ';
+        } else {
+            result += ch;
+        }
+    }
+    return result.empty() ? "-" : result;
+}
+
+std::string json_string(const json& object, const char* key,
+                        const std::string& fallback = {}) {
+    if (object.is_object() && object.contains(key) &&
+        object[key].is_string()) {
+        return object[key].get<std::string>();
+    }
+    return fallback;
+}
+
+bool string_ends_with(const std::string& value,
+                      const std::string& suffix) {
+    return value.size() >= suffix.size() &&
+           value.compare(value.size() - suffix.size(),
+                         suffix.size(), suffix) == 0;
+}
+
+bool generate_run_report(const fs::path& run_dir,
+                         std::string& markdown,
+                         std::string& error) {
+    const json state = read_json(run_dir / "run-state.json");
+    if (!state.is_object()) {
+        error = "Cannot read run state for report";
+        return false;
+    }
+
+    std::string plan_relative =
+        json_string(state, "approvedPlanArtifact");
+    if (plan_relative.empty()) {
+        plan_relative = json_string(state, "planArtifact");
+    }
+    const std::string detect_relative =
+        json_string(state, "detectArtifact");
+    const std::string execution_relative =
+        json_string(state, "executionArtifact");
+    std::map<std::string, json> report_action_map;
+    std::vector<fs::path> plan_paths;
+    std::error_code plan_error;
+    for (const fs::directory_entry& entry :
+         fs::directory_iterator(run_dir, plan_error)) {
+        if (plan_error || !entry.is_regular_file()) {
+            continue;
+        }
+        const std::string name =
+            entry.path().filename().string();
+        const bool is_round_artifact =
+            name.rfind("round-", 0) == 0 &&
+            (string_ends_with(name, "-plan.json") ||
+             string_ends_with(name, "-approved.json"));
+        if (is_round_artifact) {
+            plan_paths.push_back(entry.path());
+        }
+    }
+    std::sort(plan_paths.begin(), plan_paths.end());
+    for (const fs::path& plan_path : plan_paths) {
+        const json plan = read_json(plan_path);
+        if (!plan.is_object() || !plan.contains("actions") ||
+            !plan["actions"].is_array()) {
+            continue;
+        }
+        std::string artifact_base =
+            plan_path.filename().string();
+        const std::string approved_suffix = "-approved.json";
+        const std::string plan_suffix = "-plan.json";
+        if (string_ends_with(artifact_base, approved_suffix)) {
+            artifact_base.erase(
+                artifact_base.size() - approved_suffix.size());
+        } else if (string_ends_with(artifact_base, plan_suffix)) {
+            artifact_base.erase(
+                artifact_base.size() - plan_suffix.size());
+        }
+        for (const json& action : plan["actions"]) {
+            const std::string issue_id =
+                json_string(action, "issueId");
+            json report_action = action;
+            report_action["reportRound"] = artifact_base;
+            report_action_map.emplace(
+                artifact_base + ":" + issue_id,
+                std::move(report_action));
+        }
+    }
+    json report_actions = json::array();
+    for (const auto& entry : report_action_map) {
+        report_actions.push_back(entry.second);
+    }
+    const json detect =
+        detect_relative.empty()
+            ? json::object()
+            : read_json(run_dir / detect_relative);
+    const json execution =
+        execution_relative.empty()
+            ? json::object()
+            : read_json(run_dir / execution_relative);
+    const json rollback =
+        read_json(run_dir / "rollback.json");
+
+    const std::string run_id =
+        json_string(state, "runId",
+                    run_dir.filename().string());
+    const std::string status =
+        json_string(state, "status");
+    const bool rolled_back =
+        state.value("rolledBack", false);
+
+    std::ostringstream output;
+    output << "# EDA Fixer 修复报告\n\n";
+    output << "## 运行摘要\n\n";
+    output << "| 字段 | 值 |\n| --- | --- |\n";
+    output << "| Run ID | `" << markdown_cell(run_id)
+           << "` |\n";
+    output << "| 状态 | " << markdown_cell(status) << " |\n";
+    output << "| 轮次 | "
+           << state.value("round", 1) << " / "
+           << state.value("maxRounds", 3) << " |\n";
+    output << "| 工程 | "
+           << markdown_cell(
+                  json_string(state, "projectPath"))
+           << " |\n";
+    output << "| 已回滚 | "
+           << (rolled_back ? "是" : "否") << " |\n";
+    output << "| 运行目录 | `"
+           << fs::absolute(run_dir).string() << "` |\n\n";
+
+    if (detect.is_object() && detect.contains("summary")) {
+        const json& summary = detect["summary"];
+        output << "## 检查摘要\n\n";
+        output << "- 元件数：" << summary.value("components", 0)
+               << "\n";
+        output << "- DRC 问题：" << summary.value("drcIssues", 0)
+               << "\n";
+        output << "- 问题总数：" << summary.value("issues", 0)
+               << "\n";
+        output << "- 设计诊断："
+               << summary.value("designDiagnostics", 0)
+               << "\n\n";
+    }
+
+    output << "## 问题与动作\n\n";
+    output << "| 轮次 / Issue | 类型 | 元件 | 状态 | 动作 | 目标 | 原因 |\n";
+    output << "| --- | --- | --- | --- | --- | --- | --- |\n";
+    if (!report_actions.empty()) {
+        for (const json& action : report_actions) {
+            std::string target = "-";
+            const std::string selected =
+                json_string(action, "selectedAction");
+            if (selected == "connect_pin") {
+                target = "net=" + json_string(action, "targetNet");
+            } else if (selected == "set_property") {
+                target =
+                    json_string(action, "property") + "=" +
+                    json_string(action, "propertyValue");
+            } else if (!selected.empty()) {
+                target = "primitive";
+            }
+            output << "| "
+                   << markdown_cell(
+                          json_string(action, "reportRound"))
+                   << " / "
+                   << markdown_cell(
+                          json_string(action, "issueId"))
+                   << " | "
+                   << markdown_cell(
+                          json_string(action, "code"))
+                   << " | "
+                   << markdown_cell(
+                          json_string(action, "designator"))
+                   << " | "
+                   << markdown_cell(
+                          json_string(action, "status"))
+                   << " | "
+                   << markdown_cell(selected)
+                   << " | " << markdown_cell(target)
+                   << " | "
+                   << markdown_cell(
+                          json_string(action, "reason"))
+                   << " |\n";
+        }
+    } else {
+        output << "| - | - | - | - | - | - | 计划文件不可用 |\n";
+    }
+    output << "\n";
+
+    if (!report_actions.empty()) {
+        for (const json& action : report_actions) {
+            if (!action.contains("approval") ||
+                !action["approval"].is_object()) {
+                continue;
+            }
+            const json& approval = action["approval"];
+            output << "### "
+                   << json_string(action, "reportRound")
+                   << " / "
+                   << json_string(action, "issueId")
+                   << " 审批证据\n\n";
+            output << "- 选择来源：`"
+                   << json_string(approval, "selectionSource", "-")
+                   << "`\n";
+            output << "- 问题指纹：`"
+                   << json_string(action, "fingerprint")
+                   << "`\n";
+            output << "- 计划哈希：`"
+                   << json_string(approval, "planHash")
+                   << "`\n";
+            output << "- 快照哈希：`"
+                   << json_string(approval, "snapshotHash")
+                   << "`\n\n";
+        }
+    }
+
+    output << "## 执行验证\n\n";
+    if (execution.is_object() && !execution.empty()) {
+        const json apply_result =
+            execution.value("applyResult", json::object());
+        output << "- DRC 数量：" << execution.value("drcBefore", -1)
+               << " → " << execution.value("drcAfter", -1)
+               << "\n";
+        const json regression =
+            execution.value("drcRegression", json::object());
+        output << "- 已解决 DRC："
+               << regression.value("resolved", json::array()).size()
+               << "\n";
+        output << "- 持续存在 DRC："
+               << regression.value("persisting",
+                                   json::array()).size()
+               << "\n";
+        output << "- 新增 DRC："
+               << regression.value("introduced",
+                                   json::array()).size()
+               << "\n";
+        output << "- 目标已解决："
+               << (regression.value("targetResolved", false)
+                       ? "是"
+                       : "否")
+               << "\n";
+        const json netlist =
+            execution.value(
+                "netlistVerification",
+                apply_result.value("netlistVerification",
+                                   json::object()));
+        output << "- 网表验证："
+               << (netlist.value("ok", false) ? "通过" : "失败")
+               << "\n";
+        output << "- 非预期网表变化："
+               << netlist.value("unexpectedDifferences",
+                                json::array()).size()
+               << "\n";
+        output << "- 缺失预期变化："
+               << netlist.value("missingExpectedChanges",
+                                json::array()).size()
+               << "\n\n";
+        if (apply_result.contains("updates") &&
+            apply_result["updates"].is_array()) {
+            output << "### 执行动作\n\n";
+            output << "```json\n"
+                   << apply_result["updates"].dump(2)
+                   << "\n```\n\n";
+        }
+        if (apply_result.contains("propertyStates") ||
+            apply_result.contains("pinStates")) {
+            output << "### 回读状态\n\n";
+            output << "```json\n"
+                   << json({
+                          {"propertyStates",
+                           apply_result.value("propertyStates",
+                                              json::object())},
+                          {"pinStates",
+                           apply_result.value("pinStates",
+                                              json::object())},
+                      }).dump(2)
+                   << "\n```\n\n";
+        }
+    } else {
+        output << "当前没有可用的执行记录。\n\n";
+    }
+
+    if (rollback.is_object() && !rollback.empty()) {
+        output << "## 回滚记录\n\n";
+        output << "- Run ID：`"
+               << json_string(rollback, "runId")
+               << "`\n";
+        output << "- rescue：`"
+               << json_string(rollback, "rescue")
+               << "`\n";
+        output << "- 恢复校验："
+               << (rollback.value("compare", json::object())
+                           .value("identical", false)
+                       ? "通过"
+                       : "失败")
+               << "\n\n";
+    } else if (rolled_back) {
+        output << "## 回滚记录\n\n运行状态已标记为回滚，"
+                  "但未找到 rollback.json。\n\n";
+    }
+
+    output << "## 证据文件\n\n";
+    output << "- 状态：`" << (run_dir / "run-state.json").string()
+           << "`\n";
+    output << "- 检测：`"
+           << (detect_relative.empty()
+                   ? "-"
+                   : (run_dir / detect_relative).string())
+           << "`\n";
+    output << "- 计划：`"
+           << (plan_relative.empty()
+                   ? "-"
+                   : (run_dir / plan_relative).string())
+           << "`\n";
+    output << "- 执行：`"
+           << (execution_relative.empty()
+                   ? "-"
+                   : (run_dir / execution_relative).string())
+           << "`\n";
+    output << "- Trace：`" << (run_dir / "trace.jsonl").string()
+           << "`\n";
+
+    markdown = output.str();
+    std::ofstream report_file(run_dir / "report.md",
+                              std::ios::binary);
+    if (!report_file) {
+        error = "Cannot write report.md";
+        return false;
+    }
+    report_file << markdown;
+    report_file.close();
+
+    const json report_summary = {
+        {"ok", true},
+        {"runId", run_id},
+        {"runDirectory", fs::absolute(run_dir).string()},
+        {"status", status},
+        {"round", state.value("round", 1)},
+        {"rolledBack", rolled_back},
+        {"detectArtifact", detect_relative},
+        {"planArtifact", plan_relative},
+        {"executionArtifact", execution_relative},
+        {"pendingApprovals",
+         state.value("pendingApprovals", json::array())},
+        {"actions", report_actions},
+        {"execution", execution},
+        {"rollback", rollback},
+        {"markdown", (run_dir / "report.md").string()},
+    };
+    if (!write_json(run_dir / "report.json", report_summary)) {
+        error = "Cannot write report.json";
+        return false;
+    }
+    return true;
+}
+
+bool resolve_report_run(const Arguments& args, fs::path& run_dir,
+                        std::string& error) {
+    if (args.report_run_id == "latest") {
+        const auto runs = discover_runs(args.runs_root);
+        if (runs.empty()) {
+            error = "No run state was found under " +
+                    args.runs_root;
+            return false;
+        }
+        run_dir = runs.front().directory;
+    } else {
+        if (!valid_run_id(args.report_run_id)) {
+            error = "Invalid run ID: " + args.report_run_id;
+            return false;
+        }
+        run_dir = fs::path(args.runs_root) / args.report_run_id;
+    }
+    run_dir = fs::absolute(run_dir);
+    return true;
+}
+
 int show_status(const Arguments& args) {
     fs::path run_dir;
     if (!args.run_id.empty()) {
@@ -332,6 +721,32 @@ int show_status(const Arguments& args) {
         output["rolledBack"] = true;
     }
     std::cout << output.dump(2) << '\n';
+    return 0;
+}
+
+int show_report(const Arguments& args) {
+    if (args.report_format != "markdown" &&
+        args.report_format != "json") {
+        return fail("--report-format must be markdown or json");
+    }
+    fs::path run_dir;
+    std::string error;
+    if (!resolve_report_run(args, run_dir, error)) {
+        return fail(error);
+    }
+    std::string markdown;
+    if (!generate_run_report(run_dir, markdown, error)) {
+        return fail(error);
+    }
+    if (args.report_format == "json") {
+        const json report = read_json(run_dir / "report.json");
+        if (!report.is_object()) {
+            return fail("Cannot read generated report.json");
+        }
+        std::cout << report.dump(2) << '\n';
+    } else {
+        std::cout << markdown;
+    }
     return 0;
 }
 
@@ -526,6 +941,13 @@ int rollback_run(const Arguments& args) {
     state["sessionActive"] = false;
     if (!write_json(state_path, state)) {
         return fail("Rollback succeeded but run state could not be updated");
+    }
+    std::string markdown;
+    std::string report_error;
+    if (!generate_run_report(
+            run_dir, markdown, report_error)) {
+        std::cerr << "[fix] report generation failed: "
+                  << report_error << '\n';
     }
 
     std::cout << record.dump(2) << '\n';
@@ -746,8 +1168,9 @@ std::string prompt_target_net(const json& pending) {
     return target_net;
 }
 
-int execute_rounds(const Arguments& args, const fs::path& run_dir,
-                   int selection_round) {
+int execute_rounds_impl(const Arguments& args,
+                        const fs::path& run_dir,
+                        int selection_round) {
     const fs::path state_path = run_dir / "run-state.json";
     json state = read_json(state_path);
     if (!state.is_object()) {
@@ -936,6 +1359,20 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
     return 0;
 }
 
+int execute_rounds(const Arguments& args, const fs::path& run_dir,
+                   int selection_round) {
+    const int result =
+        execute_rounds_impl(args, run_dir, selection_round);
+    std::string markdown;
+    std::string report_error;
+    if (!generate_run_report(
+            run_dir, markdown, report_error)) {
+        std::cerr << "[fix] report generation failed: "
+                  << report_error << '\n';
+    }
+    return result;
+}
+
 int resume_run(const Arguments& args) {
     if (!args.apply) {
         return fail("--resume requires --apply");
@@ -1064,6 +1501,15 @@ int main(int argc, char** argv) {
         } else if (option == "--diff") {
             parsed = read_argument(
                 argc, argv, i, args.diff_run_id);
+        } else if (option == "--report") {
+            parsed = read_argument(
+                argc, argv, i, args.report_run_id);
+        } else if (option == "--report-format") {
+            parsed = read_argument(
+                argc, argv, i, args.report_format);
+            if (parsed) {
+                args.report_format_set = true;
+            }
         } else if (option == "--resume") {
             parsed = read_argument(
                 argc, argv, i, args.resume_run_id);
@@ -1195,6 +1641,23 @@ int main(int argc, char** argv) {
             "set_property requires --property Value and --value");
     }
 
+    if (!args.report_run_id.empty()) {
+        if (args.status || args.history ||
+            !args.diff_run_id.empty() ||
+            !args.rollback_run_id.empty() ||
+            !args.resume_run_id.empty() || !args.run_id.empty() ||
+            !args.project.empty() || !args.schematic.empty() ||
+            !args.page.empty() || args.apply || args.safe_auto ||
+            has_any_selection(args)) {
+            return fail(
+                "--report cannot be combined with run or apply options");
+        }
+        return show_report(args);
+    }
+    if (args.report_format_set) {
+        return fail("--report-format requires --report");
+    }
+
     if (args.history) {
         if (args.status || !args.rollback_run_id.empty() ||
             !args.diff_run_id.empty() ||
@@ -1298,6 +1761,13 @@ int main(int argc, char** argv) {
     }
 
     if (!args.apply) {
+        std::string markdown;
+        std::string report_error;
+        if (!generate_run_report(
+                fs::absolute(run_dir), markdown, report_error)) {
+            std::cerr << "[fix] report generation failed: "
+                      << report_error << '\n';
+        }
         std::cout << initial.value.dump(2) << '\n'
                   << "\nPlan created only. Add --apply to execute.\n";
         return 0;

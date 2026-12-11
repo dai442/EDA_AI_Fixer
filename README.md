@@ -223,6 +223,23 @@ export DEEPSEEK_API_KEY='<your-key>'
 `--diff` 不会启动 EDA 或修改工程；输出中的 `identical`、`modified`、
 `added` 和 `removed` 可直接用于查看某次运行究竟改动了哪些文件。
 
+查看自动生成的工程修复报告：
+
+```bash
+./build/eda-fixer fix --report latest
+```
+
+指定运行：
+
+```bash
+./build/eda-fixer fix --report '<run-id>'
+./build/eda-fixer fix --report latest --report-format json
+```
+
+每次 `fix` 结束都会在运行目录生成 `report.md` 和 `report.json`。报告只读取
+已有产物，不启动 EDA；内容包含问题、候选/最终动作、选择来源、审批指纹、
+网表变化、DRC 回归、属性回读、证据文件和回滚信息。
+
 回滚指定运行前的快照：
 
 ```bash
