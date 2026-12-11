@@ -1,8 +1,13 @@
 #include "eda_api.hpp"
 
 #include <array>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
+#include <iostream>
+#include <poll.h>
 #include <sstream>
+#include <unistd.h>
 #include <utility>
 
 namespace eda_fixer {
@@ -45,7 +50,7 @@ CliResponse EdaCli::run(const std::string& arguments) const {
     CliResponse response;
 
     const std::string command =
-        "timeout -k 5s 60s " + shell_quote(executable_) + " " + arguments +
+        "timeout -k 5s 120s " + shell_quote(executable_) + " " + arguments +
         " 2>&1";
 
     FILE* pipe = popen(command.c_str(), "r");
@@ -54,9 +59,47 @@ CliResponse EdaCli::run(const std::string& arguments) const {
         return response;
     }
 
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        response.raw += buffer.data();
+    const int descriptor = fileno(pipe);
+    const auto started = std::chrono::steady_clock::now();
+    auto last_heartbeat = started;
+    bool finished = false;
+    while (!finished) {
+        pollfd item{};
+        item.fd = descriptor;
+        item.events = POLLIN | POLLHUP;
+        const int ready = poll(&item, 1, 1000);
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (ready == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_heartbeat >= std::chrono::seconds(5)) {
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        now - started)
+                        .count();
+                std::cerr << "[eda] waiting for CLI response ("
+                          << elapsed << "s)\n";
+                last_heartbeat = now;
+            }
+            continue;
+        }
+
+        std::array<char, 4096> buffer{};
+        const ssize_t count =
+            read(descriptor, buffer.data(), buffer.size());
+        if (count > 0) {
+            response.raw.append(buffer.data(),
+                                static_cast<std::size_t>(count));
+        } else if (count == 0) {
+            finished = true;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK &&
+                   errno != EINTR) {
+            break;
+        }
     }
 
     const int status = pclose(pipe);

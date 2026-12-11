@@ -1,5 +1,6 @@
 #include <array>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -7,12 +8,14 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <poll.h>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "json.hpp"
 #include "policy.hpp"
@@ -39,6 +42,9 @@ struct Arguments {
     std::string property;
     std::string value;
     std::map<std::string, std::string> selections;
+    std::map<std::string, std::string> code_selections;
+    std::map<std::string, std::string>
+        fingerprint_selections;
     std::size_t history_limit = 10;
     bool apply = false;
     bool safe_auto = false;
@@ -65,6 +71,8 @@ void usage() {
         << "  fix --project EPRJ3 [--schematic NAME] [--page NAME] \\\n"
         << "      [--runs-root DIR] [--safe-auto] [--apply] \\\n"
         << "      [--select ISSUE_ID=ACTION]... [--target-net NET] \\\n"
+        << "      [--select-code CODE=ACTION]... \\\n"
+        << "      [--select-fingerprint FINGERPRINT=ACTION]... \\\n"
         << "      [--property NAME --value VALUE] [--cli PATH]\n"
         << "\n"
         << "Without --apply the command only detects and prints the plan.\n"
@@ -81,6 +89,12 @@ bool read_argument(int argc, char** argv, int& index,
     }
     destination = argv[++index];
     return true;
+}
+
+bool has_any_selection(const Arguments& args) {
+    return !args.selections.empty() ||
+           !args.code_selections.empty() ||
+           !args.fingerprint_selections.empty();
 }
 
 int fail(const std::string& message) {
@@ -123,9 +137,48 @@ ProcessResult run_process(const fs::path& executable,
         return result;
     }
 
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        result.raw += buffer.data();
+    const int descriptor = fileno(pipe);
+    const auto started = std::chrono::steady_clock::now();
+    auto last_heartbeat = started;
+    bool finished = false;
+    while (!finished) {
+        pollfd item{};
+        item.fd = descriptor;
+        item.events = POLLIN | POLLHUP;
+        const int ready = poll(&item, 1, 1000);
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (ready == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_heartbeat >= std::chrono::seconds(5)) {
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        now - started)
+                        .count();
+                std::cerr << "[fix] waiting for "
+                          << executable.filename().string()
+                          << " (" << elapsed << "s)\n";
+                last_heartbeat = now;
+            }
+            continue;
+        }
+
+        std::array<char, 4096> buffer{};
+        const ssize_t count =
+            read(descriptor, buffer.data(), buffer.size());
+        if (count > 0) {
+            result.raw.append(buffer.data(),
+                              static_cast<std::size_t>(count));
+        } else if (count == 0) {
+            finished = true;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK &&
+                   errno != EINTR) {
+            break;
+        }
     }
     const int status = pclose(pipe);
     result.exit_code =
@@ -542,6 +595,131 @@ bool available_nets_contains(const json& pending,
     return false;
 }
 
+struct ResolvedSelection {
+    std::string action;
+    std::string source;
+};
+
+bool action_is_available_for_pending(
+    const json& pending, const std::string& action) {
+    for (const std::string& candidate : action_values(pending)) {
+        if (candidate == action) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool add_resolved_selection(
+    std::map<std::string, ResolvedSelection>& resolved,
+    const json& pending, const std::string& action,
+    const std::string& source, std::string& error) {
+    const std::string issue_id =
+        pending.value("issueId", std::string{});
+    if (issue_id.empty()) {
+        error = "Pending approval has no issue ID";
+        return false;
+    }
+    if (!action_is_available_for_pending(pending, action)) {
+        error = "Selected action is not executable for " +
+                issue_id + ": " + action;
+        return false;
+    }
+    if (resolved.find(issue_id) != resolved.end()) {
+        error = "Issue was selected more than once: " + issue_id;
+        return false;
+    }
+    resolved[issue_id] = {action, source};
+    return true;
+}
+
+bool resolve_selections(
+    const Arguments& args, const json& pending,
+    std::map<std::string, ResolvedSelection>& resolved,
+    std::string& error) {
+    for (const auto& selection : args.selections) {
+        const json* match = nullptr;
+        for (const json& item : pending) {
+            if (item.value("issueId", std::string{}) ==
+                selection.first) {
+                match = &item;
+                break;
+            }
+        }
+        if (match == nullptr) {
+            error = "Selected issue is not awaiting approval: " +
+                    selection.first;
+            return false;
+        }
+        if (!add_resolved_selection(
+                resolved, *match, selection.second,
+                "issue-id:" + selection.first, error)) {
+            return false;
+        }
+    }
+
+    for (const auto& selection : args.code_selections) {
+        std::vector<const json*> matches;
+        for (const json& item : pending) {
+            if (item.value("code", std::string{}) ==
+                selection.first) {
+                matches.push_back(&item);
+            }
+        }
+        if (matches.empty()) {
+            error = "No pending issue has code: " +
+                    selection.first;
+            return false;
+        }
+        if (matches.size() != 1) {
+            std::string ids;
+            for (const json* match : matches) {
+                if (!ids.empty()) {
+                    ids += ", ";
+                }
+                ids += match->value("issueId", std::string{});
+            }
+            error = "Issue code is ambiguous; use "
+                    "--select-fingerprint: " +
+                    selection.first + " matches " + ids;
+            return false;
+        }
+        if (!add_resolved_selection(
+                resolved, *matches.front(), selection.second,
+                "code:" + selection.first, error)) {
+            return false;
+        }
+    }
+
+    for (const auto& selection : args.fingerprint_selections) {
+        const json* match = nullptr;
+        std::size_t count = 0;
+        for (const json& item : pending) {
+            if (item.value("fingerprint", std::string{}) ==
+                selection.first) {
+                match = &item;
+                ++count;
+            }
+        }
+        if (count == 0) {
+            error = "No pending issue has fingerprint: " +
+                    selection.first;
+            return false;
+        }
+        if (count != 1) {
+            error = "Fingerprint matched more than one issue: " +
+                    selection.first;
+            return false;
+        }
+        if (!add_resolved_selection(
+                resolved, *match, selection.second,
+                "fingerprint:" + selection.first, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string prompt_target_net(const json& pending) {
     if (pending.contains("availableNets") &&
         pending["availableNets"].is_array() &&
@@ -622,14 +800,15 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
         const json pending =
             state.value("pendingApprovals", json::array());
         const bool use_selections =
-            !args.selections.empty() &&
+            has_any_selection(args) &&
             state.value("round", 1) == selection_round;
-        if (!args.selections.empty() && !use_selections) {
+        if (has_any_selection(args) && !use_selections) {
             std::cout << json({
                              {"ok", true},
                              {"status", status},
                              {"message",
-                              "Explicit selections apply only to round 1"},
+                              "Explicit selections apply only to the "
+                              "starting approval round"},
                              {"runDirectory", run_dir.string()},
                              {"pendingApprovals", pending},
                          }).dump(2)
@@ -637,33 +816,12 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
             return 0;
         }
 
+        std::map<std::string, ResolvedSelection> resolved;
         if (use_selections) {
-            for (const auto& selection : args.selections) {
-                const json* selected_issue = nullptr;
-                for (const json& item : pending) {
-                    if (item.value("issueId", std::string{}) ==
-                        selection.first) {
-                        selected_issue = &item;
-                        break;
-                    }
-                }
-                if (selected_issue == nullptr) {
-                    return fail("Selected issue is not awaiting approval: " +
-                                selection.first);
-                }
-                const auto actions = action_values(*selected_issue);
-                bool allowed = false;
-                for (const std::string& action : actions) {
-                    if (action == selection.second) {
-                        allowed = true;
-                        break;
-                    }
-                }
-                if (!allowed) {
-                    return fail("Selected action is not executable for " +
-                                selection.first + ": " +
-                                selection.second);
-                }
+            std::string selection_error;
+            if (!resolve_selections(
+                    args, pending, resolved, selection_error)) {
+                return fail(selection_error);
             }
         }
 
@@ -673,12 +831,14 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
             std::string target_net;
             std::string property;
             std::string value;
+            std::string selection_source;
             if (use_selections) {
                 const auto selection =
-                    args.selections.find(
+                    resolved.find(
                         item.value("issueId", std::string{}));
-                if (selection != args.selections.end()) {
-                    action = selection->second;
+                if (selection != resolved.end()) {
+                    action = selection->second.action;
+                    selection_source = selection->second.source;
                     if (action == "connect_pin") {
                         target_net = args.target_net;
                         if (!available_nets_contains(
@@ -695,6 +855,7 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
                 }
             } else {
                 action = choose_action(item);
+                selection_source = "interactive";
                 if (action == "connect_pin") {
                     target_net = prompt_target_net(item);
                     if (target_net.empty()) {
@@ -719,6 +880,7 @@ int execute_rounds(const Arguments& args, const fs::path& run_dir,
                 "--note",
                 use_selections ? "explicit fix selection"
                                : "interactive fix approval",
+                "--selection-source", selection_source,
                 "--cli", args.cli,
             };
             if (!target_net.empty()) {
@@ -947,6 +1109,50 @@ int main(int argc, char** argv) {
                         "Duplicate --select for issue: " + issue_id);
                 }
             }
+        } else if (option == "--select-code") {
+            std::string selection;
+            parsed = read_argument(argc, argv, i, selection);
+            if (parsed) {
+                const std::size_t separator = selection.find('=');
+                if (separator == std::string::npos ||
+                    separator == 0 ||
+                    separator + 1 >= selection.size()) {
+                    return fail(
+                        "--select-code must use CODE=ACTION");
+                }
+                const std::string code =
+                    selection.substr(0, separator);
+                const std::string action =
+                    selection.substr(separator + 1);
+                if (!args.code_selections.emplace(code, action).second) {
+                    return fail(
+                        "Duplicate --select-code for issue code: " +
+                        code);
+                }
+            }
+        } else if (option == "--select-fingerprint") {
+            std::string selection;
+            parsed = read_argument(argc, argv, i, selection);
+            if (parsed) {
+                const std::size_t separator = selection.rfind('=');
+                if (separator == std::string::npos ||
+                    separator == 0 ||
+                    separator + 1 >= selection.size()) {
+                    return fail(
+                        "--select-fingerprint must use "
+                        "FINGERPRINT=ACTION");
+                }
+                const std::string fingerprint =
+                    selection.substr(0, separator);
+                const std::string action =
+                    selection.substr(separator + 1);
+                if (!args.fingerprint_selections
+                         .emplace(fingerprint, action)
+                         .second) {
+                    return fail(
+                        "Duplicate --select-fingerprint");
+                }
+            }
         } else {
             return fail("Unknown option: " + option);
         }
@@ -958,14 +1164,20 @@ int main(int argc, char** argv) {
 
     bool has_connect_selection = false;
     bool has_property_selection = false;
-    for (const auto& selection : args.selections) {
-        has_connect_selection =
-            has_connect_selection ||
-            selection.second == "connect_pin";
-        has_property_selection =
-            has_property_selection ||
-            selection.second == "set_property";
-    }
+    const auto inspect_selection =
+        [&](const auto& selections) {
+            for (const auto& selection : selections) {
+                has_connect_selection =
+                    has_connect_selection ||
+                    selection.second == "connect_pin";
+                has_property_selection =
+                    has_property_selection ||
+                    selection.second == "set_property";
+            }
+        };
+    inspect_selection(args.selections);
+    inspect_selection(args.code_selections);
+    inspect_selection(args.fingerprint_selections);
     if (!args.target_net.empty() && !has_connect_selection) {
         return fail("--target-net requires a connect_pin selection");
     }
@@ -988,7 +1200,7 @@ int main(int argc, char** argv) {
             !args.diff_run_id.empty() ||
             !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply || args.safe_auto ||
-            !args.selections.empty()) {
+            has_any_selection(args)) {
             return fail(
                 "--history cannot be combined with run or apply options");
         }
@@ -1001,7 +1213,7 @@ int main(int argc, char** argv) {
         if (args.status || !args.rollback_run_id.empty() ||
             !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply || args.safe_auto ||
-            !args.selections.empty()) {
+            has_any_selection(args)) {
             return fail(
                 "--diff cannot be combined with run or apply options");
         }
@@ -1011,7 +1223,7 @@ int main(int argc, char** argv) {
         if (args.status || !args.diff_run_id.empty() ||
             !args.resume_run_id.empty() ||
             !args.run_id.empty() || args.apply ||
-            args.safe_auto || !args.selections.empty()) {
+            args.safe_auto || has_any_selection(args)) {
             return fail(
                 "--rollback cannot be combined with run or apply options");
         }
@@ -1028,7 +1240,7 @@ int main(int argc, char** argv) {
         if (!args.apply) {
             return fail("--resume requires --apply");
         }
-        if (!args.selections.empty() && args.safe_auto) {
+        if (has_any_selection(args) && args.safe_auto) {
             return fail(
                 "--select cannot be combined with --safe-auto");
         }
@@ -1038,7 +1250,7 @@ int main(int argc, char** argv) {
         if (args.apply || args.safe_auto || args.history ||
             !args.diff_run_id.empty() ||
             !args.resume_run_id.empty() ||
-            !args.selections.empty()) {
+            has_any_selection(args)) {
             return fail(
                 "--status cannot be combined with apply options");
         }
@@ -1047,10 +1259,10 @@ int main(int argc, char** argv) {
     if (!args.run_id.empty()) {
         return fail("--run-id requires --status");
     }
-    if (!args.selections.empty() && !args.apply) {
+    if (has_any_selection(args) && !args.apply) {
         return fail("--select requires --apply");
     }
-    if (!args.selections.empty() && args.safe_auto) {
+    if (has_any_selection(args) && args.safe_auto) {
         return fail("--select cannot be combined with --safe-auto");
     }
 

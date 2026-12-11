@@ -156,11 +156,20 @@ export DEEPSEEK_API_KEY='<your-key>'
   --page 'P1' \
   --runs-root runs \
   --apply \
-  --select 'issue-2=set_no_connect'
+  --select-code 'FLOATING_PIN=set_no_connect'
 ```
 
-`--select` 可以使用多次，但只绑定第一轮的问题编号。执行后进入下一轮时，
-程序会停止并保留新的待审批项，避免不同轮次复用同一编号造成误操作。
+`--select-code` 只在当前运行中匹配唯一的同类问题；如果同类问题多于一个，
+程序会拒绝并要求使用稳定指纹：
+
+```bash
+--select-fingerprint \
+  'rule=CHECKFLOATPIN|primitives=<pin-id>=connect_pin'
+```
+
+`--select ISSUE_ID=ACTION` 仍然保留，但 `issueId` 只保证在单次运行内稳定，
+跨运行自动化应优先使用代码或指纹选择。所有选择只绑定当前审批轮次；进入
+下一轮后会停止并保留新的待审批项，避免编号复用造成误操作。
 
 将悬空引脚连接到现有网络时，必须显式指定 `--target-net`：
 
@@ -171,7 +180,7 @@ export DEEPSEEK_API_KEY='<your-key>'
   --page 'P1' \
   --runs-root runs \
   --apply \
-  --select 'issue-2=connect_pin' \
+  --select-code 'FLOATING_PIN=connect_pin' \
   --target-net '$1N1'
 ```
 
@@ -184,7 +193,7 @@ export DEEPSEEK_API_KEY='<your-key>'
 ```bash
 ./build/eda-fixer fix --resume latest \
   --apply \
-  --select 'issue-1=set_property' \
+  --select-code 'MISSING_VALUE=set_property' \
   --property Value \
   --value 10K
 ```

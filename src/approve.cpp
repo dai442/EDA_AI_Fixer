@@ -24,6 +24,7 @@ struct Arguments {
     std::string target_net;
     std::string property;
     std::string value;
+    std::string selection_source;
     std::string note;
     std::string snapshot_root;
 };
@@ -35,6 +36,7 @@ void usage() {
         << "          --action ACTION --output APPROVED_JSON \\\n"
         << "          --snapshot-root DIR [--target-net NET] \\\n"
         << "          [--property NAME --value VALUE] \\\n"
+        << "          [--selection-source TEXT] \\\n"
         << "          [--note TEXT]\n";
 }
 
@@ -88,6 +90,8 @@ int main(int argc, char** argv) {
             args.property = value;
         } else if (option == "--value") {
             args.value = value;
+        } else if (option == "--selection-source") {
+            args.selection_source = value;
         } else if (option == "--note") {
             args.note = value;
         } else if (option == "--snapshot-root") {
@@ -181,6 +185,7 @@ int main(int argc, char** argv) {
             {"targetNet", args.target_net},
             {"property", args.property},
             {"propertyValue", args.value},
+            {"selectionSource", args.selection_source},
             {"note", args.note},
             {"issueFingerprint",
              selected->value("fingerprint", std::string{})},

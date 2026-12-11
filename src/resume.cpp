@@ -30,6 +30,7 @@ struct Arguments {
     std::string target_net;
     std::string property;
     std::string value;
+    std::string selection_source;
     std::string note;
     bool apply = false;
 };
@@ -47,6 +48,7 @@ void usage() {
         << "         [--issue-id ID --action ACTION] \\\n"
         << "         [--target-net NET] [--note TEXT] \\\n"
         << "         [--property NAME --value VALUE] \\\n"
+        << "         [--selection-source TEXT] \\\n"
         << "         [--apply] [--cli PATH]\n"
         << "  resume --run-dir DIR [same options]\n";
 }
@@ -205,6 +207,9 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.property);
         } else if (option == "--value") {
             parsed = read_argument(argc, argv, i, args.value);
+        } else if (option == "--selection-source") {
+            parsed = read_argument(
+                argc, argv, i, args.selection_source);
         } else if (option == "--note") {
             parsed = read_argument(argc, argv, i, args.note);
         } else {
@@ -295,6 +300,10 @@ int main(int argc, char** argv) {
             approval_arguments.push_back("--value");
             approval_arguments.push_back(args.value);
         }
+        if (!args.selection_source.empty()) {
+            approval_arguments.push_back("--selection-source");
+            approval_arguments.push_back(args.selection_source);
+        }
         const auto approval =
             run_tool("approve", approval_arguments);
         if (approval.exit_code != 0 || !approval.value.is_object() ||
@@ -326,6 +335,7 @@ int main(int argc, char** argv) {
                       {"ok", true},
                       {"issueId", args.issue_id},
                       {"action", args.action},
+                      {"selectionSource", args.selection_source},
                       {"artifact", plan_relative}});
     }
 
