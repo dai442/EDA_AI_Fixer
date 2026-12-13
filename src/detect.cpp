@@ -308,6 +308,23 @@ bool semantic_output(const std::string& type) {
     return type == "output";
 }
 
+bool semantic_component_power_source(
+    const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(
+        name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return name.find("sc8815") != std::string::npos ||
+           name.find("mp2451") != std::string::npos ||
+           name.find("sw2305") != std::string::npos ||
+           name.find("typec-") != std::string::npos ||
+           name.find("xt30") != std::string::npos ||
+           name.find("swpa") != std::string::npos ||
+           name.find("fxl") != std::string::npos;
+}
+
 bool semantic_power_source(const std::string& type,
                            const std::string& name) {
     if (type.find("power") != std::string::npos ||
@@ -1207,11 +1224,15 @@ int main(int argc, char** argv) {
                     } else if (type.empty() || type == "undefined") {
                         unknown_pins.push_back(label);
                     }
+                    const std::string source_component =
+                        semantic_string(pin, "componentName");
+                    if (semantic_component_power_source(
+                            source_component)) {
+                        has_source = true;
+                    }
                     has_source =
                         has_source ||
-                        semantic_power_source(
-                            type,
-                            semantic_string(pin, "componentName"));
+                        semantic_power_source(type, source_component);
                 }
                 if (output_pins.size() >= 2) {
                     json finding = issue(
