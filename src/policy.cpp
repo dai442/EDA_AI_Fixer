@@ -51,6 +51,96 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
+    if (code == "MISSING_NEARBY_DECOUPLING") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_decoupling_placement"},
+            "Decoupling placement must be reviewed manually.",
+        };
+    }
+
+    if (code == "PULL_DIRECTION_CONFLICT") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_pull_network"},
+            "The resistor network may be intentional and requires review.",
+        };
+    }
+
+    if (code == "VIA_PLANE_CLEARANCE_CONFLICT") {
+        return {
+            RiskLevel::Refuse,
+            false,
+            true,
+            {},
+            "Via-to-plane clearance violations require manual review.",
+        };
+    }
+
+    if (code == "COPPER_BOARD_EDGE_CLEARANCE") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_board_edge_clearance"},
+            "Copper-to-board-edge spacing requires manual review.",
+        };
+    }
+
+    if (code == "DFM_VIA_IN_PAD" || code == "DFM_THIN_TRACE") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_dfm_process"},
+            "DFM process-cost findings require engineering review.",
+        };
+    }
+
+    if (code == "VIA_CLEARANCE_CONFLICT") {
+        return {
+            RiskLevel::Refuse,
+            false,
+            true,
+            {},
+            "Different-net via clearance violations require manual review.",
+        };
+    }
+
+    if (code == "MULTIPLE_OUTPUT_DRIVERS") {
+        return {
+            RiskLevel::Refuse,
+            false,
+            true,
+            {},
+            "Multiple output drivers on one net have no safe automatic repair.",
+        };
+    }
+
+    if (code == "POWER_NET_UNSOURCED") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_power_source"},
+            "The power source or power flag must be confirmed manually.",
+        };
+    }
+
+    if (code == "PIN_NO_NET_NO_NC") {
+        return {
+            RiskLevel::Suggest,
+            false,
+            true,
+            {"review_pin_connection"},
+            "The pin must be reviewed and connected or marked NC.",
+        };
+    }
+
     if (code == "MISSING_VALUE") {
         return {
             RiskLevel::Confirm,

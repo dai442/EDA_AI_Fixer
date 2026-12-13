@@ -120,6 +120,58 @@ json base_action(const json& issue, const std::string& issue_id,
     };
 }
 
+json build_net_impact(const std::string& net,
+                        const json& net_members) {
+    json impact = {
+        {"net", net},
+        {"available", false},
+        {"componentCount", 0},
+        {"pinCount", 0},
+        {"components", json::array()},
+    };
+    if (net.empty() || !net_members.is_object() ||
+        !net_members.contains(net) ||
+        !net_members[net].is_array()) {
+        return impact;
+    }
+
+    std::map<std::string, json> components;
+    std::size_t pin_count = 0;
+    for (const json& pin : net_members[net]) {
+        const std::string designator =
+            pin.value("designator", std::string{});
+        if (designator.empty()) {
+            continue;
+        }
+        ++pin_count;
+        auto found = components.find(designator);
+        if (found == components.end()) {
+            components[designator] = {
+                {"designator", designator},
+                {"componentName",
+                 pin.value("componentName", std::string{})},
+                {"pins", json::array()},
+            };
+            found = components.find(designator);
+        }
+        found->second["pins"].push_back({
+            {"pinNumber", pin.value("pinNumber", std::string{})},
+            {"pinType", pin.value("pinType", std::string{})},
+        });
+    }
+
+    impact["components"] = json::array();
+    for (const auto& entry : components) {
+        impact["components"].push_back(entry.second);
+    }
+    impact["componentCount"] = components.size();
+    impact["pinCount"] = pin_count;
+    impact["available"] = true;
+    impact["warning"] =
+        "Changing this net can affect every listed component";
+    return impact;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -159,6 +211,9 @@ int main(int argc, char** argv) {
         const json available_nets =
             detection.value("design", json::object())
                 .value("nets", json::array());
+        const json net_members =
+            detection.value("design", json::object())
+                .value("netMembers", json::object());
 
         std::set<std::string> used_designators;
         if (detection.contains("components") &&
@@ -276,6 +331,23 @@ int main(int argc, char** argv) {
             }
         }
 
+        json net_impacts = json::object();
+        if (net_members.is_object()) {
+            for (auto it = net_members.begin();
+                 it != net_members.end(); ++it) {
+                net_impacts[it.key()] =
+                    build_net_impact(it.key(), net_members);
+            }
+        }
+        for (json& action : actions) {
+            const std::string action_net =
+                action.value("net", std::string{});
+            if (!action_net.empty()) {
+                action["impact"] =
+                    build_net_impact(action_net, net_members);
+            }
+        }
+
         std::map<std::string, std::vector<std::size_t>>
             coordination_groups;
         for (std::size_t action_index = 0;
@@ -346,6 +418,7 @@ int main(int argc, char** argv) {
                               {"blocked", blocked_count},
                           }},
                          {"actions", actions},
+                         {"netImpacts", net_impacts},
                          {"coordinationGroups",
                           coordination_groups_json},
                      }).dump(2)

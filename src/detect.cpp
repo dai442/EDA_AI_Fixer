@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
@@ -5,6 +6,7 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -111,12 +113,231 @@ bool is_capacitor(const std::string& designator,
             (designator[0] == 'C' || designator[0] == 'c'));
 }
 
+bool is_resistor(const std::string& designator,
+                 const std::string& device_name) {
+    std::string text = designator + " " + device_name;
+    std::transform(
+        text.begin(), text.end(), text.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return text.find("resistor") != std::string::npos ||
+           (!designator.empty() &&
+            (designator[0] == 'R' || designator[0] == 'r'));
+}
+
+bool property_is_true(const json& properties,
+                       const std::string& key) {
+    if (!properties.is_object() || !properties.contains(key)) {
+        return false;
+    }
+    const json& value = properties[key];
+    if (value.is_boolean()) {
+        return value.get<bool>();
+    }
+    if (value.is_number_integer()) {
+        return value.get<long long>() != 0;
+    }
+    if (!value.is_string()) {
+        return false;
+    }
+    std::string text = value.get<std::string>();
+    std::transform(
+        text.begin(), text.end(), text.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return text == "true" || text == "1" ||
+           text == "yes" || text == "dnp" ||
+           text == "reserved";
+}
+
+bool reserved_component(const json& properties) {
+    for (const char* key : {
+             "IsReserved", "Reserved", "DNP",
+             "DoNotPopulate", "NoConnect",
+             "ExcludeFromBoard", "IsTestPoint"}) {
+        if (property_is_true(properties, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool intent_test_net(const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(
+        name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+    return name == "NC" || name == "NOCONNECT" ||
+           name == "DNC" || name.rfind("TEST", 0) == 0 ||
+           name.find("_TEST_") != std::string::npos ||
+           (name.size() >= 5 &&
+            name.compare(name.size() - 5, 5, "_TEST") == 0) ||
+           name.rfind("NC_", 0) == 0 ||
+           (name.size() >= 3 &&
+            name.compare(name.size() - 3, 3, "_NC") == 0);
+}
+
 json string_set_to_json(const std::set<std::string>& values) {
     json result = json::array();
     for (const std::string& value : values) {
         result.push_back(value);
     }
     return result;
+}
+
+
+std::string semantic_string(const json& object, const char* key,
+                            const std::string& fallback = {}) {
+    if (!object.is_object() || !object.contains(key) ||
+        !object[key].is_string()) {
+        return fallback;
+    }
+    return object[key].get<std::string>();
+}
+
+bool semantic_flag(const json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return false;
+    }
+    if (object[key].is_boolean()) return object[key].get<bool>();
+    return object[key].is_string() &&
+           object[key].get<std::string>() == "true";
+}
+
+std::string semantic_pin_type(const json& pin) {
+    for (const char* key : {"pinType", "electricalType",
+                            "pinElectricalType"}) {
+        std::string type = semantic_string(pin, key);
+        if (!type.empty()) {
+            std::transform(
+                type.begin(), type.end(), type.begin(),
+                [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+            return type;
+        }
+    }
+    return {};
+}
+
+double parse_capacitance_uf(const std::string& raw) {
+    std::string text = raw;
+    text.erase(
+        std::remove_if(
+            text.begin(), text.end(),
+            [](unsigned char ch) {
+                return std::isspace(ch) != 0;
+            }),
+        text.end());
+    std::transform(
+        text.begin(), text.end(), text.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    if (text.empty()) {
+        return -1.0;
+    }
+
+    char* end = nullptr;
+    const double number = std::strtod(text.c_str(), &end);
+    if (end == text.c_str()) {
+        return -1.0;
+    }
+
+    std::string suffix =
+        text.substr(static_cast<std::size_t>(end - text.c_str()));
+    if (suffix.rfind("uf", 0) == 0 || suffix == "u") {
+        return number;
+    }
+    if (suffix.rfind("nf", 0) == 0 || suffix == "n") {
+        return number * 0.001;
+    }
+    if (suffix.rfind("pf", 0) == 0 || suffix == "p") {
+        return number * 0.000001;
+    }
+    return -1.0;
+}
+
+double semantic_coordinate(const json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key) ||
+        !object[key].is_number()) {
+        return 0.0;
+    }
+    return object[key].get<double>();
+}
+
+std::string known_component_pin_type(
+    const std::string& component_name,
+    const std::string& pin_number) {
+    std::string component = component_name;
+    std::transform(
+        component.begin(), component.end(), component.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+
+    if (component.find("74hc138") == std::string::npos) {
+        return {};
+    }
+
+    if (pin_number == "1" || pin_number == "2" ||
+        pin_number == "3" || pin_number == "4" ||
+        pin_number == "5" || pin_number == "6") {
+        return "input";
+    }
+    if (pin_number == "7" || pin_number == "9" ||
+        pin_number == "10" || pin_number == "11" ||
+        pin_number == "12" || pin_number == "13" ||
+        pin_number == "14" || pin_number == "15") {
+        return "output";
+    }
+    if (pin_number == "8") {
+        return "ground";
+    }
+    if (pin_number == "16") {
+        return "power";
+    }
+    return {};
+}
+
+bool semantic_output(const std::string& type) {
+    return type == "output";
+}
+
+bool semantic_power_source(const std::string& type,
+                           const std::string& name) {
+    if (type.find("power") != std::string::npos ||
+        type == "source" || type == "pwr_flag" ||
+        type == "power flag") {
+        return true;
+    }
+    std::string lower_name = name;
+    std::transform(
+        lower_name.begin(), lower_name.end(), lower_name.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return lower_name.find("power-") == 0 ||
+           lower_name.find("pwr-") == 0;
+}
+
+std::string semantic_fingerprint(
+    const std::string& rule, const std::string& net,
+    const std::vector<std::string>& pins) {
+    std::set<std::string> sorted(pins.begin(), pins.end());
+    std::ostringstream output;
+    output << "rule=" << rule << "|net=" << net << "|pins=";
+    bool first = true;
+    for (const std::string& pin : sorted) {
+        if (!first) output << ",";
+        output << pin;
+        first = false;
+    }
+    return output.str();
 }
 
 }  // namespace
@@ -189,7 +410,7 @@ int main(int argc, char** argv) {
     std::string code =
         "const identity = " + identity.dump() +
         "; const query = " + query.dump() +
-        "; const regionResult = "
+        "; const initialSchematics = await eda.dmt_Schematic.getAllSchematicsInfo(); const initialSchematic = initialSchematics.find(s => s.name === identity.schematicName); const initialPage = initialSchematic && initialSchematic.page.find(p => p.name === identity.pageName); if (initialPage) { const initialTabId = await eda.dmt_EditorControl.openDocument(initialPage.uuid); if (initialTabId) await eda.dmt_EditorControl.waitForDocumentReady(initialTabId); } const regionResult = "
         "await eda.sch_Document.getElementsInRegion(query); "
         "if (!regionResult.ok) return { stage: 'region', regionResult }; "
         "const components = []; "
@@ -200,11 +421,87 @@ int main(int argc, char** argv) {
         "  }); "
         "  const value = detail.ok && detail.value && "
         "detail.value.properties ? detail.value.properties.Value : null; "
-        "  components.push({"
+        "  const properties = detail.ok && detail.value && detail.value.properties ? detail.value.properties : {}; "
+        "  const pins = await "
+"eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId("
+"element.primitiveId); "
+"  globalThis.__edaComponentNameCache = "
+"    globalThis.__edaComponentNameCache || {}; "
+"  const componentCacheKey = identity.projectId; "
+"  if (!globalThis.__edaComponentNameCache["
+"      componentCacheKey]) { "
+"  let componentResponse = null;\n"
+"  try {\n"
+"    if (typeof eda.sch_PrimitiveComponent.getAll === 'function') {\n"
+"      componentResponse = await eda.sch_PrimitiveComponent.getAll();\n"
+"    }\n"
+"  } catch (error) {\n"
+"    componentResponse = null;\n"
+"  }\n"
+"  const componentList = Array.isArray(componentResponse)\n"
+"      ? componentResponse\n"
+"      : (componentResponse && Array.isArray(componentResponse.value)\n"
+"          ? componentResponse.value : []);\n"
+"  const componentNameById = {};\n"
+"  for (const componentElement of componentList) {\n"
+"    let componentState = null;\n"
+"    try {\n"
+"      if (typeof componentElement.getState_Component === 'function') {\n"
+"        componentState = componentElement.getState_Component();\n"
+"      }\n"
+"    } catch (error) {\n"
+"      componentState = null;\n"
+"    }\n"
+"    const name =\n"
+"        componentState && typeof componentState.name === 'string'\n"
+"            ? componentState.name\n"
+"            : componentElement && componentElement.component && \n"
+"              typeof componentElement.component.name === 'string'\n"
+"                ? componentElement.component.name : '';\n"
+"    if (name) {\n"
+"      componentNameById[componentElement.primitiveId] = name;\n"
+"    }\n"
+"  }\n"
+"    globalThis.__edaComponentNameCache["
+"      componentCacheKey] = componentNameById; "
+"  } "
+"  const componentNameById = "
+"    globalThis.__edaComponentNameCache["
+"      componentCacheKey]; "
+"  let currentStateResponse = null;\n"
+"  try {\n"
+"    if (typeof eda.sch_PrimitiveComponent.getState_Component === 'function') {\n"
+"      currentStateResponse = await eda.sch_PrimitiveComponent.getState_Component(element.primitiveId);\n"
+"    }\n"
+"  } catch (error) {\n"
+"    currentStateResponse = null;\n"
+"  }\n"
+"  const currentState =\n"
+"      currentStateResponse && currentStateResponse.value !== undefined\n"
+"          ? currentStateResponse.value : currentStateResponse;\n"
+"  const primitiveComponentName =\n"
+"      componentNameById[element.primitiveId] ||\n"
+"      (currentState && typeof currentState.name === 'string'\n"
+"          ? currentState.name : '') || '';\n"
+"  const componentName = detail.ok && detail.value && "
+"detail.value.properties ? "
+"(detail.value.properties.DeviceName || "
+"detail.value.properties.Name || null) : null; "
+"  components.push({"
         "    primitiveId: element.primitiveId, "
         "    designator: element.designator || "
         "      (detail.ok && detail.value ? detail.value.designator : null), "
-        "    value, "
+        "    value, properties, "
+"    componentName: primitiveComponentName || componentName,     availableComponents: componentNameById, "
+"    pins: (pins || []).map(pin => ({ "
+"      pinId: pin.getState_PrimitiveId(), "
+"      pinNumber: pin.getState_PinNumber(), "
+"      pinType: pin.getState_pinType ? "
+"        pin.getState_pinType() : null, "
+"      noConnected: pin.getState_NoConnected(), "
+"      x: pin.getState_X(), "
+"      y: pin.getState_Y() "
+"    })), "
         "    detailOk: detail.ok, "
         "    error: detail.ok ? null : detail.error "
         "  }); "
@@ -279,20 +576,31 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        const std::string save_value =
+            item.contains("value") && item["value"].is_string()
+                ? item["value"].get<std::string>()
+                : std::string{};
+        const std::string component_name =
+            item.contains("componentName") &&
+                    item["componentName"].is_string()
+                ? item["componentName"].get<std::string>()
+                : std::string{};
         components.push_back({
             {"primitiveId", primitive_id},
             {"designator", designator},
-            {"value", value},
+            {"value", save_value},
+            {"properties", item.value("properties", json::object())},
+            {"componentName", component_name},
+            {"availableComponents", item.value("availableComponents", json::object())},
+            {"pins", item.value("pins", json::array())},
             {"detailOk", item.value("detailOk", false)},
         });
 
         if (!item.value("detailOk", false)) {
-            json unavailable = issue(
+            issues.push_back(issue(
                 "COMPONENT_DETAIL_UNAVAILABLE", "error",
                 "Unable to read component details",
-                {primitive_id}, designator);
-            unavailable["uniqueId"] = unique_id;
-            issues.push_back(std::move(unavailable));
+                {primitive_id}, designator));
             continue;
         }
 
@@ -314,7 +622,6 @@ int main(int argc, char** argv) {
             missing_value["fingerprint"] =
                 "rule=MISSING_VALUE|primitives=" + primitive_id;
             missing_value["source"] = "component";
-            missing_value["uniqueId"] = unique_id;
             issues.push_back(std::move(missing_value));
         }
     }
@@ -325,6 +632,44 @@ int main(int argc, char** argv) {
                 "DUPLICATE_DESIGNATOR", "error",
                 "The same designator is used by multiple components",
                 entry.second, entry.first));
+        }
+    }
+
+    std::map<std::string, json> physical_pins;
+    std::set<std::string> reserved_designators;
+    json ignored_diagnostics = json::array();
+    for (const json& component : components) {
+        const std::string designator =
+            component.value("designator", std::string{});
+        const json properties =
+            component.value("properties", json::object());
+        if (!designator.empty() && reserved_component(properties)) {
+            reserved_designators.insert(designator);
+        }
+    }
+    std::set<std::string> power_flag_nets;
+    for (const json& item : payload["components"]) {
+        const std::string component_name =
+            item.contains("componentName") &&
+                    item["componentName"].is_string()
+                ? item["componentName"].get<std::string>()
+                : std::string{};
+        if (component_name.rfind("Power-", 0) == 0) {
+            power_flag_nets.insert(component_name.substr(6));
+        }
+        const std::string designator =
+            item.contains("designator") &&
+                    item["designator"].is_string()
+                ? item["designator"].get<std::string>()
+                : std::string{};
+        if (item.contains("pins") && item["pins"].is_array()) {
+            for (const json& pin : item["pins"]) {
+                const std::string number =
+                    semantic_string(pin, "pinNumber");
+                if (!designator.empty() && !number.empty()) {
+                    physical_pins[designator + "|" + number] = pin;
+                }
+            }
         }
     }
 
@@ -380,14 +725,33 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                const std::string native_net =
+                    drc_item.value("net", std::string{});
+                const bool ignore_native =
+                    (code == "FLOATING_PIN" ||
+                     code == "DANGLING_WIRE") &&
+                    (intent_test_net(native_net) ||
+                     reserved_designators.find(designator) !=
+                         reserved_designators.end());
+                if (ignore_native) {
+                    ignored_diagnostics.push_back({
+                        {"code", code},
+                        {"reason",
+                         intent_test_net(native_net)
+                             ? "intentional_test_net"
+                             : "reserved_component"},
+                        {"designator", designator},
+                        {"net", native_net},
+                    });
+                    continue;
+                }
+
                 json native_issue = issue(
                     code, severity,
                     "Native DRC reported rule " + rule,
                     primitive_ids, designator);
                 native_issue["source"] = "native-drc";
                 native_issue["rule"] = rule;
-                native_issue["objects"] =
-                    drc_item.value("primitives", json::array());
                 const std::string fingerprint =
                     eda_fixer::drc_fingerprint(drc_item);
                 native_issue["fingerprint"] = fingerprint;
@@ -433,6 +797,31 @@ int main(int argc, char** argv) {
             std::set<std::string> ground_nets;
             std::set<std::string> decoupled_power_nets;
             std::set<std::string> all_nets;
+            std::map<std::string, std::vector<json>>
+                semantic_net_pins;
+            json net_members = json::object();
+            std::vector<json> semantic_unconnected_pins;
+            std::size_t semantic_output_pin_count = 0;
+            std::map<std::string, std::set<std::string>>
+                nets_by_component;
+            std::map<std::string, std::string>
+                value_by_designator;
+            std::map<std::string, std::string>
+                name_by_designator;
+            for (const json& component : components) {
+                if (!component.is_object()) {
+                    continue;
+                }
+                const std::string designator =
+                    component.value("designator", std::string{});
+                if (designator.empty()) {
+                    continue;
+                }
+                value_by_designator[designator] =
+                    component.value("value", std::string{});
+                name_by_designator[designator] =
+                    component.value("componentName", std::string{});
+            }
 
             for (auto component_it = components_map.begin();
                  component_it != components_map.end(); ++component_it) {
@@ -460,12 +849,69 @@ int main(int argc, char** argv) {
                          pin.value("number", pin_it.key())},
                         {"net", net},
                     });
+
+                    const std::string semantic_number =
+                        semantic_string(pin, "number", pin_it.key());
+                    std::string semantic_type =
+                        semantic_pin_type(pin);
+                    bool semantic_nc =
+                        semantic_flag(pin, "noConnected") ||
+                        semantic_flag(pin, "nc");
+                    bool semantic_has_position = false;
+                    double semantic_x = 0.0;
+                    double semantic_y = 0.0;
+                    const auto physical_it = physical_pins.find(
+                        designator + "|" + semantic_number);
+                    if (physical_it != physical_pins.end()) {
+                        const json& physical = physical_it->second;
+                        semantic_type = semantic_pin_type(physical);
+                        semantic_nc =
+                            semantic_flag(physical, "noConnected");
+                        semantic_x = semantic_coordinate(physical, "x");
+                        semantic_y = semantic_coordinate(physical, "y");
+                        semantic_has_position = true;
+                    }
+                    const std::string known_type =
+                        known_component_pin_type(
+                            device_name, semantic_number);
+                    if (!known_type.empty()) {
+                        semantic_type = known_type;
+                    }
+                    if (semantic_output(semantic_type)) {
+                        ++semantic_output_pin_count;
+                    }
+                    json semantic_pin = {
+                        {"component", designator},
+                        {"componentName", device_name},
+                        {"pinNumber", semantic_number},
+                        {"pinType", semantic_type},
+                        {"noConnected", semantic_nc},
+                        {"net", net},
+                        {"x", semantic_x},
+                        {"y", semantic_y},
+                        {"hasPosition", semantic_has_position},
+                    };
+                    if (!net.empty()) {
+                        semantic_net_pins[net].push_back(
+                            std::move(semantic_pin));
+                    } else {
+                        semantic_unconnected_pins.push_back(
+                            std::move(semantic_pin));
+                    }
                     if (!net.empty()) {
                         all_nets.insert(net);
                         if (is_ground_net(net)) {
                             ground_nets.insert(net);
                         } else if (is_power_net(net)) {
                             power_nets.insert(net);
+                        }
+                    }
+                }
+
+                if (!designator.empty()) {
+                    for (const std::string& net : pin_nets) {
+                        if (!net.empty()) {
+                            nets_by_component[designator].insert(net);
                         }
                     }
                 }
@@ -504,7 +950,11 @@ int main(int argc, char** argv) {
                         has_power = has_power || is_power_net(net);
                         has_ground = has_ground || is_ground_net(net);
                     }
-                    if (has_power && has_ground) {
+                    const double component_capacitance_uf =
+                    parse_capacitance_uf(value_by_designator[designator]);
+                if (has_power && has_ground &&
+                    component_capacitance_uf >= 0.01 &&
+                    component_capacitance_uf <= 10.0) {
                         for (const std::string& net : component_nets) {
                             if (is_power_net(net)) {
                                 decoupled_power_nets.insert(net);
@@ -512,6 +962,326 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
+            }
+
+
+            double decoupling_radius_mm = 5.0;
+            if (const char* raw_radius =
+                    std::getenv("EDA_DECOUPLING_RADIUS_MM")) {
+                char* radius_end = nullptr;
+                const double parsed_radius =
+                    std::strtod(raw_radius, &radius_end);
+                if (radius_end != raw_radius &&
+                    parsed_radius >= 5.0 && parsed_radius <= 10.0) {
+                    decoupling_radius_mm = parsed_radius;
+                }
+            }
+            constexpr double schematic_mm_per_unit = 0.254;
+
+            struct DecouplingCapInfo {
+                std::string designator;
+                std::string value;
+                double capacitance_uf = 0.0;
+                std::map<std::string, std::vector<json>> power_points;
+            };
+            std::vector<DecouplingCapInfo> valid_decoupling_caps;
+
+            for (const auto& component_nets : nets_by_component) {
+                const std::string& designator = component_nets.first;
+                if (!is_capacitor(
+                        designator,
+                        name_by_designator[designator])) {
+                    continue;
+                }
+
+                bool has_power = false;
+                bool has_ground = false;
+                for (const std::string& net : component_nets.second) {
+                    has_power = has_power || is_power_net(net);
+                    has_ground = has_ground || is_ground_net(net);
+                }
+                if (!has_power || !has_ground) {
+                    continue;
+                }
+
+                const double capacitance_uf =
+                    parse_capacitance_uf(value_by_designator[designator]);
+                if (capacitance_uf < 0.01 || capacitance_uf > 10.0) {
+                    continue;
+                }
+
+                DecouplingCapInfo cap;
+                cap.designator = designator;
+                cap.value = value_by_designator[designator];
+                cap.capacitance_uf = capacitance_uf;
+
+                for (const std::string& net : component_nets.second) {
+                    if (!is_power_net(net)) {
+                        continue;
+                    }
+                    const auto pins_it = semantic_net_pins.find(net);
+                    if (pins_it == semantic_net_pins.end()) {
+                        continue;
+                    }
+                    for (const json& pin : pins_it->second) {
+                        if (semantic_string(pin, "component") !=
+                            designator) {
+                            continue;
+                        }
+                        if (pin.value("hasPosition", false)) {
+                            cap.power_points[net].push_back(pin);
+                        }
+                    }
+                }
+                if (!cap.power_points.empty()) {
+                    valid_decoupling_caps.push_back(std::move(cap));
+                }
+            }
+
+            json pull_networks = json::object();
+            std::map<std::string, std::vector<json>>
+                pull_observations;
+
+            for (const auto& component_nets : nets_by_component) {
+                const std::string& designator = component_nets.first;
+                if (!is_resistor(
+                        designator,
+                        name_by_designator[designator])) {
+                    continue;
+                }
+
+                std::vector<std::string> signal_nets;
+                bool has_power = false;
+                bool has_ground = false;
+                for (const std::string& net : component_nets.second) {
+                    if (is_power_net(net)) {
+                        has_power = true;
+                    } else if (is_ground_net(net)) {
+                        has_ground = true;
+                    } else {
+                        signal_nets.push_back(net);
+                    }
+                }
+
+                if (signal_nets.size() != 1 ||
+                    has_power == has_ground) {
+                    continue;
+                }
+
+                const std::string& signal_net = signal_nets.front();
+                json observation = {
+                    {"designator", designator},
+                    {"value", value_by_designator[designator]},
+                    {"direction", has_power ? "pull-up" : "pull-down"},
+                    {"supplyNet", has_power ? "power" : "ground"},
+                };
+                pull_networks[signal_net].push_back(observation);
+                pull_observations[signal_net].push_back(
+                    std::move(observation));
+            }
+
+            for (const auto& entry : pull_observations) {
+                bool has_pull_up = false;
+                bool has_pull_down = false;
+                std::vector<std::string> designators;
+                for (const json& observation : entry.second) {
+                    const std::string direction =
+                        observation.value(
+                            "direction", std::string{});
+                    has_pull_up =
+                        has_pull_up || direction == "pull-up";
+                    has_pull_down =
+                        has_pull_down || direction == "pull-down";
+                    designators.push_back(
+                        observation.value(
+                            "designator", std::string{}));
+                }
+                if (!has_pull_up || !has_pull_down) {
+                    continue;
+                }
+
+                json finding = issue(
+                    "PULL_DIRECTION_CONFLICT", "suggestion",
+                    "Signal net " + entry.first +
+                        " has both pull-up and pull-down resistors",
+                    {});
+                finding["source"] = "schematic";
+                finding["net"] = entry.first;
+                finding["fingerprint"] =
+                    semantic_fingerprint(
+                        "PULL_DIRECTION_CONFLICT",
+                        entry.first, designators);
+                finding["evidence"] = {
+                    {"net", entry.first},
+                    {"pullNetworks", entry.second},
+                };
+                finding["recommendation"] =
+                    "Confirm whether the resistor network is an intended "
+                    "divider or a conflicting configuration";
+                issues.push_back(std::move(finding));
+                ++design_diagnostic_count;
+            }
+
+            for (const auto& net_entry : semantic_net_pins) {
+                json pins = json::array();
+                for (const json& pin : net_entry.second) {
+                    pins.push_back({
+                        {"designator",
+                         semantic_string(pin, "component")},
+                        {"componentName",
+                         semantic_string(pin, "componentName")},
+                        {"pinNumber",
+                         semantic_string(pin, "pinNumber")},
+                        {"pinType",
+                         semantic_string(pin, "pinType")},
+                    });
+                }
+                net_members[net_entry.first] = std::move(pins);
+            }
+
+            std::set<std::string> available_component_names;
+            for (const json& component : components) {
+                if (!component.contains("availableComponents") ||
+                    !component["availableComponents"].is_object()) {
+                    continue;
+                }
+                for (auto it =
+                         component["availableComponents"].begin();
+                     it != component["availableComponents"].end(); ++it) {
+                    if (it.value().is_string()) {
+                        available_component_names.insert(
+                            it.value().get<std::string>());
+                    }
+                }
+            }
+
+            const auto has_named_power_flag =
+                [&](const std::string& net) {
+                    std::string normalized_net = net;
+                    std::transform(
+                        normalized_net.begin(), normalized_net.end(),
+                        normalized_net.begin(),
+                        [](unsigned char ch) {
+                            return static_cast<char>(std::tolower(ch));
+                        });
+                    for (const std::string& raw_name :
+                         available_component_names) {
+                        std::string name = raw_name;
+                        std::transform(
+                            name.begin(), name.end(), name.begin(),
+                            [](unsigned char ch) {
+                                return static_cast<char>(
+                                    std::tolower(ch));
+                            });
+                        if (name == "power-" + normalized_net ||
+                            name == "pwr-" + normalized_net) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+            for (const auto& semantic_entry : semantic_net_pins) {
+                const std::string& semantic_net = semantic_entry.first;
+                if (intent_test_net(semantic_net)) {
+                    ignored_diagnostics.push_back({
+                        {"code", "SEMANTIC_TEST_NET"},
+                        {"reason", "intentional_test_net"},
+                        {"net", semantic_net},
+                    });
+                    continue;
+                }
+                std::vector<std::string> output_pins;
+                std::vector<std::string> unknown_pins;
+                bool has_source =
+                    power_flag_nets.find(semantic_net) !=
+                    power_flag_nets.end();
+                for (const json& pin : semantic_entry.second) {
+                    const std::string type =
+                        semantic_string(pin, "pinType");
+                    const std::string label =
+                        semantic_string(pin, "component") + "." +
+                        semantic_string(pin, "pinNumber");
+                    if (semantic_output(type)) {
+                        output_pins.push_back(label);
+                    } else if (type.empty() || type == "undefined") {
+                        unknown_pins.push_back(label);
+                    }
+                    has_source =
+                        has_source ||
+                        semantic_power_source(
+                            type,
+                            semantic_string(pin, "componentName"));
+                }
+                if (output_pins.size() >= 2) {
+                    json finding = issue(
+                        "MULTIPLE_OUTPUT_DRIVERS", "error",
+                        "Multiple Output pins are connected to net " +
+                            semantic_net, {});
+                    finding["source"] = "netlist";
+                    finding["fingerprint"] =
+                        semantic_fingerprint(
+                            "MULTIPLE_OUTPUT_DRIVERS", semantic_net,
+                            output_pins);
+                    finding["evidence"] = {
+                        {"net", semantic_net},
+                        {"outputPins", output_pins},
+                        {"unknownPinTypes", unknown_pins},
+                    };
+                    issues.push_back(std::move(finding));
+                    ++design_diagnostic_count;
+                }
+                if (is_power_net(semantic_net) && !has_source && !has_named_power_flag(semantic_net)) {
+                    json finding = issue(
+                        "POWER_NET_UNSOURCED", "warning",
+                        "Power net " + semantic_net +
+                            " has no identified Power Output or Power Flag",
+                        {});
+                    finding["source"] = "netlist";
+                    finding["fingerprint"] =
+                        semantic_fingerprint(
+                            "POWER_NET_UNSOURCED", semantic_net, {});
+                    finding["evidence"] = {
+                        {"net", semantic_net},
+                        {"unknownPinTypes", unknown_pins},
+                        {"powerFlagFound",
+                         power_flag_nets.find(semantic_net) !=
+                             power_flag_nets.end()},
+                    };
+                    issues.push_back(std::move(finding));
+                    ++design_diagnostic_count;
+                }
+            }
+
+            for (const json& pin : semantic_unconnected_pins) {
+                const std::string pin_component =
+                    semantic_string(pin, "component");
+                if (pin.value("noConnected", false) ||
+                    reserved_designators.find(pin_component) !=
+                        reserved_designators.end()) {
+                    if (reserved_designators.find(pin_component) !=
+                        reserved_designators.end()) {
+                        ignored_diagnostics.push_back({
+                            {"code", "PIN_NO_NET_NO_NC"},
+                            {"reason", "reserved_component"},
+                            {"designator", pin_component},
+                        });
+                    }
+                    continue;
+                }
+                const std::string label =
+                    semantic_string(pin, "component") + "." +
+                    semantic_string(pin, "pinNumber");
+                json finding = issue(
+                    "PIN_NO_NET_NO_NC", "suggestion",
+                    "Pin " + label + " has no net and no NC marker", {});
+                finding["source"] = "schematic";
+                finding["fingerprint"] =
+                    semantic_fingerprint(
+                        "PIN_NO_NET_NO_NC", "", {label});
+                finding["evidence"] = pin;
+                issues.push_back(std::move(finding));
+                ++design_diagnostic_count;
             }
 
             for (const std::string& power_net : power_nets) {
@@ -540,6 +1310,120 @@ int main(int argc, char** argv) {
                 ++design_diagnostic_count;
             }
 
+            for (const auto& net_entry : semantic_net_pins) {
+                const std::string& power_net = net_entry.first;
+                if (!is_power_net(power_net)) {
+                    continue;
+                }
+
+                std::vector<const DecouplingCapInfo*> net_caps;
+                for (const DecouplingCapInfo& cap :
+                     valid_decoupling_caps) {
+                    if (cap.power_points.find(power_net) !=
+                        cap.power_points.end()) {
+                        net_caps.push_back(&cap);
+                    }
+                }
+                if (net_caps.empty()) {
+                    continue;
+                }
+
+                for (const json& pin : net_entry.second) {
+                    if (semantic_string(pin, "pinType") != "power" ||
+                        !pin.value("hasPosition", false)) {
+                        continue;
+                    }
+                    const std::string designator =
+                        semantic_string(pin, "component");
+                    if (is_capacitor(
+                            designator,
+                            name_by_designator[designator])) {
+                        continue;
+                    }
+
+                    const double pin_x =
+                        semantic_coordinate(pin, "x");
+                    const double pin_y =
+                        semantic_coordinate(pin, "y");
+                    bool found_cap = false;
+                    double nearest_mm = 0.0;
+                    const DecouplingCapInfo* nearest_cap = nullptr;
+                    std::string nearest_cap_pin;
+
+                    for (const DecouplingCapInfo* cap : net_caps) {
+                        const auto points_it =
+                            cap->power_points.find(power_net);
+                        if (points_it == cap->power_points.end()) {
+                            continue;
+                        }
+                        for (const json& cap_pin : points_it->second) {
+                            const double dx =
+                                pin_x -
+                                semantic_coordinate(cap_pin, "x");
+                            const double dy =
+                                pin_y -
+                                semantic_coordinate(cap_pin, "y");
+                            const double distance_mm =
+                                std::sqrt(dx * dx + dy * dy) *
+                                schematic_mm_per_unit;
+                            if (!found_cap ||
+                                distance_mm < nearest_mm) {
+                                found_cap = true;
+                                nearest_mm = distance_mm;
+                                nearest_cap = cap;
+                                nearest_cap_pin =
+                                    semantic_string(
+                                        cap_pin, "pinNumber");
+                            }
+                        }
+                    }
+
+                    if (!found_cap ||
+                        nearest_mm <= decoupling_radius_mm ||
+                        nearest_cap == nullptr) {
+                        continue;
+                    }
+
+                    const std::string pin_label =
+                        designator + "." +
+                        semantic_string(pin, "pinNumber");
+                    json finding = issue(
+                        "MISSING_NEARBY_DECOUPLING", "warning",
+                        "Nearest valid decoupling capacitor on " +
+                            power_net + " is outside the " +
+                            std::to_string(decoupling_radius_mm) +
+                            "mm radius", {});
+                    finding["source"] = "schematic";
+                    finding["powerNet"] = power_net;
+                    finding["designator"] = designator;
+                    finding["fingerprint"] =
+                        semantic_fingerprint(
+                            "MISSING_NEARBY_DECOUPLING",
+                            power_net, {pin_label});
+                    finding["evidence"] = {
+                        {"powerNet", power_net},
+                        {"powerPin", pin_label},
+                        {"nearestCapacitor",
+                         nearest_cap->designator},
+                        {"nearestCapacitorPin",
+                         nearest_cap_pin},
+                        {"nearestCapacitorValue",
+                         nearest_cap->value},
+                        {"nearestCapacitanceUf",
+                         nearest_cap->capacitance_uf},
+                        {"distanceMm", nearest_mm},
+                        {"radiusMm", decoupling_radius_mm},
+                        {"coordinateUnit", "10mil"},
+                    };
+                    finding["confidence"] = "medium";
+                    finding["recommendation"] =
+                        "Review local decoupling placement; do not move "
+                        "or add components automatically";
+                    issues.push_back(std::move(finding));
+                    ++design_diagnostic_count;
+                }
+            }
+
             design_report = {
                 {"available", true},
                 {"componentCount", components_map.size()},
@@ -550,7 +1434,15 @@ int main(int argc, char** argv) {
                  string_set_to_json(ground_nets)},
                 {"decoupledPowerNets",
                  string_set_to_json(decoupled_power_nets)},
+                {"semanticOutputPinCount",
+                 semantic_output_pin_count},
+                {"decouplingRadiusMm", decoupling_radius_mm},
+                {"validDecouplingCapacitors",
+                 valid_decoupling_caps.size()},
+                {"pullNetworks", pull_networks},
                 {"diagnostics", design_diagnostic_count},
+                {"ignoredByDesignIntent", ignored_diagnostics},
+                {"netMembers", net_members},
             };
         } catch (const std::exception& error) {
             issues.push_back(issue(
@@ -560,6 +1452,647 @@ int main(int argc, char** argv) {
                 {}));
         }
     }
+
+    double via_clearance_mm = 0.2;
+    if (const char* raw_clearance =
+            std::getenv("EDA_VIA_CLEARANCE_MM")) {
+        char* clearance_end = nullptr;
+        const double parsed_clearance =
+            std::strtod(raw_clearance, &clearance_end);
+        if (clearance_end != raw_clearance &&
+            parsed_clearance >= 0.05 &&
+            parsed_clearance <= 1.0) {
+            via_clearance_mm = parsed_clearance;
+        }
+    }
+
+    const json pcb_identity = {
+        {"schematicName", args.schematic},
+        {"pageName", args.page},
+        {"viaClearanceMm", via_clearance_mm},
+        {"planeClearanceMm", via_clearance_mm},
+        {"boardEdgeClearanceMm", via_clearance_mm},
+    };
+    const std::string pcb_code =
+        "const identity = " + pcb_identity.dump() + "; "
+        "const pcbResult = await eda.dmt_Pcb.getAllPcbsInfo(); "
+        "const pcbs = Array.isArray(pcbResult) "
+        "  ? pcbResult "
+        "  : (pcbResult && Array.isArray(pcbResult.value) "
+        "      ? pcbResult.value : []); "
+        "const pcb = pcbs.find(p => p.parentBoardName) || "
+        "pcbs[0] || null; "
+        "let ready = false; "
+        "let vias = []; "
+        "const planeMap = {}; "
+        "let pourCount = 0; "
+        "let pouredCount = 0; "
+        "let unmappedPouredCount = 0; "
+        "const edgeMap = {}; "
+        "let boardOutlineCount = 0; "
+        "let trackCount = 0; "
+        "let padCount = 0; "
+        "let unsupportedPadCount = 0; "
+        "const dfmMap = {}; "
+        "let viaInPadCount = 0; "
+        "let thinTraceCount = 0; "
+        "let pouredEdgeCheckSkipped = 0; "
+        "const edgeCopperSurfaces = []; "
+        "if (pcb && pcb.uuid) { "
+        "  const tabId = await "
+        "    eda.dmt_EditorControl.openDocument(pcb.uuid); "
+        "  ready = tabId ? await "
+        "    eda.dmt_EditorControl.waitForDocumentReady(tabId) "
+        "    : false; "
+        "  if (ready) { "
+        "    const result = await eda.pcb_PrimitiveVia.getAll(); "
+        "    const list = Array.isArray(result) "
+        "      ? result "
+        "      : (result && Array.isArray(result.value) "
+        "          ? result.value : []); "
+        "    vias = list.map(v => ({ "
+        "      primitiveId: v.getState_PrimitiveId(), "
+        "      net: v.getState_Net(), "
+        "      x: v.getState_X(), "
+        "      y: v.getState_Y(), "
+        "      diameterMil: v.getState_Diameter(), "
+        "      blindViaName: v.getState_DesignRuleBlindViaName() "
+        "    })); "
+        "  } "
+        "} "
+        "const findings = []; "
+        "let skippedBlindPairs = 0; "
+        "let analyzedPairs = 0; "
+        "for (let i = 0; i < vias.length; i += 1) { "
+        "  const a = vias[i]; "
+        "  for (let j = i + 1; j < vias.length; j += 1) { "
+        "    const b = vias[j]; "
+        "    if (!a.net || !b.net || a.net === b.net || "
+        "        a.diameterMil <= 0 || b.diameterMil <= 0) continue; "
+        "    if (a.blindViaName || b.blindViaName) { "
+        "      skippedBlindPairs += 1; "
+        "      continue; "
+        "    } "
+        "    analyzedPairs += 1; "
+        "    const centerMil = Math.hypot(a.x - b.x, a.y - b.y); "
+        "    const gapMm = "
+        "      (centerMil - (a.diameterMil + b.diameterMil) / 2) "
+        "      * 0.0254; "
+        "    if (gapMm >= identity.viaClearanceMm) continue; "
+        "    findings.push({ "
+        "      viaA: a, viaB: b, "
+        "      centerDistanceMm: centerMil * 0.0254, "
+        "      copperEdgeGapMm: gapMm "
+        "    }); "
+        "  } "
+        "} "
+        "    const pourResult = "
+        "      await eda.pcb_PrimitivePour.getAll(); "
+        "    const pourList = Array.isArray(pourResult) "
+        "      ? pourResult "
+        "      : (pourResult && Array.isArray(pourResult.value) "
+        "          ? pourResult.value : []); "
+        "    pourCount = pourList.length; "
+        "    const pourNets = {}; "
+        "    for (const pour of pourList) { "
+        "      pourNets[pour.getState_PrimitiveId()] = "
+        "        pour.getState_Net(); "
+        "    } "
+        "    const pouredResult = await "
+        "      eda.pcb_PrimitivePoured.getAll(); "
+        "    const pouredList = Array.isArray(pouredResult) "
+        "      ? pouredResult "
+        "      : (pouredResult && Array.isArray(pouredResult.value) "
+        "          ? pouredResult.value : []); "
+        "    pouredCount = pouredList.length; "
+        "    for (const poured of pouredList) { "
+        "      const pourId = poured.getState_PourPrimitiveId(); "
+        "      const pourNet = pourId ? pourNets[pourId] : ''; "
+        "      if (!pourNet) { "
+        "        unmappedPouredCount += 1; "
+        "        continue; "
+        "      } "
+        "      const layer = poured.getState_Layer(); "
+        "      const fills = poured.getState_PourFills(); "
+        "      for (const fill of fills) { "
+        "        if (!fill || !fill.fill || !fill.path) continue; "
+        "        edgeCopperSurfaces.push({ "
+        "          kind: 'Poured', "
+        "          primitiveId: poured.getState_PrimitiveId(), "
+        "          net: pourNet, layer, path: fill.path "
+        "        }); "
+        "        for (const via of vias) { "
+        "          if (!via.net || via.net === pourNet || "
+        "              via.blindViaName) continue; "
+        "          const point = { x: via.x, y: via.y }; "
+        "          const inside = eda.sys_Math.containsPoint("
+        "            fill.path, point); "
+        "          const boundaryMil = eda.sys_Math.distanceToPoint("
+        "            fill.path, point); "
+        "          const gapMm = inside "
+        "            ? -(via.diameterMil / 2) * 0.0254 "
+        "            : (boundaryMil - via.diameterMil / 2) * 0.0254; "
+        "          if (gapMm >= identity.planeClearanceMm) continue; "
+        "          const key = via.primitiveId + '|' + "
+        "            poured.getState_PrimitiveId() + '|' + fill.id; "
+        "          const finding = { "
+        "            via, pourNet, pourId, layer, fillId: fill.id, "
+        "            inside, boundaryDistanceMm: boundaryMil * 0.0254, "
+        "            copperEdgeGapMm: gapMm "
+        "          }; "
+        "          if (!planeMap[key] || gapMm < "
+        "              planeMap[key].copperEdgeGapMm) { "
+        "            planeMap[key] = finding; "
+        "          } "
+        "        } "
+        "      } "
+        "    } "
+        "    const outlineResult = await "
+        "      eda.pcb_PrimitivePolyline.getAll(); "
+        "    const outlineList = Array.isArray(outlineResult) "
+        "      ? outlineResult "
+        "      : (outlineResult && Array.isArray(outlineResult.value) "
+        "          ? outlineResult.value : []); "
+        "    const boardPolygons = outlineList "
+        "      .filter(p => p.getState_Layer() === 11) "
+        "      .map(p => p.getState_Polygon()) "
+        "      .filter(p => p); "
+        "    boardOutlineCount = boardPolygons.length; "
+        "    const boardEdgeEligible = boardOutlineCount === 1; "
+        "    const boardEdgeSkipReason = boardEdgeEligible ? \"\" "
+        "      : \"multiple outline primitives require topology merge\"; "
+        "    const insideBoard = point => "
+        "      boardPolygons.some(p => "
+        "        eda.sys_Math.containsPoint(p, point)); "
+        "    const edgeDistance = point => Math.min.apply(null, "
+        "      boardPolygons.map(p => "
+        "        eda.sys_Math.distanceToPoint(p, point))); "
+        "    const edgeFinding = (kind, primitiveId, net, layer, "
+        "        inside, nearestEdgeMil, copperRadiusMil, quality, extra) => { "
+        "      if (!boardEdgeEligible) return; "
+        "      const gapMm = inside "
+        "        ? (nearestEdgeMil - copperRadiusMil) * 0.0254 "
+        "        : -(copperRadiusMil * 0.0254); "
+        "      if (inside && gapMm >= identity.boardEdgeClearanceMm) "
+        "        return; "
+        "      const key = kind + '|' + primitiveId; "
+        "      const finding = Object.assign({ "
+        "        kind, primitiveId, net, layer, insideBoard: inside, "
+        "        nearestEdgeMm: nearestEdgeMil * 0.0254, "
+        "        copperRadiusMm: copperRadiusMil * 0.0254, "
+        "        copperEdgeGapMm: gapMm, measurementQuality: quality "
+        "      }, extra || {}); "
+        "      if (!edgeMap[key] || gapMm < edgeMap[key].copperEdgeGapMm) "
+        "        edgeMap[key] = finding; "
+        "    }; "
+        "    if (true) { "
+        "      for (const via of vias) { "
+        "        if (!via.net || via.diameterMil <= 0) continue; "
+        "        const point = { x: via.x, y: via.y }; "
+        "        edgeFinding('Via', via.primitiveId, via.net, "
+        "          'through', insideBoard(point), edgeDistance(point), "
+        "          via.diameterMil / 2, 'via-circle', "
+        "          { xMil: via.x, yMil: via.y, "
+        "            diameterMil: via.diameterMil }); "
+        "      } "
+        "      const lineResult = await eda.pcb_PrimitiveLine.getAll(); "
+        "      const lineList = Array.isArray(lineResult) "
+        "        ? lineResult "
+        "        : (lineResult && Array.isArray(lineResult.value) "
+        "            ? lineResult.value : []); "
+        "      trackCount = lineList.length; "
+        "      for (const line of lineList) { "
+        "        const net = line.getState_Net(); "
+        "        const width = line.getState_LineWidth(); "
+        "        if (!net || width <= 0) continue; "
+        "        if (width < 5.9055) { "
+        "          thinTraceCount += 1; "
+        "          dfmMap['thin|' + line.getState_PrimitiveId()] = { "
+        "            kind: 'ThinTrace', "
+        "            primitiveId: line.getState_PrimitiveId(), "
+        "            net, layer: line.getState_Layer(), "
+        "            widthMil: width, widthMm: width * 0.0254, "
+        "            requiredMinWidthMm: 0.15 "
+        "          }; "
+        "        } "
+        "        const x1 = line.getState_StartX(); "
+        "        const y1 = line.getState_StartY(); "
+        "        const x2 = line.getState_EndX(); "
+        "        const y2 = line.getState_EndY(); "
+        "        const length = Math.hypot(x2 - x1, y2 - y1); "
+        "        const samples = Math.max(2, "
+        "          Math.min(5, Math.ceil(length / 5))); "
+        "        let inside = true; "
+        "        let nearest = Infinity; "
+        "        for (let k = 0; k <= samples; k += 1) { "
+        "          const t = k / samples; "
+        "          const point = { x: x1 + (x2 - x1) * t, "
+        "            y: y1 + (y2 - y1) * t }; "
+        "          inside = inside && insideBoard(point); "
+        "          nearest = Math.min(nearest, edgeDistance(point)); "
+        "        } "
+        "        edgeFinding('Track', line.getState_PrimitiveId(), net, "
+        "          line.getState_Layer(), inside, nearest, width / 2, "
+        "          'sampled-centerline', "
+        "          { start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, "
+        "            lineWidthMil: width }); "
+        "      } "
+        "      const padResult = await eda.pcb_PrimitivePad.getAll(); "
+        "      const padList = Array.isArray(padResult) "
+        "        ? padResult "
+        "        : (padResult && Array.isArray(padResult.value) "
+        "            ? padResult.value : []); "
+        "      padCount = padList.length; "
+        "      for (const pad of padList) { "
+        "        if (pad.getState_Metallization && "
+        "            !pad.getState_Metallization()) continue; "
+        "        const shape = pad.getState_Pad(); "
+        "        if (!Array.isArray(shape) || shape.length < 3) { "
+        "          unsupportedPadCount += 1; "
+        "          continue; "
+        "        } "
+        "        let radius = 0; "
+        "        if (shape[0] === 'NGON') { "
+        "          radius = Number(shape[1]) / 2; "
+        "        } else if (shape[0] === 'ELLIPSE' || "
+        "                   shape[0] === 'OVAL' || "
+        "                   shape[0] === 'RECT') { "
+        "          radius = Math.hypot(Number(shape[1]), "
+        "            Number(shape[2])) / 2; "
+        "        } else { "
+        "          unsupportedPadCount += 1; "
+        "          continue; "
+        "        } "
+        "        if (!Number.isFinite(radius) || radius <= 0) { "
+        "          unsupportedPadCount += 1; "
+        "          continue; "
+        "        } "
+        "        const point = { x: pad.getState_X(), "
+        "          y: pad.getState_Y() }; "
+        "        const net = pad.getState_Net ? pad.getState_Net() : ''; "
+        "        for (const via of vias) { "
+        "        const rotation = "
+        "          (pad.getState_Rotation ? "
+        "            pad.getState_Rotation() : 0) * Math.PI / 180; "
+        "        const pdx = via.x - point.x; "
+        "        const pdy = via.y - point.y; "
+        "        const localX = pdx * Math.cos(rotation) + "
+        "          pdy * Math.sin(rotation); "
+        "        const localY = -pdx * Math.sin(rotation) + "
+        "          pdy * Math.cos(rotation); "
+        "        let insidePad = false; "
+        "        const width = Number(shape[1]); "
+        "        const height = Number(shape[2]); "
+        "        if (shape[0] === 'ELLIPSE') { "
+        "          insidePad = width > 0 && height > 0 && "
+        "            (localX * localX) / (width * width / 4) + "
+        "            (localY * localY) / (height * height / 4) <= 1; "
+        "        } else if (shape[0] === 'NGON') { "
+        "          insidePad = Math.hypot(pdx, pdy) <= width / 2; "
+        "        } else if (shape[0] === 'RECT' || "
+        "                   shape[0] === 'OVAL') { "
+        "          insidePad = Math.abs(localX) <= width / 2 && "
+        "            Math.abs(localY) <= height / 2; "
+        "        } "
+        "        if (insidePad) { "
+        "          viaInPadCount += 1; "
+        "          const key = 'viapad|' + via.primitiveId + '|' + "
+        "            pad.getState_PrimitiveId(); "
+        "          dfmMap[key] = { "
+        "            kind: 'ViaInPad', via, "
+        "            padId: pad.getState_PrimitiveId(), "
+        "            padNet: net, padLayer: pad.getState_Layer(), "
+        "            padShape: shape "
+        "          }; "
+        "        } "
+        "        } "
+        "        edgeFinding('Pad', pad.getState_PrimitiveId(), net, "
+        "          pad.getState_Layer(), insideBoard(point), "
+        "          edgeDistance(point), radius, 'conservative-pad-bounds', "
+        "          { xMil: point.x, yMil: point.y, padShape: shape }); "
+        "      } "
+        "      for (const surface of edgeCopperSurfaces) { "
+        "        pouredEdgeCheckSkipped += 1; "
+        "        continue; "
+        "        let inside = true; "
+        "        let nearest = Infinity; "
+        "        let pointCount = 0; "
+        "        try { "
+        "          const polygons = surface.path.toPolygon(); "
+        "          for (const polygon of polygons) { "
+        "            const points = polygon.discretize({ step: 5 }); "
+        "            for (const point of points) { "
+        "              pointCount += 1; "
+        "              inside = inside && insideBoard(point); "
+        "              nearest = Math.min(nearest, "
+        "                edgeDistance(point)); "
+        "            } "
+        "          } "
+        "        } catch (error) { "
+        "          pouredEdgeCheckSkipped += 1; "
+        "          continue; "
+        "        } "
+        "        if (!pointCount || !Number.isFinite(nearest)) continue; "
+        "        edgeFinding('Poured', surface.primitiveId, "
+        "          surface.net, surface.layer, inside, nearest, 0, "
+        "          'sampled-poured-boundary', "
+        "          { sampledBoundaryPointCount: pointCount }); "
+        "      } "
+        "    } "
+        "const schematics = await "
+        "eda.dmt_Schematic.getAllSchematicsInfo(); "
+        "const schematic = schematics.find("
+        "s => s.name === identity.schematicName); "
+        "const page = schematic && schematic.page.find("
+        "p => p.name === identity.pageName); "
+        "if (page) { "
+        "  const tabId = await "
+        "    eda.dmt_EditorControl.openDocument(page.uuid); "
+        "  if (tabId) await "
+        "    eda.dmt_EditorControl.waitForDocumentReady(tabId); "
+        "} "
+        "return { pcb, ready, viaCount: vias.length, "
+        "  analyzedPairs, skippedBlindPairs, findings, "
+        "  pourCount, pouredCount, unmappedPouredCount, "
+        "  planeFindings: Object.values(planeMap), "
+        "  boardEdgeFindings: Object.values(edgeMap), "
+        "  boardOutlineCount, boardEdgeCheckSkipped: "
+        "    !boardEdgeEligible, boardEdgeSkipReason, trackCount, "
+        "  padCount, unsupportedPadCount, "
+        "  pouredCopperSurfaceCount: edgeCopperSurfaces.length, "
+        "  pouredEdgeCheckSkipped, "
+        "  dfmFindings: Object.values(dfmMap), "
+        "  thinTraceCount, viaInPadCount };";
+
+    std::size_t pcb_diagnostic_count = 0;
+    json pcb_report = {
+        {"available", false},
+        {"viaCount", 0},
+        {"requiredClearanceMm", via_clearance_mm},
+        {"layerAware", false},
+        {"analyzedViaPairs", 0},
+        {"skippedBlindViaPairs", 0},
+        {"pourCount", 0},
+        {"pouredCount", 0},
+        {"unmappedPouredCount", 0},
+        {"planeDiagnostics", 0},
+        {"boardEdgeClearanceMm", via_clearance_mm},
+        {"boardOutlineCount", 0},
+        {"boardEdgeCheckSkipped", false},
+        {"boardEdgeSkipReason", ""},
+        {"trackCount", 0},
+        {"padCount", 0},
+        {"unsupportedPadCount", 0},
+        {"pouredCopperSurfaceCount", 0},
+        {"pouredEdgeCheckSkipped", 0},
+        {"dfmDiagnostics", 0},
+        {"thinTraceCount", 0},
+        {"viaInPadCount", 0},
+        {"dfmCostImpact", "requires_quote"},
+        {"boardEdgeDiagnostics", 0},
+        {"diagnostics", 0},
+    };
+
+    json plane_findings = json::array();
+    json board_edge_findings = json::array();
+    json dfm_findings = json::array();
+    std::size_t dfm_diagnostic_count = 0;
+    std::size_t board_edge_diagnostic_count = 0;
+    std::size_t plane_diagnostic_count = 0;
+    const auto pcb_response = cli.invoke(pcb_code);
+    if (pcb_response.ok &&
+        pcb_response.body.contains("value") &&
+        pcb_response.body["value"].is_object()) {
+        const json& data = pcb_response.body["value"];
+        const json findings =
+            data.value("findings", json::array());
+        plane_findings =
+            data.value("planeFindings", json::array());
+        board_edge_findings =
+            data.value("boardEdgeFindings", json::array());
+        dfm_findings =
+            data.value("dfmFindings", json::array());
+        pcb_report["thinTraceCount"] =
+            data.value("thinTraceCount", 0);
+        pcb_report["viaInPadCount"] =
+            data.value("viaInPadCount", 0);
+
+        pcb_report["available"] = true;
+        pcb_report["ready"] = data.value("ready", false);
+        pcb_report["viaCount"] = data.value("viaCount", 0);
+        pcb_report["analyzedViaPairs"] =
+            data.value("analyzedPairs", 0);
+        pcb_report["skippedBlindViaPairs"] =
+            data.value("skippedBlindPairs", 0);
+        pcb_report["pourCount"] =
+            data.value("pourCount", 0);
+        pcb_report["pouredCount"] =
+            data.value("pouredCount", 0);
+        pcb_report["unmappedPouredCount"] =
+            data.value("unmappedPouredCount", 0);
+        pcb_report["boardOutlineCount"] =
+            data.value("boardOutlineCount", 0);
+        pcb_report["boardEdgeCheckSkipped"] =
+            data.value("boardEdgeCheckSkipped", false);
+        pcb_report["boardEdgeSkipReason"] =
+            data.value("boardEdgeSkipReason", std::string{});
+        pcb_report["trackCount"] =
+            data.value("trackCount", 0);
+        pcb_report["padCount"] =
+            data.value("padCount", 0);
+        pcb_report["unsupportedPadCount"] =
+            data.value("unsupportedPadCount", 0);
+        pcb_report["pouredCopperSurfaceCount"] =
+            data.value("pouredCopperSurfaceCount", 0);
+        pcb_report["pouredEdgeCheckSkipped"] =
+            data.value("pouredEdgeCheckSkipped", 0);
+
+        if (data.contains("pcb") && data["pcb"].is_object()) {
+            pcb_report["pcbName"] =
+                data["pcb"].value("name", std::string{});
+            pcb_report["pcbUuid"] =
+                data["pcb"].value("uuid", std::string{});
+        }
+
+        for (const json& finding : findings) {
+            const json& a = finding["viaA"];
+            const json& b = finding["viaB"];
+            const std::string net_a =
+                semantic_string(a, "net");
+            const std::string net_b =
+                semantic_string(b, "net");
+            const std::string pair =
+                net_a < net_b ? net_a + "|" + net_b
+                              : net_b + "|" + net_a;
+
+            json item = issue(
+                "VIA_CLEARANCE_CONFLICT", "error",
+                "Different-net vias are closer than the required "
+                "copper clearance", {});
+            item["source"] = "pcb";
+            item["fingerprint"] =
+                semantic_fingerprint(
+                    "VIA_CLEARANCE_CONFLICT", pair,
+                    {semantic_string(a, "primitiveId"),
+                     semantic_string(b, "primitiveId")});
+            item["evidence"] = {
+                {"viaA", a},
+                {"viaB", b},
+                {"centerDistanceMm",
+                 finding.value("centerDistanceMm", 0.0)},
+                {"copperEdgeGapMm",
+                 finding.value("copperEdgeGapMm", 0.0)},
+                {"requiredClearanceMm", via_clearance_mm},
+                {"coordinateUnit", "mil"},
+                {"layerAware", false},
+            };
+            item["confidence"] = "high";
+            item["recommendation"] =
+                "Review via placement and layer usage manually; "
+                "do not move PCB objects automatically";
+            issues.push_back(std::move(item));
+            ++pcb_diagnostic_count;
+        }
+    } else {
+        pcb_report["error"] =
+            pcb_response.error.empty()
+                ? std::string("PCB query failed")
+                : pcb_response.error;
+        if (pcb_response.body.is_object() &&
+            pcb_response.body.contains("error")) {
+            pcb_report["errorDetail"] =
+                pcb_response.body["error"];
+        }
+        if (!pcb_response.raw.empty()) {
+            const std::size_t keep = 2000;
+            pcb_report["rawTail"] =
+                pcb_response.raw.size() > keep
+                    ? pcb_response.raw.substr(
+                          pcb_response.raw.size() - keep)
+                    : pcb_response.raw;
+        }
+    }
+    for (const json& finding : plane_findings) {
+        if (!finding.contains("via") || !finding["via"].is_object()) {
+            continue;
+        }
+        const json& via = finding["via"];
+        const std::string via_id =
+            semantic_string(via, "primitiveId");
+        const std::string via_net =
+            semantic_string(via, "net");
+        const std::string pour_net =
+            semantic_string(finding, "pourNet");
+        const std::string pour_id =
+            semantic_string(finding, "pourId");
+
+        json item = issue(
+            "VIA_PLANE_CLEARANCE_CONFLICT", "error",
+            "Different-net via is too close to an actual copper plane",
+            {});
+        item["source"] = "pcb";
+        item["fingerprint"] =
+            semantic_fingerprint(
+                "VIA_PLANE_CLEARANCE_CONFLICT",
+                via_net + "|" + pour_net,
+                {via_id, pour_id});
+        item["evidence"] = {
+            {"via", via},
+            {"pourNet", pour_net},
+            {"pourPrimitiveId", pour_id},
+            {"pouredPrimitiveId",
+             semantic_string(finding, "pouredId")},
+            {"fillId", semantic_string(finding, "fillId")},
+            {"layer", finding.value("layer", 0)},
+            {"viaCenterInsideCopper",
+             finding.value("inside", false)},
+            {"boundaryDistanceMm",
+             finding.value("boundaryDistanceMm", 0.0)},
+            {"copperEdgeGapMm",
+             finding.value("copperEdgeGapMm", 0.0)},
+            {"requiredClearanceMm", via_clearance_mm},
+            {"coordinateUnit", "mil"},
+        };
+        item["confidence"] = "high";
+        item["recommendation"] =
+            "Review plane clearance manually; do not move PCB objects "
+            "automatically";
+        issues.push_back(std::move(item));
+        ++pcb_diagnostic_count;
+        ++plane_diagnostic_count;
+    }
+    pcb_report["planeDiagnostics"] = plane_diagnostic_count;
+
+    for (const json& finding : board_edge_findings) {
+        const std::string kind =
+            semantic_string(finding, "kind");
+        const std::string primitive_id =
+            semantic_string(finding, "primitiveId");
+        const std::string quality =
+            semantic_string(finding, "measurementQuality");
+
+        json item = issue(
+            "COPPER_BOARD_EDGE_CLEARANCE", "warning",
+            kind + " copper is too close to the board outline", {});
+        item["source"] = "pcb";
+        item["fingerprint"] =
+            semantic_fingerprint(
+                "COPPER_BOARD_EDGE_CLEARANCE",
+                semantic_string(finding, "net"), {primitive_id});
+        item["evidence"] = finding;
+        item["confidence"] =
+            quality == "conservative-pad-bounds" ? "medium" : "high";
+        item["recommendation"] =
+            "Review copper-to-board-edge clearance manually; "
+            "do not move PCB objects automatically";
+        issues.push_back(std::move(item));
+        ++pcb_diagnostic_count;
+        ++board_edge_diagnostic_count;
+    }
+    pcb_report["boardEdgeDiagnostics"] =
+        board_edge_diagnostic_count;
+
+    for (const json& finding : dfm_findings) {
+        const std::string kind =
+            semantic_string(finding, "kind");
+        const std::string code =
+            kind == "ViaInPad" ? "DFM_VIA_IN_PAD"
+                               : "DFM_THIN_TRACE";
+        const std::string message =
+            kind == "ViaInPad"
+                ? "Via is placed inside pad copper, which may require "
+                  "special PCB process and higher cost"
+                : "Track width is below 0.15mm and may require a "
+                  "high-precision process";
+        const std::string primitive_id =
+            semantic_string(
+                finding,
+                kind == "ViaInPad" ? "padId" : "primitiveId");
+
+        json item = issue(code, "warning", message, {});
+        item["source"] = "pcb-dfm";
+        item["fingerprint"] =
+            semantic_fingerprint(
+                code,
+                semantic_string(finding, "net"), {primitive_id});
+        item["evidence"] = finding;
+        item["confidence"] =
+            kind == "ViaInPad" ? "medium" : "high";
+        item["costImpact"] = "requires_quote";
+        item["recommendation"] =
+            kind == "ViaInPad"
+                ? "Review whether via-in-pad is required; confirm "
+                  "resin plug or via filling capability with the PCB "
+                  "manufacturer"
+                : "Consider increasing the trace width unless impedance, "
+                  "density, or package constraints require the thin trace";
+        issues.push_back(std::move(item));
+        ++pcb_diagnostic_count;
+        ++dfm_diagnostic_count;
+    }
+    pcb_report["dfmDiagnostics"] = dfm_diagnostic_count;
+
+    pcb_report["diagnostics"] = pcb_diagnostic_count;
 
     for (json& item : issues) {
         const eda_fixer::PolicyDecision decision =
@@ -581,6 +2114,7 @@ int main(int argc, char** argv) {
                           {"components", components.size()},
                           {"issues", issues.size()},
                           {"drcIssues", drc_issue_count},
+                          {"pcbDiagnostics", pcb_diagnostic_count},
                           {"designDiagnostics",
                            design_diagnostic_count},
                       }},
@@ -588,7 +2122,9 @@ int main(int argc, char** argv) {
                      {"components", components},
                      {"drc", drc_report},
                      {"design", design_report},
-                 }).dump(2)
+                    {"ignoredDiagnostics", ignored_diagnostics},
+                    {"pcb", pcb_report},
+                                 }).dump(2)
               << '\n';
 
     return 0;

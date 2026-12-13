@@ -68,6 +68,17 @@
     button.danger { background: #fbe9e9; color: var(--danger); }
     button:disabled { opacity: .48; cursor: wait; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .filter {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #f8fafc;
+      color: #40546a;
+    }
+    .filter input { width: auto; margin: 0; }
     #notice {
       min-height: 22px;
       margin: 0 0 14px;
@@ -84,7 +95,25 @@
       margin: 10px 0;
       background: #fbfcfe;
     }
-    .issue h3 { margin: 0 0 6px; font-size: 15px; }
+    .issue.suggestion { border-left-color: #d18a14; background: #fffdf8; }
+    .issue.blocked { border-left-color: #bd4b4b; background: #fffbfb; }
+    .issue-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: start;
+      margin-bottom: 8px;
+    }
+    .issue h3 { margin: 0; font-size: 16px; }
+    .issue-status {
+      flex: 0 0 auto;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #edf2f7;
+      color: #52687e;
+      font-size: 12px;
+      font-weight: 700;
+    }
     .issue .meta {
       color: var(--muted);
       font-family: var(--mono);
@@ -93,6 +122,26 @@
       margin: 3px 0;
     }
     .issue .reason { color: #40546a; margin: 8px 0; }
+    .suggestion-box {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 7px;
+      background: #fff7e8;
+      color: #765014;
+    }
+    .suggestion-box strong { display: block; margin-bottom: 4px; }
+    .action-panel {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 8px;
+      background: #f3f7fb;
+      border: 1px solid #dde7f0;
+    }
+    .action-panel-title {
+      margin-bottom: 8px;
+      font-weight: 750;
+      color: #24445f;
+    }
     .badge {
       display: inline-block;
       margin-right: 6px;
@@ -104,6 +153,7 @@
       font-weight: 700;
     }
     .badge.warn { background: #fff4df; color: var(--warn); }
+    .badge.source { background: #eef3f7; color: #40546a; }
     .coordination {
       margin: 7px 0;
       padding: 8px 10px;
@@ -184,6 +234,7 @@
     }
     .issue-controls .field { flex: 0 1 240px; min-width: 220px; }
     .issue-controls .action-help { flex-basis: 100%; margin: 0; }
+    .issue-controls .action-panel-title { flex-basis: 100%; }
     pre {
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -227,12 +278,17 @@
     </div>
     <div class="toolbar">
       <button id="planButton">开始检查</button>
+      <button id="detectButton" class="secondary">仅检测（只读）</button>
       <button id="statusButton" class="secondary">当前运行</button>
       <button id="historyButton" class="secondary">运行历史</button>
       <button id="metricsButton" class="secondary">运行指标</button>
       <button id="reportButton" class="secondary">修复报告</button>
       <button id="diffButton" class="secondary">快照差异</button>
       <button id="rollbackButton" class="danger">回滚上次运行</button>
+      <label class="filter">
+        <input id="drcOnly" type="checkbox">
+        只显示原生 DRC
+      </label>
     </div>
     <div id="notice"></div>
   </section>
@@ -262,11 +318,13 @@ const $ = id => document.getElementById(id);
 let currentRunId = "";
 let currentRunsRoot = "runs";
 let busy = false;
+let latestPlanResult = null;
 
 const codeLabels = {
   FLOATING_PIN: "悬空引脚",
   DANGLING_WIRE: "悬空导线",
   MISSING_VALUE: "缺少元件参数",
+  ATTRMATCHCODE: "元件属性与供应商编号不匹配",
   COMPONENT_DETAIL_UNAVAILABLE: "元件信息不可读取",
   ISOLATED_COMPONENT: "孤立器件",
   MISSING_DECOUPLING: "缺失去耦电容",
@@ -274,6 +332,21 @@ const codeLabels = {
   UNASSIGNED_DESIGNATOR: "位号未分配",
   INVALID_DESIGNATOR: "位号格式非法",
 };
+
+Object.assign(codeLabels, {
+  MULTIPLE_OUTPUT_DRIVERS: "多输出驱动冲突",
+  POWER_NET_UNSOURCED: "电源网络未识别到供电来源",
+  PIN_NO_NET_NO_NC: "引脚未连接且未标记不连接",
+  MISSING_NEARBY_DECOUPLING: "电源引脚附近缺少去耦电容",
+  PULL_DIRECTION_CONFLICT: "上拉与下拉配置冲突",
+  VIA_CLEARANCE_CONFLICT: "不同网络过孔间距不足",
+  VIA_PLANE_CLEARANCE_CONFLICT: "过孔与覆铜间距不足",
+  COPPER_BOARD_EDGE_CLEARANCE: "铜与板边距离不足",
+  DFM_VIA_IN_PAD: "盘中孔工艺提示",
+  DFM_THIN_TRACE: "极细走线工艺提示",
+  PORTTONET: "端口与网络连接检查",
+  NETOBJECTONGRID: "网络对象栅格对齐检查",
+});
 
 const actionLabels = {
   rename_designator: "自动整理位号",
@@ -285,12 +358,112 @@ const actionLabels = {
   review_component_removal: "检查器件是否需要保留",
 };
 
+const executableActions = new Set([
+  "connect_pin",
+  "set_no_connect",
+  "remove_dangling_wire",
+  "set_property",
+  "rename_designator",
+]);
+
+const statusLabels = {
+  awaiting_approval: "待人工确认",
+  suggestion_only: "设计建议",
+  blocked: "需要人工处理",
+  approved: "已批准",
+  applied_and_verified: "已完成并验证",
+};
+
 const issueExplanations = {
+    DFM_THIN_TRACE: "极细走线工艺",
+    DFM_VIA_IN_PAD: "盘中孔工艺",
+    COPPER_BOARD_EDGE_CLEARANCE: "铜到板边距离不足",
+    VIA_PLANE_CLEARANCE_CONFLICT: "过孔到覆铜间距不足",
+    VIA_CLEARANCE_CONFLICT: "过孔间距不足",
+    PULL_DIRECTION_CONFLICT: "上拉下拉配置冲突",
+    MISSING_NEARBY_DECOUPLING: "附近缺少去耦电容",
+    PIN_NO_NET_NO_NC: "引脚未连接且未标记 NC",
+    POWER_NET_UNSOURCED: "电源网络无源",
+    MULTIPLE_OUTPUT_DRIVERS: "多输出驱动冲突",
   FLOATING_PIN: "这个元件的引脚没有连接到网络，也没有标记为“不连接”，因此处于电气悬空状态。",
   DANGLING_WIRE: "这段导线的端点没有连接到有效引脚，可能是画图时留下的未完成导线。",
-  MISSING_VALUE: "这个元件缺少参数值，后续无法正确进行 BOM、采购或设计检查。",
+  MISSING_VALUE: "这个元件缺少参数值，后续无法正确进行 物料清单、采购或设计检查。",
   ISOLATED_COMPONENT: "这个元件的所有引脚都没有网络连接，可能被误放或尚未完成连线。",
   MISSING_DECOUPLING: "电源网络附近没有检测到连接电源与地的去耦电容。",
+  ATTRMATCHCODE: "多个元件的属性与供应商编号不一致，嘉立创建议进行器件标准化。",
+};
+
+Object.assign(issueExplanations, {
+  MULTIPLE_OUTPUT_DRIVERS: "同一网络连接了两个或更多明确输出引脚，可能造成驱动冲突。",
+  POWER_NET_UNSOURCED: "检测到电源网络，但没有识别到明确的供电来源。",
+  PIN_NO_NET_NO_NC: "该引脚既没有连接网络，也没有标记为不连接。",
+  MISSING_NEARBY_DECOUPLING: "该电源引脚附近没有找到合适的去耦电容。",
+  PULL_DIRECTION_CONFLICT: "同一信号网络同时存在上拉和下拉电阻，需要确认是否为有意的分压或偏置。",
+  VIA_CLEARANCE_CONFLICT: "不同网络的过孔铜边距离小于规则要求。",
+  VIA_PLANE_CLEARANCE_CONFLICT: "过孔与不同网络覆铜之间的距离小于规则要求。",
+  COPPER_BOARD_EDGE_CLEARANCE: "铜箔、焊盘或过孔与板框边缘的距离小于规则要求。",
+  DFM_VIA_IN_PAD: "过孔位于焊盘铜面内，可能需要树脂塞孔、电镀填孔或特殊压合工艺。",
+  DFM_THIN_TRACE: "走线宽度小于 0.15mm，可能触发高精度工艺和额外制造成本。",
+  PORTTONET: "嘉立创原生 DRC 发现端口与网络的连接检查异常。",
+  NETOBJECTONGRID: "嘉立创原生 DRC 发现网络对象存在栅格对齐异常。",
+});
+
+const localizedEvidenceLabels = {
+  outputPins: "输出引脚",
+  unknownPinTypes: "未识别类型的引脚",
+  powerFlagFound: "是否找到电源标志",
+  pullNetworks: "上下拉电阻网络",
+  direction: "方向",
+  supplyNet: "供电类型",
+  designator: "位号",
+  value: "参数值",
+  radiusMm: "检查半径（毫米）",
+  nearestCapacitor: "最近的有效电容",
+  nearestCapacitorPin: "最近电容引脚",
+  nearestCapacitorValue: "最近电容参数",
+  nearestCapacitanceUf: "最近电容容值（微法）",
+  distanceMm: "距离（毫米）",
+  coordinateUnit: "坐标单位",
+  powerPin: "电源引脚",
+  viaA: "过孔 A",
+  viaB: "过孔 B",
+  via: "过孔",
+  centerDistanceMm: "中心距离（毫米）",
+  copperEdgeGapMm: "铜边间距（毫米）",
+  requiredClearanceMm: "要求间距（毫米）",
+  layerAware: "是否已按层分析",
+  primitiveId: "图元编号",
+  xMil: "X 坐标（密耳）",
+  yMil: "Y 坐标（密耳）",
+  diameterMil: "外径（密耳）",
+  holeDiameterMil: "孔径（密耳）",
+  blindViaName: "盲埋孔规则名称",
+  pourNet: "覆铜网络",
+  pourPrimitiveId: "覆铜边框编号",
+  pouredPrimitiveId: "实际覆铜编号",
+  fillId: "填充区域编号",
+  layer: "铜层",
+  viaCenterInsideCopper: "过孔中心是否落入铜面",
+  boundaryDistanceMm: "到铜边距离（毫米）",
+  kind: "对象类型",
+  insideBoard: "是否位于板框内",
+  nearestEdgeMm: "到板边距离（毫米）",
+  copperRadiusMm: "铜体半径（毫米）",
+  measurementQuality: "测量方式",
+  widthMil: "线宽（密耳）",
+  widthMm: "线宽（毫米）",
+  requiredMinWidthMm: "最小要求线宽（毫米）",
+  padId: "焊盘编号",
+  padNet: "焊盘网络",
+  padLayer: "焊盘所在层",
+  padShape: "焊盘外形",
+  pinNumber: "引脚号",
+  pinType: "引脚类型",
+  noConnected: "是否标记为不连接",
+  hasPosition: "是否有坐标",
+  component: "元件位号",
+  componentName: "器件名称",
+  sampledBoundaryPointCount: "覆铜边界采样点数",
 };
 
 const actionExplanations = {
@@ -305,10 +478,38 @@ const ruleLabels = {
   CHECKFLOATPIN: "悬空引脚检查",
   SHOWDANDLING: "悬空导线检查",
   MISSING_VALUE: "元件参数检查",
+  ATTRMATCHCODE: "元件属性与供应商编号检查",
 };
 
+const evidenceLabels = {
+  capacitorBridgingPowerAndGround: "是否已有去耦电容",
+  groundNets: "接地网络",
+  powerNet: "电源网络",
+  deviceName: "器件名称",
+  pins: "引脚",
+  net: "网络",
+};
+
+Object.assign(evidenceLabels, localizedEvidenceLabels);
+
+const recommendationLabels = {
+  MISSING_DECOUPLING: "建议确认电源需求后评估是否增加 100nF 去耦电容；系统不会自动添加器件。",
+};
+
+Object.assign(recommendationLabels, {
+  PULL_DIRECTION_CONFLICT: "请确认该网络的上拉、下拉电阻是否构成有意的分压或偏置。",
+  MISSING_NEARBY_DECOUPLING: "建议缩短去耦电容与电源引脚的距离，或重新评估本地去耦。",
+  DFM_VIA_IN_PAD: "请确认盘中孔是否为散热或大电流设计，并向板厂确认塞孔和填孔工艺。",
+  DFM_THIN_TRACE: "请确认极细走线是否受封装、阻抗或高密度布线限制，否则建议加宽。",
+  POWER_NET_UNSOURCED: "请人工确认该电源网络的供电来源和电源标志。",
+  MULTIPLE_OUTPUT_DRIVERS: "请隔离同一网络上的多个输出驱动，避免驱动冲突。",
+  VIA_CLEARANCE_CONFLICT: "请调整不同网络过孔的间距或检查过孔层次关系。",
+  VIA_PLANE_CLEARANCE_CONFLICT: "请检查过孔与不同网络覆铜之间的间距和层次关系。",
+  COPPER_BOARD_EDGE_CLEARANCE: "请检查铜箔、焊盘或过孔与板框之间的安全距离。",
+});
+
 function labelOf(map, value) {
-  return map[value] ? `${map[value]}（${value}）` : value;
+  return map[value] || "操作";
 }
 
 function sourceLabel(value) {
@@ -316,14 +517,44 @@ function sourceLabel(value) {
     "native-drc": "嘉立创原生 DRC",
     netlist: "网表分析",
     component: "元件属性检查",
-  }[value] || value || "-";
+    schematic: "原理图电气检查",
+    "pcb-dfm": "电路板制造工艺检查",
+    pcb: "电路板设计检查",
+  }[value] || "其他检查";
+}
+
+const valueLabels = {
+  in: "输入",
+  input: "输入",
+  output: "输出",
+  power: "电源",
+  ground: "地",
+  undefined: "未定义",
+  "pull-up": "上拉",
+  "pull-down": "下拉",
+  ViaInPad: "盘中孔",
+  ThinTrace: "极细走线",
+  "sampled-centerline": "走线中心线采样",
+  "conservative-pad-bounds": "焊盘保守包围范围",
+  "sampled-poured-boundary": "覆铜边界采样",
+};
+
+function localizedKey(key) {
+  if (evidenceLabels[key]) return evidenceLabels[key];
+  if (/[\u3400-\u9fff]/.test(key)) return key;
+  return "检测参数";
 }
 
 function displayValue(value) {
-  if (value === null || value === undefined || value === "") return "未连接";
-  if (Array.isArray(value)) return value.join("、");
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
+  if (value === null || value === undefined || value === "") return "无";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) return value.map(displayValue).join("、");
+  if (typeof value === "object") {
+    return Object.entries(value)
+      .map(([key, item]) => `${localizedKey(key)}：${displayValue(item)}`)
+      .join("；");
+  }
+  return valueLabels[value] || String(value);
 }
 
 function addEvidenceRow(host, key, value) {
@@ -331,7 +562,7 @@ function addEvidenceRow(host, key, value) {
   row.className = "evidence-row";
   const keyNode = document.createElement("div");
   keyNode.className = "key";
-  keyNode.textContent = key;
+  keyNode.textContent = localizedKey(key);
   const valueNode = document.createElement("div");
   valueNode.className = "value";
   valueNode.textContent = displayValue(value);
@@ -357,7 +588,8 @@ function appendEvidence(card, issue) {
     }
   }
   if (issue.recommendation) {
-    addEvidenceRow(box, "建议", issue.recommendation);
+    addEvidenceRow(box, "建议",
+      recommendationLabels[issue.code] || issue.recommendation);
   }
   card.appendChild(box);
 
@@ -370,8 +602,8 @@ function appendEvidence(card, issue) {
   addEvidenceRow(technicalBody, "检测来源",
     sourceLabel(issue.source));
   addEvidenceRow(technicalBody, "检查规则",
-    ruleLabels[issue.rule] || issue.rule || issue.code || "-");
-  addEvidenceRow(technicalBody, "原始信息", issue.message || "-");
+    ruleLabels[issue.rule] || codeLabels[issue.code] || "规则检查");
+  addEvidenceRow(technicalBody, "检查说明", issueExplanations[issue.code] || "系统检测到该问题");
   addEvidenceRow(technicalBody, "元件", issue.designator || "-");
   addEvidenceRow(technicalBody, "网络", issue.net);
   if (issue.primitiveIds?.length) {
@@ -399,6 +631,25 @@ function notice(text, kind = "") {
 
 function pretty(value) {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
+function failureDescription(data) {
+  const failure = data?.failure;
+  if (!failure) return pretty(data);
+  if (failure.stage === "drc_regression") {
+    const introduced = (failure.introduced || [])
+      .map(item => item.fingerprint || item.problem?.rule || "未知 DRC")
+      .join("、");
+    const target = failure.targetResolved ? "目标已解决" : "目标未解决";
+    return `执行已自动回滚：修改后出现了新增 DRC。${target}。新增问题：${introduced || "见技术数据"}`;
+  }
+  if (failure.stage === "apply_plan") {
+    return "执行已自动回滚：EDA 执行动作失败，请展开技术数据查看 updates 和回读状态。";
+  }
+  if (failure.stage === "no_persisted_change") {
+    return "执行已自动回滚：工程文件没有产生可验证的持久化变化。";
+  }
+  return `执行已自动回滚：${failure.reason || failure.stage || "验证失败"}`;
 }
 
 function renderExecutionSummary(result) {
@@ -449,10 +700,19 @@ function setBusy(value) {
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(path, options);
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch (error) {
+    throw new Error(
+      "Web 后端不可达。请在 WSL 中运行 ./web/start.sh，然后刷新页面。"
+    );
+  }
   const body = await response.json();
   if (!response.ok || body.ok === false) {
-    const detail = body.stderr || body.error || body.stdout || JSON.stringify(body);
+    const detail = body.data
+      ? failureDescription(body.data)
+      : body.stdout || body.error || body.stderr || pretty(body);
     throw new Error(detail);
   }
   return body;
@@ -480,34 +740,143 @@ function pendingFrom(result) {
   return data.pendingApprovals || [];
 }
 
+function issuesFrom(result) {
+  const pending = pendingFrom(result);
+  const actions = result.data?.planActions || [];
+  const pendingById = new Map(pending.map(item => [item.issueId, item]));
+  const merged = [];
+  const seen = new Set();
+  for (const action of actions) {
+    const id = action.issueId;
+    if (!id || seen.has(id)) continue;
+    merged.push({...action, ...(pendingById.get(id) || {})});
+    seen.add(id);
+  }
+  for (const item of pending) {
+    if (!seen.has(item.issueId)) merged.push(item);
+  }
+  return merged;
+}
 function invalidateIssues(message) {
   const host = $("issues");
   host.className = "empty";
   host.textContent = message;
   currentRunId = "";
+  latestPlanResult = null;
+}
+
+function appendSafetyPanel(host, title, lines, accent) {
+  if (!lines.length) return;
+  const panel = document.createElement("section");
+  panel.className = "evidence";
+  panel.style.marginBottom = "14px";
+  panel.style.borderLeft = `4px solid ${accent}`;
+  const heading = document.createElement("div");
+  heading.className = "evidence-title";
+  heading.textContent = title;
+  panel.appendChild(heading);
+  for (const line of lines) {
+    const row = document.createElement("div");
+    row.style.padding = "5px 0";
+    row.style.color = "#475467";
+    row.textContent = line;
+    panel.appendChild(row);
+  }
+  host.appendChild(panel);
+}
+
+function appendSafetyPanels(host, data) {
+  const ignored = data.ignoredDiagnostics ||
+    data.designReport?.ignoredByDesignIntent || [];
+  if (ignored.length) {
+    appendSafetyPanel(
+      host,
+      "设计意图豁免",
+      ignored.map(item => {
+        const scope = item.net
+          ? `网络 ${item.net}`
+          : item.designator
+            ? `元件 ${item.designator}`
+            : "当前对象";
+        return `[Ignored] ${scope}：${item.reason || "已按设计意图忽略"}`;
+      }),
+      "#98a2b3"
+    );
+  }
+
+  const pcb = data.pcbReport || data.pcb || {};
+  const dfmCount = Number(pcb.dfmDiagnostics || 0);
+  const thinCount = Number(pcb.thinTraceCount || 0);
+  const viaPadCount = Number(pcb.viaInPadCount || 0);
+  if (dfmCount || thinCount || viaPadCount) {
+    appendSafetyPanel(
+      host,
+      "可制造性工艺与成本评估",
+      [
+        `高成本工艺提示：${dfmCount} 项`,
+        `小于 0.15mm 的走线：${thinCount} 条`,
+        `盘中孔：${viaPadCount} 处`,
+        "成本影响：需要结合板厂工艺与报价确认，系统不会虚构节省金额。",
+      ],
+      "#f79009"
+    );
+  }
 }
 
 function renderIssues(result) {
+  latestPlanResult = result;
   const host = $("issues");
   host.innerHTML = "";
   const data = result.data || {};
-  const pending = pendingFrom(result);
+  const allPending = issuesFrom(result);
+  const drcOnly = $("drcOnly").checked;
+  const pending = drcOnly
+    ? allPending.filter(issue =>
+        issue.source === "native-drc" ||
+        String(issue.rule || "").length > 0)
+    : allPending;
   currentRunId = data.runId || "";
+  host.className = "";
+  host.innerHTML = "";
+  appendSafetyPanels(host, data);
 
   if (!pending.length) {
-    host.className = "empty";
-    host.textContent = "当前没有待审批问题。可以查看状态或报告。";
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = drcOnly && allPending.length
+      ? `当前没有原生 DRC 问题；已隐藏 ${allPending.length} 项设计完整性检查。`
+      : "当前没有待审批问题。可以查看状态或报告。";
+    host.appendChild(empty);
     return;
   }
 
   host.className = "";
   for (const issue of pending) {
     const card = document.createElement("article");
-    card.className = "issue";
+    const status = issue.status || "awaiting_approval";
+    card.className = status === "suggestion_only"
+      ? "issue suggestion"
+      : status === "blocked"
+        ? "issue blocked"
+        : "issue";
 
     const title = document.createElement("h3");
-    title.textContent = `${codeLabels[issue.code] || issue.code || "未知问题"}  ${issue.designator || ""}`;
-    card.appendChild(title);
+    title.textContent = `${codeLabels[issue.code] || "设计检查问题"}  ${issue.designator || ""}`;
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "badge source";
+    sourceBadge.textContent = issue.source === "native-drc"
+      ? "原生 DRC"
+      : issue.source === "component"
+        ? "属性 / BOM 完整性"
+        : "设计建议";
+    title.appendChild(sourceBadge);
+    const head = document.createElement("div");
+    head.className = "issue-head";
+    const statusBadge = document.createElement("span");
+    statusBadge.className = "issue-status";
+    statusBadge.textContent = statusLabels[status] || status;
+    head.append(title, statusBadge);
+    card.appendChild(head);
 
     const meta = document.createElement("div");
     meta.className = "meta";
@@ -518,7 +887,7 @@ function renderIssues(result) {
     location.className = "location";
     const objects = issue.objects || [];
     if (objects.length) {
-      for (const object of objects) {
+      for (const object of objects.slice(0, 4)) {
         const item = document.createElement("span");
         if (object.designator) {
           item.textContent = `元件 ${object.designator} · 引脚 ${object.name || "-"}`;
@@ -528,6 +897,11 @@ function renderIssues(result) {
           item.textContent = "检测对象";
         }
         location.appendChild(item);
+      }
+      if (objects.length > 4) {
+        const more = document.createElement("span");
+        more.textContent = `另有 ${objects.length - 4} 个对象`;
+        location.appendChild(more);
       }
     } else if (issue.designator) {
       const part = document.createElement("span");
@@ -540,6 +914,30 @@ function renderIssues(result) {
       location.appendChild(net);
     }
     card.appendChild(location);
+
+    const impactBox = document.createElement("div");
+    impactBox.className = "coordination";
+    impactBox.style.display = "none";
+    card.appendChild(impactBox);
+
+    const renderImpact = net => {
+      const impact = (net && data.netImpacts?.[net]) || issue.impact;
+      if (!impact?.available || !impact.componentCount) {
+        impactBox.style.display = "none";
+        return;
+      }
+      const names = (impact.components || [])
+        .map(item => item.designator)
+        .filter(Boolean)
+        .join("、");
+      impactBox.style.display = "block";
+      impactBox.textContent =
+        `全局影响：修改网络 ${net || impact.net} 将影响 ` +
+        `${impact.componentCount} 个元件` +
+        `${names ? `（${names}）` : ""}。` +
+        "系统建议把这些器件作为一个整体评审。";
+    };
+    renderImpact(issue.net || issue.targetNet || "");
 
     const reason = document.createElement("div");
     reason.className = "reason";
@@ -556,8 +954,30 @@ function renderIssues(result) {
 
     appendEvidence(card, issue);
 
+    const actions = (issue.allowedActions || [])
+      .filter(action => executableActions.has(action));
+    if (!actions.length) {
+      const suggestion = document.createElement("div");
+      suggestion.className = "suggestion-box";
+      const suggestionTitle = document.createElement("strong");
+      suggestionTitle.textContent = "需要人工处理";
+      suggestion.append(
+        suggestionTitle,
+        recommendationLabels[issue.code] ||
+        issue.recommendation ||
+          "当前没有可安全自动执行的动作，请在嘉立创 EDA 中人工确认。"
+      );
+      card.appendChild(suggestion);
+      host.appendChild(card);
+      continue;
+    }
+
     const controls = document.createElement("div");
-    controls.className = "issue-controls";
+    controls.className = "issue-controls action-panel";
+    const actionTitle = document.createElement("div");
+    actionTitle.className = "action-panel-title";
+    actionTitle.textContent = "选择处理动作";
+    controls.appendChild(actionTitle);
 
     const actionField = document.createElement("div");
     actionField.className = "field";
@@ -566,9 +986,11 @@ function renderIssues(result) {
     const select = document.createElement("select");
     const placeholder = document.createElement("option");
     placeholder.value = "";
-    placeholder.textContent = "请选择处理动作";
+    placeholder.textContent = (issue.allowedActions || []).length
+      ? "请选择处理动作"
+      : "当前无自动修复动作";
     select.appendChild(placeholder);
-    for (const action of issue.allowedActions || []) {
+    for (const action of actions) {
       const option = document.createElement("option");
       option.value = action;
       option.textContent = actionLabels[action] || action;
@@ -602,6 +1024,14 @@ function renderIssues(result) {
     }
     targetField.append(targetLabel, targetInput);
     controls.appendChild(targetField);
+    if (targetInput.addEventListener) {
+      targetInput.addEventListener("change", () => {
+        renderImpact(targetInput.value.trim());
+      });
+      targetInput.addEventListener("input", () => {
+        renderImpact(targetInput.value.trim());
+      });
+    }
 
     const valueField = document.createElement("div");
     valueField.className = "field";
@@ -609,7 +1039,7 @@ function renderIssues(result) {
     const valueLabel = document.createElement("label");
     valueLabel.textContent = "元件参数值";
     const valueInput = document.createElement("input");
-    valueInput.placeholder = "例如 10K";
+    valueInput.placeholder = "输入实际型号或参数，例如 100nF、STM32F103";
     valueField.append(valueLabel, valueInput);
     controls.appendChild(valueField);
 
@@ -620,6 +1050,13 @@ function renderIssues(result) {
     host.appendChild(card);
 
     const updateFields = () => {
+      if (!(issue.allowedActions || []).length) {
+        targetField.style.display = "none";
+        valueField.style.display = "none";
+        actionHelp.textContent =
+          "该问题需要工程师在嘉立创 EDA 中人工确认；当前策略没有可信的目标变化，因此不提供自动修改。";
+        return;
+      }
       if (!select.value) {
         targetField.style.display = "none";
         valueField.style.display = "none";
@@ -627,9 +1064,15 @@ function renderIssues(result) {
         return;
       }
       targetField.style.display = select.value === "connect_pin" ? "flex" : "none";
+      renderImpact(
+        select.value === "connect_pin"
+          ? targetInput.value.trim()
+          : (issue.net || "")
+      );
       valueField.style.display = select.value === "set_property" ? "flex" : "none";
-      actionHelp.textContent =
-        actionExplanations[select.value] || "执行前会进行安全验证。";
+      actionHelp.textContent = select.value === "set_property"
+        ? "这里必须填写 BOM 或器件资料中的真实值，不能猜测；修改后会重新检查 DRC。"
+        : (actionExplanations[select.value] || "执行前会进行安全验证。");
     };
     select.addEventListener("change", updateFields);
     updateFields();
@@ -678,11 +1121,17 @@ function renderIssues(result) {
         notice("执行命令返回成功。请查看状态和报告。", "ok");
         invalidateIssues("本次计划卡片已失效。点击“当前状态”查看最新轮次，或重新检测生成新计划。");
       } catch (error) {
-        $("result").textContent = String(error);
+        const message = String(error);
+        $("result").textContent = message;
         $("executionSummary").className = "empty";
         $("executionSummary").textContent =
-          `执行失败：${String(error)}`;
+          `执行失败：${message}`;
         notice("执行失败，请查看结果。", "error");
+        if (/rolled back|has been rolled back|cannot be resumed/i.test(message)) {
+          invalidateIssues(
+            "这次运行已经自动回滚，旧卡片不能再次执行。请点击“开始检查”生成新计划。"
+          );
+        }
       } finally {
         setBusy(false);
       }
@@ -706,6 +1155,31 @@ $("planButton").addEventListener("click", async () => {
     notice(String(error), "error");
   } finally {
     setBusy(false);
+  }
+});
+
+  $("detectButton").addEventListener("click", async () => {
+    try {
+      setBusy(true);
+      notice("正在只读检测，不会创建快照或修改工程……");
+      const result = await request("/api/detect", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(planArgs()),
+      });
+      $("result").textContent = result.stdout || pretty(result.data);
+      renderIssues(result);
+      notice("只读检测完成，未创建快照。", "ok");
+    } catch (error) {
+      notice(String(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  });
+
+$("drcOnly").addEventListener("change", () => {
+  if (latestPlanResult) {
+    renderIssues(latestPlanResult);
   }
 });
 

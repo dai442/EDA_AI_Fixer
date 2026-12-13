@@ -163,8 +163,184 @@ bool contains_target_primitive(const std::map<std::string, json>& drc,
     return false;
 }
 
+long long unix_now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string action_signature(const json& action) {
+    return action.value("code", std::string{}) + "|" +
+           action.value("selectedAction", std::string{}) + "|" +
+           action.value("fingerprint", std::string{}) + "|" +
+           action.value("targetNet", std::string{}) + "|" +
+           action.value("property", std::string{}) + "|" +
+           action.value("propertyValue", std::string{});
+}
+
+json read_json_object(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return json::object();
+    }
+    json value;
+    input >> value;
+    return value.is_object() ? value : json::object();
+}
+
+void write_json_object(const fs::path& path, const json& value) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (output) {
+        output << value.dump(2) << '\n';
+    }
+}
+
+fs::path run_state_path(const Arguments& args) {
+    return fs::path(args.plan).parent_path() / "run-state.json";
+}
+
+json record_action_outcome(const Arguments& args, bool success) {
+    json state = read_json_object(run_state_path(args));
+    std::ifstream plan_input(args.plan, std::ios::binary);
+    if (!plan_input) {
+        return state;
+    }
+
+    json plan;
+    plan_input >> plan;
+    if (!plan.contains("actions") || !plan["actions"].is_array()) {
+        return state;
+    }
+
+    const long long now = unix_now();
+    constexpr long long kWindowSeconds = 300;
+    constexpr int kThreshold = 3;
+
+    if (!state.contains("actionHistory") ||
+        !state["actionHistory"].is_object()) {
+        state["actionHistory"] = json::object();
+    }
+
+    for (const json& action : plan["actions"]) {
+        const std::string status =
+            action.value("status", std::string{});
+        if (status != "approved" && status != "ready_for_auto") {
+            continue;
+        }
+        const std::string signature = action_signature(action);
+        if (signature.empty()) {
+            continue;
+        }
+
+        json history =
+            state["actionHistory"].value(signature, json::object());
+        int consecutive =
+            history.value("consecutiveFailures", 0);
+        json failures = json::array();
+        if (history.contains("failureTimestamps") &&
+            history["failureTimestamps"].is_array()) {
+            for (const json& timestamp : history["failureTimestamps"]) {
+                if (timestamp.is_number_integer() &&
+                    timestamp.get<long long>() >=
+                        now - kWindowSeconds) {
+                    failures.push_back(timestamp);
+                }
+            }
+        }
+
+        if (success) {
+            consecutive = 0;
+            history["circuitBroken"] = false;
+            history["successCount"] =
+                history.value("successCount", 0) + 1;
+        } else {
+            ++consecutive;
+            failures.push_back(now);
+            history["failureCount"] =
+                history.value("failureCount", 0) + 1;
+            history["lastFailureUnix"] = now;
+            if (consecutive >= kThreshold &&
+                failures.size() >= kThreshold) {
+                history["circuitBroken"] = true;
+            }
+        }
+
+        history["consecutiveFailures"] = consecutive;
+        history["failureTimestamps"] = failures;
+        history["lastOutcome"] = success ? "success" : "failure";
+        history["updatedAtUnix"] = now;
+        state["actionHistory"][signature] = history;
+    }
+
+    json broken = json::array();
+    for (auto it = state["actionHistory"].begin();
+         it != state["actionHistory"].end(); ++it) {
+        if (it.value().value("circuitBroken", false)) {
+            broken.push_back(it.key());
+        }
+    }
+    state["circuitBreakerTripped"] = broken;
+    state["circuitBreaker"] = {
+        {"failureWindowSeconds", kWindowSeconds},
+        {"failureThreshold", kThreshold},
+    };
+    state["status"] =
+        broken.empty() ? "action_history_updated" : "circuit_breaker";
+    write_json_object(run_state_path(args), state);
+    return state;
+}
+
+json tripped_action_signatures(const Arguments& args) {
+    json state = read_json_object(run_state_path(args));
+    json tripped = json::array();
+    if (!state.contains("actionHistory") ||
+        !state["actionHistory"].is_object()) {
+        return tripped;
+    }
+
+    std::ifstream plan_input(args.plan, std::ios::binary);
+    if (!plan_input) {
+        return tripped;
+    }
+    json plan;
+    plan_input >> plan;
+    if (!plan.contains("actions") || !plan["actions"].is_array()) {
+        return tripped;
+    }
+
+    const long long now = unix_now();
+    bool changed = false;
+    for (const json& action : plan["actions"]) {
+        const std::string status =
+            action.value("status", std::string{});
+        if (status != "approved" && status != "ready_for_auto") {
+            continue;
+        }
+        const std::string signature = action_signature(action);
+        if (!state["actionHistory"].contains(signature)) {
+            continue;
+        }
+        json& history = state["actionHistory"][signature];
+        const long long last_failure =
+            history.value("lastFailureUnix", 0LL);
+        const bool active =
+            history.value("circuitBroken", false) &&
+            last_failure >= now - 300;
+        history["circuitBroken"] = active;
+        if (active) {
+            tripped.push_back(signature);
+            changed = true;
+        }
+    }
+    if (changed) {
+        write_json_object(run_state_path(args), state);
+    }
+    return tripped;
+}
+
 int recover(const Arguments& args, const json& failure) {
     std::cerr << "Verification failed; starting recovery\n";
+    record_action_outcome(args, false);
     if (!failure.is_null()) {
         std::cerr << failure.dump(2) << '\n';
     }
@@ -269,6 +445,11 @@ int main(int argc, char** argv) {
         usage();
         return 2;
     }
+    std::error_code project_error;
+    if (fs::is_regular_file(args.project_path, project_error)) {
+        args.project_path =
+            fs::absolute(args.project_path).parent_path().string();
+    }
     if (!fs::is_directory(args.project_path) ||
         !fs::is_directory(args.snapshot_root)) {
         return fail("Project or snapshot directory is missing");
@@ -297,6 +478,29 @@ int main(int argc, char** argv) {
     if (approved_targets.empty()) {
         return fail("Approved plan has no executable actions");
     }
+    const json tripped = tripped_action_signatures(args);
+    if (!tripped.empty()) {
+        json state = read_json_object(run_state_path(args));
+        state["status"] = "circuit_breaker";
+        state["circuitBreakerTripped"] = tripped;
+        state["circuitBreakerMessage"] =
+            "Repeated identical repair failures; manual review required.";
+        write_json_object(run_state_path(args), state);
+
+        std::cout << json({
+                         {"ok", false},
+                         {"status", "circuit_breaker"},
+                         {"circuitBreakerTripped", tripped},
+                         {"failureWindowSeconds", 300},
+                         {"failureThreshold", 3},
+                         {"message",
+                          "AI repair was paused after repeated identical "
+                          "failures. Transfer to manual review."},
+                     }).dump(2)
+                  << '\n';
+        return 1;
+    }
+
 
     const auto baseline =
         run_tool("snapshot", {"compare", "--project", args.project_path,
@@ -403,6 +607,26 @@ int main(int argc, char** argv) {
 
     bool target_resolved = true;
     for (const json& action : approved_targets) {
+        const std::string selected_action =
+            action.value("selectedAction", std::string{});
+        if (selected_action == "set_property") {
+            const std::string issue_id =
+                action.value("issueId", std::string{});
+            const std::string expected =
+                action.value("propertyValue", std::string{});
+            const json apply_result =
+                applied.value.value("applyResult", json::object());
+            target_resolved =
+                target_resolved &&
+                apply_result.contains("propertyStates") &&
+                apply_result["propertyStates"].contains(issue_id) &&
+                apply_result["propertyStates"][issue_id].value(
+                    "value", std::string{}) == expected;
+            continue;
+        }
+        if (selected_action == "rename_designator") {
+            continue;
+        }
         const std::string fingerprint =
             action.value("fingerprint", std::string{});
         if (!fingerprint.empty()) {

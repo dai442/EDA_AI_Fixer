@@ -132,6 +132,15 @@ json build_manifest(const fs::path& root) {
     };
 }
 
+fs::path resolve_project_directory(const std::string& value) {
+    fs::path path = value;
+    std::error_code error;
+    if (fs::is_regular_file(path, error)) {
+        path = fs::absolute(path).parent_path();
+    }
+    return path;
+}
+
 bool is_within(const fs::path& child, const fs::path& parent) {
     const fs::path normalized_child = fs::weakly_canonical(child);
     const fs::path normalized_parent = fs::weakly_canonical(parent);
@@ -146,7 +155,7 @@ bool is_within(const fs::path& child, const fs::path& parent) {
 }
 
 int create_snapshot(const Arguments& args) {
-    const fs::path project = args.project;
+    const fs::path project = resolve_project_directory(args.project);
     const fs::path target = args.target;
 
     if (!fs::is_directory(project)) {
@@ -268,7 +277,7 @@ int verify_snapshot(const Arguments& args) {
 }
 
 int compare_project(const Arguments& args) {
-    const fs::path project = args.project;
+    const fs::path project = resolve_project_directory(args.project);
     const fs::path root = args.root;
     const fs::path manifest_path = root / kManifestName;
 
@@ -350,7 +359,7 @@ int compare_project(const Arguments& args) {
 }
 
 int restore_project(const Arguments& args) {
-    const fs::path project = args.project;
+    const fs::path project = resolve_project_directory(args.project);
     const fs::path root = args.root;
     const fs::path rescue = args.rescue;
     const fs::path manifest_path = root / kManifestName;

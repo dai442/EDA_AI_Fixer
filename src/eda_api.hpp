@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "json.hpp"
 
@@ -18,12 +19,16 @@ class EdaCli {
 public:
     EdaCli(std::string executable, std::string session_id);
 
-    CliResponse execute(const std::string& arguments) const;
+    CliResponse execute(
+        const std::vector<std::string>& arguments) const;
     CliResponse invoke(const std::string& code) const;
     CliResponse validate(const std::string& windows_file) const;
 
 private:
-    CliResponse run(const std::string& arguments) const;
+    CliResponse run(
+        const std::vector<std::string>& arguments,
+        const std::string& mode,
+        const std::string& code) const;
 
     std::string executable_;
     std::string session_id_;

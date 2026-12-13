@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "eda_api.hpp"
 #include "json.hpp"
@@ -89,23 +91,61 @@ int main(int argc, char** argv) {
     }
 
     eda_fixer::EdaCli cli(args.cli, "");
-    std::string session_id;
-    const auto sessions = cli.execute("session list");
+    std::vector<std::string> session_candidates;
+    const auto sessions = cli.execute({"session", "list"});
     if (sessions.ok && sessions.body.contains("value") &&
         sessions.body["value"].is_array()) {
         for (const json& session : sessions.body["value"]) {
-            if (string_field(session, "status") == "alive" &&
-                string_field(session, "path") == args.project) {
-                session_id =
-                    string_field(session, "sessionId");
-                break;
+            if (string_field(session, "status") != "alive") {
+                continue;
+            }
+            const std::string candidate =
+                string_field(session, "sessionId");
+            if (candidate.empty()) {
+                continue;
+            }
+            if (string_field(session, "origin") == "user") {
+                session_candidates.push_back(candidate);
+            }
+        }
+        for (const json& session : sessions.body["value"]) {
+            if (string_field(session, "status") != "alive") {
+                continue;
+            }
+            if (string_field(session, "path") != args.project) {
+                continue;
+            }
+            const std::string candidate =
+                string_field(session, "sessionId");
+            if (!candidate.empty() &&
+                std::find(session_candidates.begin(),
+                          session_candidates.end(), candidate) ==
+                    session_candidates.end()) {
+                session_candidates.push_back(candidate);
             }
         }
     }
 
+    std::string session_id;
+    eda_fixer::CliResponse probe_info;
+    const std::string query_code =
+        "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
+        "return list;";
+
+    for (const std::string& candidate : session_candidates) {
+        eda_fixer::EdaCli probe(args.cli, candidate);
+        probe_info = probe.invoke(query_code);
+        if (probe_info.ok && probe_info.body.contains("value") &&
+            probe_info.body["value"].is_array() &&
+            !probe_info.body["value"].empty()) {
+            session_id = candidate;
+            break;
+        }
+    }
+
     if (session_id.empty()) {
-        const auto opened = cli.execute(
-            "open --path " + eda_fixer::shell_quote(args.project));
+        const auto opened =
+            cli.execute({"open", "--path", args.project});
         if (!opened.ok || !opened.body.contains("value") ||
             !opened.body["value"].is_object()) {
             std::cerr << opened.raw << '\n';

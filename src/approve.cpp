@@ -173,6 +173,12 @@ int main(int argc, char** argv) {
         (*selected)["selectedAction"] = args.action;
         if (args.action == "connect_pin") {
             (*selected)["targetNet"] = args.target_net;
+            if (plan.contains("netImpacts") &&
+                plan["netImpacts"].is_object() &&
+                plan["netImpacts"].contains(args.target_net)) {
+                (*selected)["impact"] =
+                    plan["netImpacts"][args.target_net];
+            }
         } else if (args.action == "set_property") {
             (*selected)["property"] = args.property;
             (*selected)["propertyValue"] = args.value;
@@ -183,6 +189,8 @@ int main(int argc, char** argv) {
             {"approvalId", approval_id()},
             {"action", args.action},
             {"targetNet", args.target_net},
+            {"impact",
+             selected->value("impact", json::object())},
             {"property", args.property},
             {"propertyValue", args.value},
             {"selectionSource", args.selection_source},

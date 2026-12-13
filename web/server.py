@@ -20,6 +20,8 @@ from urllib.parse import parse_qs, urlparse
 WEB_DIR = Path(__file__).resolve().parent
 REPO_ROOT = WEB_DIR.parent
 FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
+CONTEXT_BIN = REPO_ROOT / "build" / "context"
+DETECT_BIN = REPO_ROOT / "build" / "detect"
 
 
 def parse_json_output(text: str):
@@ -75,6 +77,38 @@ def run_fix(arguments: list[str], runs_root: str, timeout: int = 180):
         "stderr": stderr,
         "data": parse_json_output(stdout),
     }
+
+
+def run_binary(command: list[str], timeout: int = 300):
+    process = subprocess.Popen(
+        command,
+        cwd=str(REPO_ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            stdout, stderr = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+        stderr += f"\nCommand timed out after {timeout}s"
+    return {
+        "ok": process.returncode == 0,
+        "exitCode": process.returncode,
+        "command": command,
+        "stdout": stdout,
+        "stderr": stderr,
+        "data": parse_json_output(stdout),
+    }
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -187,6 +221,73 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
 
+            if parsed.path == "/api/detect":
+                project = str(payload.get("project", "")).strip()
+                if not project:
+                    raise ValueError("Project path is required")
+
+                context_args = [str(CONTEXT_BIN), "--project", project]
+                schematic = str(payload.get("schematic", "")).strip()
+                page = str(payload.get("page", "")).strip()
+                if schematic:
+                    context_args.extend(["--schematic", schematic])
+                if page:
+                    context_args.extend(["--page", page])
+
+                context_result = run_binary(context_args, timeout=180)
+                context_data = context_result.get("data")
+                if (
+                    not context_result.get("ok")
+                    or not isinstance(context_data, dict)
+                    or not context_data.get("ok")
+                ):
+                    self.send_json(context_result, 400)
+                    return
+
+                detect_args = [
+                    str(DETECT_BIN),
+                    "--session",
+                    str(context_data.get("sessionId", "")),
+                    "--project-id",
+                    str(context_data.get("projectId", "")),
+                    "--schematic",
+                    str(context_data.get("schematicName", "")),
+                    "--page",
+                    str(context_data.get("pageName", "")),
+                ]
+                detect_result = run_binary(detect_args, timeout=300)
+                detect_data = detect_result.get("data")
+                if not isinstance(detect_data, dict):
+                    self.send_json(detect_result, 400)
+                    return
+
+                status_map = {
+                    "auto": "ready_for_auto",
+                    "confirm": "awaiting_approval",
+                    "suggest": "suggestion_only",
+                    "refuse": "blocked",
+                }
+                actions = []
+                for index, issue in enumerate(detect_data.get("issues", []), 1):
+                    action = dict(issue)
+                    policy = issue.get("policy", {})
+                    level = str(policy.get("level", "refuse"))
+                    action["issueId"] = f"检测-{index}"
+                    action["riskLevel"] = level
+                    action["status"] = status_map.get(level, "blocked")
+                    action["allowedActions"] = []
+                    action["requiresHumanApproval"] = True
+                    action["autoRepairable"] = False
+                    action["selectedAction"] = None
+                    actions.append(action)
+
+                detect_data["planActions"] = actions
+                detect_data["detectOnly"] = True
+                detect_result["data"] = detect_data
+                detect_result["ok"] = bool(detect_data.get("ok"))
+                self.send_json(detect_result)
+                return
+
             if parsed.path == "/api/plan":
                 project = str(payload.get("project", "")).strip()
                 if not project:
@@ -199,7 +300,33 @@ class Handler(BaseHTTPRequestHandler):
                 if page:
                     args.extend(["--page", page])
                 runs_root = str(payload.get("runsRoot", self.runs_root))
-                self.send_json(run_fix(args, runs_root))
+                result = run_fix(args, runs_root)
+                data = result.get("data")
+                if isinstance(data, dict) and data.get("runDirectory"):
+                    run_dir = Path(data["runDirectory"])
+                    state_path = run_dir / "run-state.json"
+                    if state_path.exists():
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        plan_name = state.get("planArtifact", "round-1-plan.json")
+                        plan_path = run_dir / plan_name
+                        if plan_path.exists():
+                            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                            data["planActions"] = plan.get("actions", [])
+                            data["netImpacts"] = plan.get("netImpacts", {})
+                detect_name = state.get(
+                    "detectArtifact", "round-1-detect.json"
+                )
+                detect_path = run_dir / detect_name
+                if detect_path.exists():
+                    detect = json.loads(
+                        detect_path.read_text(encoding="utf-8")
+                    )
+                    data["designReport"] = detect.get("design", {})
+                    data["pcbReport"] = detect.get("pcb", {})
+                    data["ignoredDiagnostics"] = detect.get(
+                        "ignoredDiagnostics", []
+                    )
+                self.send_json(result)
                 return
 
             if parsed.path == "/api/execute":
