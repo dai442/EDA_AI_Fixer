@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(EDA_AI_Fixer LANGUAGES CXX)
 
+include(CTest)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -115,4 +118,34 @@ add_executable(fix src/fix.cpp)
 target_include_directories(
   fix
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_executable(test_policy tests/test_policy.cpp src/policy.cpp)
+target_include_directories(test_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_test(NAME policy_gate COMMAND test_policy)
+add_test(
+  NAME plan_net_impact
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_plan_net_impact.py
+          $<TARGET_FILE:plan>
+)
+
+
+add_test(
+  NAME snapshot_project_file
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_snapshot_project_file.py
+          $<TARGET_FILE:snapshot>
+)
+add_test(
+  NAME circuit_breaker
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_circuit_breaker.py
+          $<TARGET_FILE:safe_run>
+)
+add_test(
+  NAME web_localization
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_localization.py
 )

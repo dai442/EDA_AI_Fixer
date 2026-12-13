@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+text = (root / "web/index.html").read_text(encoding="utf-8")
+
+required = [
+    "MULTIPLE_OUTPUT_DRIVERS: \"多输出驱动冲突\"",
+    "PULL_DIRECTION_CONFLICT: \"上拉与下拉配置冲突\"",
+    "VIA_CLEARANCE_CONFLICT: \"不同网络过孔间距不足\"",
+    "DFM_VIA_IN_PAD: \"盘中孔工艺提示\"",
+    "POWER_TRACE_TOO_NARROW: \"供电主干线过细\"",
+    "PCB_DECOUPLING_TOO_FAR: \"去耦电容距离芯片过远\"",
+    "DFM_BLIND_VIA: \"盲埋孔工艺成本提示\"",
+    "function localizedKey(key)",
+    "Object.assign(evidenceLabels",
+    "仅检测（只读）",
+]
+
+for value in required:
+    assert value in text, f"missing localization marker: {value}"
+
+evidence_decl = text.index("const evidenceLabels = {")
+evidence_assign = text.index("Object.assign(evidenceLabels")
+assert evidence_decl < evidence_assign, "evidenceLabels assigned before declaration"
+
+print("web localization tests passed")
