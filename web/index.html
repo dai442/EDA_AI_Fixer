@@ -348,6 +348,13 @@ Object.assign(codeLabels, {
   NETOBJECTONGRID: "网络对象栅格对齐检查",
 });
 
+Object.assign(codeLabels, {
+  POWER_TRACE_TOO_NARROW: "供电主干线过细",
+  PCB_DECOUPLING_TOO_FAR: "去耦电容距离芯片过远",
+  DFM_BLIND_VIA: "盲埋孔工艺成本提示",
+  PCB_ORPHAN_COMPONENT: "PCB 存在原理图没有的封装",
+});
+
 const actionLabels = {
   rename_designator: "自动整理位号",
   connect_pin: "连接到已有网络",
@@ -466,6 +473,13 @@ const localizedEvidenceLabels = {
   sampledBoundaryPointCount: "覆铜边界采样点数",
 };
 
+Object.assign(issueExplanations, {
+  POWER_TRACE_TOO_NARROW: "电源网络走线宽度小于 0.2mm，可能存在压降、发热或大电流烧断风险。",
+  PCB_DECOUPLING_TOO_FAR: "去耦电容与芯片电源焊盘的 PCB 实际距离超过配置阈值。",
+  DFM_BLIND_VIA: "检测到盲孔或埋孔，需要额外的跨层制造工艺。",
+  PCB_ORPHAN_COMPONENT: "PCB 中存在原理图没有对应位号的封装。",
+});
+
 const actionExplanations = {
   connect_pin: "把这个引脚连接到工程中已经存在的网络。",
   set_no_connect: "确认该引脚本来就应当不连接，并放置 NC 标记。",
@@ -492,6 +506,17 @@ const evidenceLabels = {
 
 Object.assign(evidenceLabels, localizedEvidenceLabels);
 
+Object.assign(evidenceLabels, {
+  consumer: "受影响器件",
+  consumerName: "受影响器件名称",
+  consumerPin: "受影响电源焊盘",
+  nearestCapacitor: "最近去耦电容",
+  nearestCapacitorPin: "最近电容焊盘",
+  distanceMm: "实际距离（毫米）",
+  radiusMm: "允许距离（毫米）",
+  blindViaName: "盲埋孔规则名称",
+});
+
 const recommendationLabels = {
   MISSING_DECOUPLING: "建议确认电源需求后评估是否增加 100nF 去耦电容；系统不会自动添加器件。",
 };
@@ -508,6 +533,13 @@ Object.assign(recommendationLabels, {
   COPPER_BOARD_EDGE_CLEARANCE: "请检查铜箔、焊盘或过孔与板框之间的安全距离。",
 });
 
+Object.assign(recommendationLabels, {
+  POWER_TRACE_TOO_NARROW: "请确认该电源网络电流，必要时加宽走线或增加铺铜。",
+  PCB_DECOUPLING_TOO_FAR: "建议将去耦电容靠近芯片电源引脚，缩短回流路径。",
+  DFM_BLIND_VIA: "请确认盲埋孔是否必要，并向板厂确认工艺能力和报价。",
+  PCB_ORPHAN_COMPONENT: "请确认该封装是否为机械件、测试点或有意保留的无装配器件。",
+});
+
 function labelOf(map, value) {
   return map[value] || "操作";
 }
@@ -519,6 +551,7 @@ function sourceLabel(value) {
     component: "元件属性检查",
     schematic: "原理图电气检查",
     "pcb-dfm": "电路板制造工艺检查",
+    "pcb-cross-stage": "原理图与 PCB 一致性检查",
     pcb: "电路板设计检查",
   }[value] || "其他检查";
 }
@@ -815,7 +848,11 @@ function appendSafetyPanels(host, data) {
       [
         `高成本工艺提示：${dfmCount} 项`,
         `小于 0.15mm 的走线：${thinCount} 条`,
+        `供电主干线过细：${Number(pcb.powerTraceTooNarrowCount || 0)} 条`,
+        `去耦电容距离过远：${Number(pcb.pcbDecouplingTooFarCount || 0)} 处`,
+        `盲埋孔：${Number(pcb.blindViaCount || 0)} 个`,
         `盘中孔：${viaPadCount} 处`,
+        `原理图/PCB 一致性冲突：${Number(pcb.crossStageDiagnostics || 0)} 项`,
         "成本影响：需要结合板厂工艺与报价确认，系统不会虚构节省金额。",
       ],
       "#f79009"
@@ -926,16 +963,39 @@ function renderIssues(result) {
         impactBox.style.display = "none";
         return;
       }
-      const names = (impact.components || [])
-        .map(item => item.designator)
-        .filter(Boolean)
-        .join("、");
+
+      const names = (impact.designators ||
+        impact.components?.map(item => item.designator) || [])
+        .filter(Boolean);
+      const shown = names.slice(0, 20).join("、");
+      const more = names.length > 20 ? `等 ${names.length} 个元件` : "";
+      const netType = {
+        power: "电源网络",
+        ground: "地网络",
+        signal: "信号网络",
+      }[impact.netType] || "网络";
+      const counts = [
+        impact.powerPinCount ? `电源引脚 ${impact.powerPinCount}` : "",
+        impact.groundPinCount ? `地引脚 ${impact.groundPinCount}` : "",
+        impact.outputPinCount ? `输出引脚 ${impact.outputPinCount}` : "",
+        impact.inputPinCount ? `输入引脚 ${impact.inputPinCount}` : "",
+        impact.unknownPinCount ? `未定义类型引脚 ${impact.unknownPinCount}` : "",
+      ].filter(Boolean).join("、");
+
+      const highRisk = impact.severity === "high";
       impactBox.style.display = "block";
+      impactBox.style.borderLeft = highRisk
+        ? "5px solid #d92d20"
+        : "5px solid #f79009";
+      impactBox.style.background = highRisk ? "#fef3f2" : "#fffaeb";
+      impactBox.style.color = highRisk ? "#912018" : "#7a2e0e";
+      impactBox.style.padding = "12px 14px";
       impactBox.textContent =
-        `全局影响：修改网络 ${net || impact.net} 将影响 ` +
-        `${impact.componentCount} 个元件` +
-        `${names ? `（${names}）` : ""}。` +
-        "系统建议把这些器件作为一个整体评审。";
+        `⚠ 全局影响警告：修改${netType} ${net || impact.net}，` +
+        `将影响 ${impact.componentCount} 个元件、${impact.pinCount} 个引脚。` +
+        `${counts ? `其中${counts}。` : ""}` +
+        `${shown ? `涉及位号：${shown}${more}。` : ""}` +
+        "请把它们作为一个整体评审，并确认电源、地和信号电平匹配。";
     };
     renderImpact(issue.net || issue.targetNet || "");
 
@@ -1101,7 +1161,29 @@ function renderIssues(result) {
         return;
       }
       const actionName = labelOf(actionLabels, action);
-      if (!confirm(`确定执行“${actionName}”吗？系统会修改工程，但失败时会自动回滚。`)) {
+      const executionNet = action === "connect_pin"
+        ? selection.targetNet
+        : (issue.net || "");
+      const executionImpact =
+        (executionNet && data.netImpacts?.[executionNet]) ||
+        issue.impact;
+      const impactText = executionImpact?.available
+        ? `\n\n全局影响：${executionNet} 上有 ` +
+          `${executionImpact.componentCount} 个元件、` +
+          `${executionImpact.pinCount} 个引脚。`
+        : "";
+      if (!confirm(
+        `确定执行“${actionName}”吗？${impactText}\n\n` +
+        "系统会修改工程，但失败时会自动回滚。"
+      )) {
+        return;
+      }
+      if (executionImpact?.severity === "high" &&
+          !confirm(
+            "该网络被判定为高风险全局影响网络。\n" +
+            "请再次确认已检查所有受影响元件的电源和信号电平。\n" +
+            "继续执行吗？"
+          )) {
         return;
       }
       try {

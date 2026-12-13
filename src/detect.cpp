@@ -1466,12 +1466,35 @@ int main(int argc, char** argv) {
         }
     }
 
+    double pcb_decoupling_radius_mm = 5.0;
+    if (const char* raw_radius =
+            std::getenv("EDA_DECOUPLING_RADIUS_MM")) {
+        char* radius_end = nullptr;
+        const double parsed_radius =
+            std::strtod(raw_radius, &radius_end);
+        if (radius_end != raw_radius &&
+            parsed_radius >= 5.0 && parsed_radius <= 10.0) {
+            pcb_decoupling_radius_mm = parsed_radius;
+        }
+    }
+
+    json schematic_designators = json::array();
+    for (const json& component : components) {
+        const std::string designator =
+            component.value("designator", std::string{});
+        if (!designator.empty()) {
+            schematic_designators.push_back(designator);
+        }
+    }
+
     const json pcb_identity = {
         {"schematicName", args.schematic},
         {"pageName", args.page},
         {"viaClearanceMm", via_clearance_mm},
         {"planeClearanceMm", via_clearance_mm},
         {"boardEdgeClearanceMm", via_clearance_mm},
+        {"decouplingRadiusMm", pcb_decoupling_radius_mm},
+        {"schematicDesignators", schematic_designators},
     };
     const std::string pcb_code =
         "const identity = " + pcb_identity.dump() + "; "
@@ -1496,6 +1519,10 @@ int main(int argc, char** argv) {
         "const dfmMap = {}; "
         "let viaInPadCount = 0; "
         "let thinTraceCount = 0; "
+        "let powerTraceTooNarrowCount = 0; "
+        "let pcbDecouplingTooFarCount = 0; "
+        "let blindViaCount = 0; "
+        "const pcbOrphanComponents = []; "
         "let pouredEdgeCheckSkipped = 0; "
         "const edgeCopperSurfaces = []; "
         "if (pcb && pcb.uuid) { "
@@ -1516,8 +1543,18 @@ int main(int argc, char** argv) {
         "      x: v.getState_X(), "
         "      y: v.getState_Y(), "
         "      diameterMil: v.getState_Diameter(), "
-        "      blindViaName: v.getState_DesignRuleBlindViaName() "
+        "      blindViaName: v.getState_DesignRuleBlindViaName(), "
+        "      viaType: v.getState_ViaType() "
         "    })); "
+        "    for (const via of vias) { "
+        "      if (via.viaType !== 1) continue; "
+        "      blindViaCount += 1; "
+        "      dfmMap['blind|' + via.primitiveId] = { "
+        "        kind: 'BlindVia', primitiveId: via.primitiveId, "
+        "        net: via.net, layer: via.viaType, "
+        "        blindViaName: via.blindViaName "
+        "      }; "
+        "    } "
         "  } "
         "} "
         "const findings = []; "
@@ -1675,6 +1712,25 @@ int main(int argc, char** argv) {
         "            requiredMinWidthMm: 0.15 "
         "          }; "
         "        } "
+        "        const upperNet = net.toUpperCase(); "
+        "        const isPowerNet = "
+        "          upperNet.includes('VCC') || "
+        "          upperNet.includes('VDD') || "
+        "          upperNet.includes('VIN') || "
+        "          upperNet.includes('VBAT') || "
+        "          upperNet.includes('VBUS') || "
+        "          /^[0-9]+V[0-9]+/.test(upperNet); "
+        "        if (isPowerNet && width < 7.874) { "
+        "          powerTraceTooNarrowCount += 1; "
+        "          dfmMap['power-thin|' + "
+        "            line.getState_PrimitiveId()] = { "
+        "            kind: 'PowerTraceTooNarrow', "
+        "            primitiveId: line.getState_PrimitiveId(), "
+        "            net, layer: line.getState_Layer(), "
+        "            widthMil: width, widthMm: width * 0.0254, "
+        "            requiredMinWidthMm: 0.2 "
+        "          }; "
+        "        } "
         "        const x1 = line.getState_StartX(); "
         "        const y1 = line.getState_StartY(); "
         "        const x2 = line.getState_EndX(); "
@@ -1703,6 +1759,130 @@ int main(int argc, char** argv) {
         "        : (padResult && Array.isArray(padResult.value) "
         "            ? padResult.value : []); "
         "      padCount = padList.length; "
+        "      const pcbComponentResult = await "
+        "        eda.pcb_PrimitiveComponent.getAll(); "
+        "      const pcbComponentList = "
+        "        Array.isArray(pcbComponentResult) "
+        "          ? pcbComponentResult "
+        "          : (pcbComponentResult && "
+        "             Array.isArray(pcbComponentResult.value) "
+        "              ? pcbComponentResult.value : []); "
+        "      const padPositionById = {}; "
+        "      for (const pad of padList) { "
+        "        padPositionById[pad.getState_PrimitiveId()] = { "
+        "          x: pad.getState_X(), y: pad.getState_Y() "
+        "        }; "
+        "      } "
+        "      const isPowerNetName = raw => { "
+        "        const name = String(raw || '').toUpperCase(); "
+        "        return name.includes('VCC') || name.includes('VDD') || "
+        "          name.includes('VIN') || name.includes('VBAT') || "
+        "          name.includes('VBUS') || /^[0-9]+V[0-9]+/.test(name); "
+        "      }; "
+        "      const isGroundNetName = raw => { "
+        "        const name = String(raw || '').toUpperCase(); "
+        "        return name === '0V' || name.includes('GND'); "
+        "      }; "
+        "      const schematicDesignatorSet = "
+        "        new Set(identity.schematicDesignators || []); "
+        "      const capacitors = []; "
+        "      const powerConsumers = []; "
+        "      for (const component of pcbComponentList) { "
+        "        const designator = component.getState_Designator "
+        "          ? component.getState_Designator() : ''; "
+        "        if (!designator) continue; "
+        "        if (!schematicDesignatorSet.has(designator)) { "
+        "          pcbOrphanComponents.push({ "
+        "            designator, "
+        "            componentName: component.getState_Name "
+        "              ? component.getState_Name() : '', "
+        "            xMil: component.getState_X(), "
+        "            yMil: component.getState_Y() "
+        "          }); "
+        "        } "
+        "        const componentName = component.getState_Name "
+        "          ? component.getState_Name() : ''; "
+        "        const componentX = component.getState_X(); "
+        "        const componentY = component.getState_Y(); "
+        "        const componentPads = "
+        "          (component.getState_Pads ? "
+        "            component.getState_Pads() : []) || []; "
+        "        const pads = componentPads.map(pad => { "
+        "          const position = padPositionById[pad.primitiveId]; "
+        "          return { "
+        "            padNumber: pad.padNumber, net: pad.net, "
+        "            x: position ? position.x : componentX, "
+        "            y: position ? position.y : componentY "
+        "          }; "
+        "        }); "
+        "        const powerPads = pads.filter("
+        "          pad => isPowerNetName(pad.net)); "
+        "        const hasGround = pads.some("
+        "          pad => isGroundNetName(pad.net)); "
+        "        const lowerName = String(componentName || '').toLowerCase(); "
+        "        const isCapacitor = /^C/i.test(designator) || "
+        "          lowerName.includes('capacitor') || "
+        "          lowerName.includes('cap_'); "
+        "        if (isCapacitor && powerPads.length && hasGround) { "
+        "          capacitors.push({ "
+        "            designator, componentName, powerPads "
+        "          }); "
+        "        } "
+        "        if (powerPads.length && "
+        "            (/^(U|IC)/i.test(designator) || "
+        "             lowerName.includes('esp32') || "
+        "             lowerName.includes('stm32'))) { "
+        "          powerConsumers.push({ "
+        "            designator, componentName, powerPads "
+        "          }); "
+        "        } "
+        "      } "
+        "      const radiusMil = identity.decouplingRadiusMm / 0.0254; "
+        "      for (const consumer of powerConsumers) { "
+        "        const nets = [...new Set("
+        "          consumer.powerPads.map(pad => pad.net))]; "
+        "        for (const net of nets) { "
+        "          const capsForNet = capacitors.filter(cap => "
+        "            cap.powerPads.some(pad => pad.net === net)); "
+        "          if (!capsForNet.length) continue; "
+        "          let nearest = Infinity; "
+        "          let nearestCap = null; "
+        "          let nearestConsumerPad = null; "
+        "          for (const pad of consumer.powerPads.filter("
+        "              item => item.net === net)) { "
+        "            for (const cap of capsForNet) { "
+        "              for (const capPad of cap.powerPads.filter("
+        "                  item => item.net === net)) { "
+        "                const distance = Math.hypot("
+        "                  pad.x - capPad.x, pad.y - capPad.y); "
+        "                if (distance < nearest) { "
+        "                  nearest = distance; "
+        "                  nearestCap = cap; "
+        "                  nearestConsumerPad = pad; "
+        "                } "
+        "              } "
+        "            } "
+        "          } "
+        "          if (!Number.isFinite(nearest) || "
+        "              nearest <= radiusMil) continue; "
+        "          pcbDecouplingTooFarCount += 1; "
+        "          const key = 'pcb-decouple|' + consumer.designator + "
+        "            '|' + net; "
+        "          dfmMap[key] = { "
+        "            kind: 'PcbDecouplingTooFar', "
+        "            net, consumer: consumer.designator, "
+        "            consumerName: consumer.componentName, "
+        "            consumerPin: nearestConsumerPad.padNumber, "
+        "            nearestCapacitor: nearestCap.designator, "
+        "            nearestCapacitorPin: "
+        "              nearestCap.powerPads.find("
+        "                pad => pad.net === net).padNumber, "
+        "            distanceMm: nearest * 0.0254, "
+        "            radiusMm: identity.decouplingRadiusMm, "
+        "            coordinateUnit: 'mil' "
+        "          }; "
+        "        } "
+        "      } "
         "      for (const pad of padList) { "
         "        if (pad.getState_Metallization && "
         "            !pad.getState_Metallization()) continue; "
@@ -1822,7 +2002,9 @@ int main(int argc, char** argv) {
         "  pouredCopperSurfaceCount: edgeCopperSurfaces.length, "
         "  pouredEdgeCheckSkipped, "
         "  dfmFindings: Object.values(dfmMap), "
-        "  thinTraceCount, viaInPadCount };";
+        "  thinTraceCount, powerTraceTooNarrowCount, "
+        "  pcbDecouplingTooFarCount, viaInPadCount, "
+        "  blindViaCount, pcbOrphanComponents };";
 
     std::size_t pcb_diagnostic_count = 0;
     json pcb_report = {
@@ -1847,6 +2029,11 @@ int main(int argc, char** argv) {
         {"pouredEdgeCheckSkipped", 0},
         {"dfmDiagnostics", 0},
         {"thinTraceCount", 0},
+        {"powerTraceTooNarrowCount", 0},
+        {"pcbDecouplingTooFarCount", 0},
+        {"blindViaCount", 0},
+        {"crossStageDiagnostics", 0},
+        {"pcbOrphanComponents", json::array()},
         {"viaInPadCount", 0},
         {"dfmCostImpact", "requires_quote"},
         {"boardEdgeDiagnostics", 0},
@@ -1856,6 +2043,8 @@ int main(int argc, char** argv) {
     json plane_findings = json::array();
     json board_edge_findings = json::array();
     json dfm_findings = json::array();
+    json orphan_findings = json::array();
+    std::size_t cross_stage_diagnostic_count = 0;
     std::size_t dfm_diagnostic_count = 0;
     std::size_t board_edge_diagnostic_count = 0;
     std::size_t plane_diagnostic_count = 0;
@@ -1874,6 +2063,14 @@ int main(int argc, char** argv) {
             data.value("dfmFindings", json::array());
         pcb_report["thinTraceCount"] =
             data.value("thinTraceCount", 0);
+        pcb_report["powerTraceTooNarrowCount"] =
+            data.value("powerTraceTooNarrowCount", 0);
+        pcb_report["pcbDecouplingTooFarCount"] =
+            data.value("pcbDecouplingTooFarCount", 0);
+        pcb_report["blindViaCount"] =
+            data.value("blindViaCount", 0);
+        orphan_findings =
+            data.value("pcbOrphanComponents", json::array());
         pcb_report["viaInPadCount"] =
             data.value("viaInPadCount", 0);
 
@@ -2055,15 +2252,31 @@ int main(int argc, char** argv) {
     for (const json& finding : dfm_findings) {
         const std::string kind =
             semantic_string(finding, "kind");
-        const std::string code =
-            kind == "ViaInPad" ? "DFM_VIA_IN_PAD"
-                               : "DFM_THIN_TRACE";
-        const std::string message =
-            kind == "ViaInPad"
-                ? "Via is placed inside pad copper, which may require "
-                  "special PCB process and higher cost"
-                : "Track width is below 0.15mm and may require a "
-                  "high-precision process";
+        std::string code = "DFM_THIN_TRACE";
+        std::string message =
+            "Track width is below 0.15mm and may require a "
+            "high-precision process";
+        if (kind == "ViaInPad") {
+            code = "DFM_VIA_IN_PAD";
+            message =
+                "Via is placed inside pad copper, which may require "
+                "special PCB process and higher cost";
+        } else if (kind == "PowerTraceTooNarrow") {
+            code = "POWER_TRACE_TOO_NARROW";
+            message =
+                "Power trace width is below 0.2mm and may cause "
+                "voltage drop or excessive heating";
+        } else if (kind == "PcbDecouplingTooFar") {
+            code = "PCB_DECOUPLING_TOO_FAR";
+            message =
+                "Decoupling capacitor is farther than the configured "
+                "distance from the powered component";
+        } else if (kind == "BlindVia") {
+            code = "DFM_BLIND_VIA";
+            message =
+                "Blind or buried via requires additional layer and "
+                "manufacturing processes";
+        }
         const std::string primitive_id =
             semantic_string(
                 finding,
@@ -2091,6 +2304,30 @@ int main(int argc, char** argv) {
         ++dfm_diagnostic_count;
     }
     pcb_report["dfmDiagnostics"] = dfm_diagnostic_count;
+
+    for (const json& finding : orphan_findings) {
+        const std::string designator =
+            semantic_string(finding, "designator");
+        json item = issue(
+            "PCB_ORPHAN_COMPONENT", "warning",
+            "PCB contains a footprint that is not present in the "
+            "schematic designator set", {});
+        item["source"] = "pcb-cross-stage";
+        item["designator"] = designator;
+        item["fingerprint"] =
+            semantic_fingerprint(
+                "PCB_ORPHAN_COMPONENT", "", {designator});
+        item["evidence"] = finding;
+        item["confidence"] = "high";
+        item["recommendation"] =
+            "Confirm whether this footprint is intentional, such as a "
+            "mechanical part, test point, or DNP component";
+        issues.push_back(std::move(item));
+        ++pcb_diagnostic_count;
+        ++cross_stage_diagnostic_count;
+    }
+    pcb_report["crossStageDiagnostics"] =
+        cross_stage_diagnostic_count;
 
     pcb_report["diagnostics"] = pcb_diagnostic_count;
 

@@ -91,7 +91,7 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
-    if (code == "DFM_VIA_IN_PAD" || code == "DFM_THIN_TRACE") {
+    if (code == "DFM_VIA_IN_PAD" || code == "DFM_THIN_TRACE" || code == "POWER_TRACE_TOO_NARROW" || code == "PCB_DECOUPLING_TOO_FAR" || code == "DFM_BLIND_VIA" || code == "PCB_ORPHAN_COMPONENT") {
         return {
             RiskLevel::Suggest,
             false,

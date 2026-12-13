@@ -120,6 +120,39 @@ json base_action(const json& issue, const std::string& issue_id,
     };
 }
 
+bool plan_is_ground_net(const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(
+        name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+    return name == "0V" ||
+           name.find("GND") != std::string::npos;
+}
+
+bool plan_is_power_net(const std::string& raw_name) {
+    std::string name = raw_name;
+    std::transform(
+        name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+    if (name.find("VCC") != std::string::npos ||
+        name.find("VDD") != std::string::npos ||
+        name.find("VIN") != std::string::npos ||
+        name.find("VBAT") != std::string::npos ||
+        name.find("VBUS") != std::string::npos) {
+        return true;
+    }
+    static const std::regex voltage_pattern(
+        R"(^\+?[0-9]+(\.[0-9]+)?V([0-9]+)?([_].*)?$)");
+    static const std::regex compact_voltage_pattern(
+        R"(^[0-9]+V[0-9]+([_].*)?$)");
+    return std::regex_match(name, voltage_pattern) ||
+           std::regex_match(name, compact_voltage_pattern);
+}
+
 json build_net_impact(const std::string& net,
                         const json& net_members) {
     json impact = {
@@ -127,6 +160,15 @@ json build_net_impact(const std::string& net,
         {"available", false},
         {"componentCount", 0},
         {"pinCount", 0},
+        {"powerPinCount", 0},
+        {"groundPinCount", 0},
+        {"inputPinCount", 0},
+        {"outputPinCount", 0},
+        {"unknownPinCount", 0},
+        {"netType", "unknown"},
+        {"severity", "low"},
+        {"requiresWholeNetReview", false},
+        {"designators", json::array()},
         {"components", json::array()},
     };
     if (net.empty() || !net_members.is_object() ||
@@ -137,12 +179,40 @@ json build_net_impact(const std::string& net,
 
     std::map<std::string, json> components;
     std::size_t pin_count = 0;
+    std::size_t power_count = 0;
+    std::size_t ground_count = 0;
+    std::size_t input_count = 0;
+    std::size_t output_count = 0;
+    std::size_t unknown_count = 0;
+
     for (const json& pin : net_members[net]) {
         const std::string designator =
             pin.value("designator", std::string{});
         if (designator.empty()) {
             continue;
         }
+
+        std::string pin_type =
+            pin.value("pinType", std::string{});
+        std::transform(
+            pin_type.begin(), pin_type.end(), pin_type.begin(),
+            [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+
+        if (pin_type == "power" ||
+            pin_type.find("power") != std::string::npos) {
+            ++power_count;
+        } else if (pin_type == "ground") {
+            ++ground_count;
+        } else if (pin_type == "output") {
+            ++output_count;
+        } else if (pin_type == "input" || pin_type == "in") {
+            ++input_count;
+        } else {
+            ++unknown_count;
+        }
+
         ++pin_count;
         auto found = components.find(designator);
         if (found == components.end()) {
@@ -156,19 +226,48 @@ json build_net_impact(const std::string& net,
         }
         found->second["pins"].push_back({
             {"pinNumber", pin.value("pinNumber", std::string{})},
-            {"pinType", pin.value("pinType", std::string{})},
+            {"pinType", pin_type},
         });
     }
 
+    json designators = json::array();
     impact["components"] = json::array();
     for (const auto& entry : components) {
+        designators.push_back(entry.first);
         impact["components"].push_back(entry.second);
     }
+
+    std::string net_type = "signal";
+    if (plan_is_ground_net(net) || ground_count > 0) {
+        net_type = "ground";
+    } else if (plan_is_power_net(net) || power_count > 0) {
+        net_type = "power";
+    }
+
+    std::string severity = "low";
+    if (net_type == "power" || net_type == "ground" ||
+        output_count >= 2) {
+        severity = "high";
+    } else if (components.size() >= 3) {
+        severity = "medium";
+    }
+
     impact["componentCount"] = components.size();
     impact["pinCount"] = pin_count;
+    impact["powerPinCount"] = power_count;
+    impact["groundPinCount"] = ground_count;
+    impact["inputPinCount"] = input_count;
+    impact["outputPinCount"] = output_count;
+    impact["unknownPinCount"] = unknown_count;
+    impact["netType"] = net_type;
+    impact["severity"] = severity;
+    impact["requiresWholeNetReview"] = components.size() > 1;
+    impact["designators"] = designators;
     impact["available"] = true;
     impact["warning"] =
-        "Changing this net can affect every listed component";
+        components.size() > 1
+            ? "修改该网络会影响列出的全部元件，必须整体评审"
+            : "修改该网络会影响当前元件，执行前需要确认";
     return impact;
 }
 
