@@ -1,5 +1,7 @@
 # EDA_AI_Fixer
 
+> **嘉立创比赛作品，禁止抄袭。**
+
 可验证、可回滚的嘉立创 EDA DRC/ERC 分级修复 Agent。
 
 EDA_AI_Fixer is a safety-oriented agent prototype for inspecting and repairing
