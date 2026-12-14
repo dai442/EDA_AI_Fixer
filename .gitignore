@@ -9,3 +9,6 @@ src/fixer
 src/test_api
 src/test_llm
 runs/
+models.json
+__pycache__/
+*.pyc
