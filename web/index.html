@@ -635,6 +635,21 @@ Object.assign(intentRecommendations, {
     "检查连接器电源焊盘的单过孔能否承载实际电流，并确认换层必要性。",
 });
 
+Object.assign(intentRecommendations, {
+  high_frequency_local_decoupling:
+    "检查最近的小容值电容能否更靠近芯片电源引脚，以缩短高频瞬态回流路径。",
+  local_bypass_decoupling:
+    "检查本地旁路电容的位置和回流路径，确认是否能有效覆盖芯片瞬态电流。",
+  bulk_or_transient_decoupling:
+    "检查储能型电容与负载瞬态需求，评估是否需要在更靠近负载处增加本地支撑。",
+  decoupling_requirement_unknown:
+    "电容参数不足，无法确定具体去耦用途；建议核对容值、型号和电源引脚需求。",
+  power_rail_decoupling_missing:
+    "检查该电源轨是否在其他位置已有等效去耦，否则应评估增加本地旁路电容。",
+  power_input_decoupling_or_bulk_missing:
+    "检查电源入口是否缺少输入滤波、储能和瞬态支撑电容。",
+});
+
 function labelOf(map, value) {
   return map[value] || "操作";
 }
@@ -682,6 +697,11 @@ Object.assign(valueLabels, {
 
 Object.assign(evidenceLabels, {
   componentClass: "父器件类别",
+  nearestCapacitorValue: "最近电容值",
+  nearestCapacitanceUf: "最近电容容值（uF）",
+  distanceMm: "实际距离（毫米）",
+  radiusMm: "检查半径（毫米）",
+  inputOrBatteryRail: "是否输入或电池电源轨",
 });
 
 const intentLabels = {
@@ -750,6 +770,29 @@ Object.assign(intentLabels, {
   thermal_transition: "散热换层",
   thermal_reinforcement: "散热加强",
   test_or_debug_connection: "测试或调试连接",
+});
+
+Object.assign(intentLabels, {
+  high_frequency_local_decoupling: "高频本地去耦",
+  local_bypass_decoupling: "本地旁路去耦",
+  bulk_or_transient_decoupling: "储能或瞬态支撑去耦",
+  decoupling_requirement_unknown: "去耦要求未确定",
+  power_rail_decoupling_missing: "电源轨缺少去耦",
+  power_input_decoupling_or_bulk_missing: "电源入口缺少去耦或储能",
+  high_frequency_bypass: "高频旁路",
+  local_transient_return: "局部瞬态回流",
+  shared_power_rail_bypass: "共享电源轨旁路",
+  local_bypass: "本地旁路",
+  transient_support: "瞬态支撑",
+  bulk_energy_storage: "储能",
+  load_transient_support: "负载瞬态支撑",
+  input_filter_capacitor: "输入滤波电容",
+  shared_rail_capacitor_elsewhere: "其他位置已有共享电容",
+  bulk_storage_on_other_rail: "其他电源轨已有储能",
+  no_local_decoupling_required: "可能不要求本地去耦",
+  input_filter_required: "可能需要输入滤波",
+  bulk_energy_storage_required: "可能需要储能电容",
+  shared_input_capacitor_elsewhere: "其他位置已有输入电容",
 });
 
 const confidenceLabels = {

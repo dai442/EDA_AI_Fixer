@@ -105,6 +105,24 @@ bool is_ground_net(const std::string& raw_name) {
     return name == "0V" || name.find("GND") != std::string::npos;
 }
 
+bool has_designator_prefix(
+    const std::string& designator,
+    const std::string& prefix) {
+    if (designator.size() <= prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (std::toupper(
+                static_cast<unsigned char>(designator[i])) !=
+            std::toupper(
+                static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return std::isdigit(
+        static_cast<unsigned char>(designator[prefix.size()])) != 0;
+}
+
 bool is_capacitor(const std::string& designator,
                   const std::string& device_name) {
     std::string text = designator + " " + device_name;
@@ -112,10 +130,9 @@ bool is_capacitor(const std::string& designator,
                    [](unsigned char ch) {
                        return static_cast<char>(std::tolower(ch));
                    });
-    return text.find("cap") != std::string::npos ||
-           text.find("capacitor") != std::string::npos ||
-           (!designator.empty() &&
-            (designator[0] == 'C' || designator[0] == 'c'));
+    return text.find("capacitor") != std::string::npos ||
+           text.find("cap_") != std::string::npos ||
+           has_designator_prefix(designator, "C");
 }
 
 bool is_resistor(const std::string& designator,
@@ -127,8 +144,7 @@ bool is_resistor(const std::string& designator,
             return static_cast<char>(std::tolower(ch));
         });
     return text.find("resistor") != std::string::npos ||
-           (!designator.empty() &&
-            (designator[0] == 'R' || designator[0] == 'r'));
+           has_designator_prefix(designator, "R");
 }
 
 bool property_is_true(const json& properties,
@@ -296,19 +312,19 @@ void annotate_via_in_pad_intent(json& item, const json& finding) {
     const bool capacitor_component =
         is_capacitor(designator, component_name);
     const bool active_component =
-        upper_designator.rfind("U", 0) == 0 ||
-        upper_designator.rfind("IC", 0) == 0 ||
-        upper_designator.rfind("Q", 0) == 0 ||
-        upper_designator.rfind("SW", 0) == 0 ||
+        has_designator_prefix(upper_designator, "U") ||
+        has_designator_prefix(upper_designator, "IC") ||
+        has_designator_prefix(upper_designator, "Q") ||
+        has_designator_prefix(upper_designator, "SW") ||
         lower_name.find("stm32") != std::string::npos ||
         lower_name.find("esp32") != std::string::npos ||
         lower_name.find("ch224") != std::string::npos ||
         lower_name.find("ch910") != std::string::npos;
     const bool connector_component =
-        upper_designator.rfind("CN", 0) == 0 ||
-        upper_designator.rfind("USB", 0) == 0 ||
-        upper_designator.rfind("J", 0) == 0 ||
-        upper_designator.rfind("XP", 0) == 0 ||
+        has_designator_prefix(upper_designator, "CN") ||
+        has_designator_prefix(upper_designator, "USB") ||
+        has_designator_prefix(upper_designator, "J") ||
+        has_designator_prefix(upper_designator, "XP") ||
         lower_name.find("connector") != std::string::npos ||
         lower_name.find("header") != std::string::npos;
 
@@ -320,9 +336,9 @@ void annotate_via_in_pad_intent(json& item, const json& finding) {
     } else if (connector_component) {
         component_class = "connector";
     } else if (
-        upper_designator.rfind("R", 0) == 0 ||
-        upper_designator.rfind("L", 0) == 0 ||
-        upper_designator.rfind("D", 0) == 0) {
+        has_designator_prefix(upper_designator, "R") ||
+        has_designator_prefix(upper_designator, "L") ||
+        has_designator_prefix(upper_designator, "D")) {
         component_class = "passive-device";
     }
 
@@ -526,9 +542,9 @@ void annotate_orphan_intent(json& item, const json& finding) {
     }
 
     const bool test_or_mechanical =
-        upper_designator.rfind("TP", 0) == 0 ||
-        upper_designator.rfind("MH", 0) == 0 ||
-        upper_designator.rfind("H", 0) == 0 ||
+        has_designator_prefix(upper_designator, "TP") ||
+        has_designator_prefix(upper_designator, "MH") ||
+        has_designator_prefix(upper_designator, "H") ||
         lower_name.find("mount") != std::string::npos ||
         lower_name.find("test point") != std::string::npos ||
         lower_name.find("testpoint") != std::string::npos;
@@ -594,6 +610,119 @@ void annotate_orphan_intent(json& item, const json& finding) {
         {"nets", nets},
         {"grounded", grounded},
         {"powered", powered},
+    };
+    item["manualReviewRequired"] = true;
+}
+
+double parse_capacitance_uf(const std::string& raw);
+
+void annotate_decoupling_placement_intent(
+    json& item, const json& evidence) {
+    double capacitance_uf =
+        evidence.value("nearestCapacitanceUf", -1.0);
+    if (capacitance_uf < 0.0) {
+        capacitance_uf = parse_capacitance_uf(
+            evidence.value("nearestCapacitorValue", std::string{}));
+    }
+
+    const double distance_mm =
+        evidence.value("distanceMm", -1.0);
+    const double radius_mm =
+        evidence.value("radiusMm", -1.0);
+
+    std::string intent = "decoupling_requirement_unknown";
+    std::string confidence = "low";
+    json alternatives = json::array();
+
+    if (capacitance_uf > 0.0 && capacitance_uf <= 0.12) {
+        intent = "high_frequency_local_decoupling";
+        confidence = "high";
+        alternatives = json::array({
+            "high_frequency_bypass",
+            "local_transient_return",
+            "shared_power_rail_bypass"});
+    } else if (capacitance_uf > 0.12 && capacitance_uf <= 1.2) {
+        intent = "local_bypass_decoupling";
+        confidence = "high";
+        alternatives = json::array({
+            "local_bypass",
+            "transient_support",
+            "shared_power_rail_bypass"});
+    } else if (capacitance_uf > 1.2 && capacitance_uf <= 20.0) {
+        intent = "bulk_or_transient_decoupling";
+        confidence = "medium";
+        alternatives = json::array({
+            "bulk_energy_storage",
+            "load_transient_support",
+            "input_filter_capacitor"});
+    }
+
+    item["category"] = "design-consistency";
+    item["inferredIntent"] = intent;
+    item["intentConfidence"] = confidence;
+    item["alternativeIntents"] = alternatives;
+    item["intentEvidence"] = {
+        {"nearestCapacitorValue",
+         evidence.value("nearestCapacitorValue", std::string{})},
+        {"nearestCapacitanceUf", capacitance_uf},
+        {"distanceMm", distance_mm},
+        {"radiusMm", radius_mm},
+        {"consumer",
+         evidence.value(
+             "consumer", item.value("designator", std::string{}))},
+        {"powerNet",
+         evidence.value(
+             "powerNet", evidence.value("net", std::string{}))},
+    };
+    item["manualReviewRequired"] = true;
+}
+
+void annotate_missing_decoupling_intent(json& item) {
+    const json evidence =
+        item.value("evidence", json::object());
+    const std::string power_net =
+        evidence.value("powerNet", std::string{});
+    const std::string upper_net = [&]() {
+        std::string value = power_net;
+        std::transform(
+            value.begin(), value.end(), value.begin(),
+            [](unsigned char ch) {
+                return static_cast<char>(std::toupper(ch));
+            });
+        return value;
+    }();
+
+    const bool input_or_battery_rail =
+        upper_net.find("VBUS") != std::string::npos ||
+        upper_net.find("VUSB") != std::string::npos ||
+        upper_net.find("VBAT") != std::string::npos ||
+        upper_net.find("VIN") != std::string::npos ||
+        upper_net.find("DCIN") != std::string::npos;
+
+    std::string intent = "power_rail_decoupling_missing";
+    json alternatives = json::array({
+        "shared_rail_capacitor_elsewhere",
+        "bulk_storage_on_other_rail",
+        "no_local_decoupling_required"});
+
+    if (input_or_battery_rail) {
+        intent = "power_input_decoupling_or_bulk_missing";
+        alternatives = json::array({
+            "input_filter_required",
+            "bulk_energy_storage_required",
+            "shared_input_capacitor_elsewhere"});
+    }
+
+    item["category"] = "design-consistency";
+    item["inferredIntent"] = intent;
+    item["intentConfidence"] = "medium";
+    item["alternativeIntents"] = alternatives;
+    item["intentEvidence"] = {
+        {"powerNet", power_net},
+        {"groundNets",
+         evidence.value("groundNets", json::array())},
+        {"capacitorBridgingPowerAndGround", false},
+        {"inputOrBatteryRail", input_or_battery_rail},
     };
     item["manualReviewRequired"] = true;
 }
@@ -1826,6 +1955,7 @@ int main(int argc, char** argv) {
                      string_set_to_json(ground_nets)},
                     {"capacitorBridgingPowerAndGround", false},
                 };
+                annotate_missing_decoupling_intent(missing);
                 missing["confidence"] = "medium";
                 missing["recommendation"] =
                     "Review whether a 100nF local decoupling capacitor is "
@@ -1939,6 +2069,8 @@ int main(int argc, char** argv) {
                         {"radiusMm", decoupling_radius_mm},
                         {"coordinateUnit", "10mil"},
                     };
+                    annotate_decoupling_placement_intent(
+                        finding, finding["evidence"]);
                     finding["confidence"] = "medium";
                     finding["recommendation"] =
                         "Review local decoupling placement; do not move "
@@ -2028,6 +2160,27 @@ int main(int argc, char** argv) {
         }
     }
 
+    json schematic_values = json::object();
+    for (const json& component : components) {
+        if (!component.is_object()) {
+            continue;
+        }
+        const std::string designator =
+            component.value("designator", std::string{});
+        if (designator.empty()) {
+            continue;
+        }
+        std::string value =
+            component.value("value", std::string{});
+        if (value.empty()) {
+            value =
+                component.value("componentName", std::string{});
+        }
+        if (!value.empty()) {
+            schematic_values[designator] = value;
+        }
+    }
+
     const json pcb_identity = {
         {"schematicName", args.schematic},
         {"pageName", args.page},
@@ -2037,6 +2190,7 @@ int main(int argc, char** argv) {
         {"decouplingRadiusMm", pcb_decoupling_radius_mm},
         {"diffPairSkewMil", diff_pair_skew_mil},
         {"schematicDesignators", schematic_designators},
+        {"schematicValues", schematic_values},
         {"pcbIndex", args.pcb_index},
     };
     const std::string pcb_code =
@@ -2557,16 +2711,19 @@ int main(int argc, char** argv) {
         "        const hasGround = pads.some("
         "          pad => isGroundNetName(pad.net)); "
         "        const lowerName = String(componentName || '').toLowerCase(); "
-        "        const isCapacitor = /^C/i.test(designator) || "
+        "        const isCapacitor = /^C\\d/i.test(designator) || "
         "          lowerName.includes('capacitor') || "
         "          lowerName.includes('cap_'); "
         "        if (isCapacitor && powerPads.length && hasGround) { "
+        "          const schematicValue = "
+        "            (identity.schematicValues || {})[designator] || ''; "
         "          capacitors.push({ "
-        "            designator, componentName, powerPads "
+        "            designator, componentName, "
+        "            schematicValue, powerPads "
         "          }); "
         "        } "
         "        if (powerPads.length && "
-        "            (/^(U|IC)/i.test(designator) || "
+        "            (/^(U\\d|IC\\d)/i.test(designator) || "
         "             lowerName.includes('esp32') || "
         "             lowerName.includes('stm32'))) { "
         "          powerConsumers.push({ "
@@ -2611,6 +2768,9 @@ int main(int argc, char** argv) {
         "            consumerName: consumer.componentName, "
         "            consumerPin: nearestConsumerPad.padNumber, "
         "            nearestCapacitor: nearestCap.designator, "
+        "            nearestCapacitorValue: "
+        "              nearestCap.schematicValue || "
+        "              nearestCap.componentName, "
         "            nearestCapacitorPin: "
         "              nearestCap.powerPads.find("
         "                pad => pad.net === net).padNumber, "
@@ -3123,6 +3283,8 @@ int main(int argc, char** argv) {
             kind == "ViaInPad" ? "medium" : "high";
         if (kind == "ViaInPad") {
             annotate_via_in_pad_intent(item, finding);
+        } else if (kind == "PcbDecouplingTooFar") {
+            annotate_decoupling_placement_intent(item, finding);
         }
         item["costImpact"] = "requires_quote";
         item["recommendation"] =
