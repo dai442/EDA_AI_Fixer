@@ -15,6 +15,7 @@
 #include "json.hpp"
 #include "policy.hpp"
 #include "rules_config.hpp"
+#include "device_semantics.hpp"
 
 namespace {
 
@@ -413,6 +414,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    json device_semantics = json::object();
+    const char* semantics_env = std::getenv("EDA_DEVICE_SEMANTICS");
+    const std::string semantics_file =
+        semantics_env == nullptr || *semantics_env == '\0'
+            ? "device-semantics.json" : semantics_env;
+    try {
+        device_semantics =
+            eda_fixer::load_device_semantics(semantics_file);
+    } catch (const std::exception& error) {
+        return fail(std::string("Device semantics failed: ") +
+                    error.what());
+    }
+
     json rules_config = json::object();
     const char* rules_file_env = std::getenv("EDA_RULES_FILE");
     const std::string rules_file =
@@ -551,31 +565,30 @@ int main(int argc, char** argv) {
         "  }); "
         "} ";
 
-    if (args.skip_drc) {
-        code += "return { components };";
-    } else {
-        code +=
-            "const schematics = "
-            "await eda.dmt_Schematic.getAllSchematicsInfo(); "
-            "const schematic = schematics.find("
-            "s => s.name === identity.schematicName); "
-            "const page = schematic && schematic.page.find("
-            "p => p.name === identity.pageName); "
-            "if (!page) return { stage: 'page', components, schematics }; "
-            "const tabId = await eda.dmt_EditorControl.openDocument("
-            "page.uuid); "
-            "const ready = tabId ? "
-            "await eda.dmt_EditorControl.waitForDocumentReady(tabId) : false; "
-            "const consistent = await "
-            "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
-            "const items = ready ? "
-            "await eda.sch_Drc.check(true, false, true) : []; "
-            "const netlistText = ready ? "
-            "await eda.sch_Netlist.getNetlist('JLCEDA') : ''; "
-            "return { components, drc: {"
-            "pageUuid: page.uuid, tabId, ready, consistent, items"
-            "}, netlistText };";
-    }
+    const std::string skip_drc_value =
+        args.skip_drc ? "true" : "false";
+    code +=
+        "const skipDrc = " + skip_drc_value + "; "
+        "const schematics = "
+        "await eda.dmt_Schematic.getAllSchematicsInfo(); "
+        "const schematic = schematics.find("
+        "s => s.name === identity.schematicName); "
+        "const page = schematic && schematic.page.find("
+        "p => p.name === identity.pageName); "
+        "if (!page) return { stage: 'page', components, schematics }; "
+        "const tabId = await eda.dmt_EditorControl.openDocument("
+        "page.uuid); "
+        "const ready = tabId ? "
+        "await eda.dmt_EditorControl.waitForDocumentReady(tabId) : false; "
+        "const consistent = await "
+        "eda.sch_Document.waitForAllDocsConsistent({timeoutMs:60000}); "
+        "const items = (!skipDrc && ready) ? "
+        "await eda.sch_Drc.check(true, false, true) : []; "
+        "const netlistText = ready ? "
+        "await eda.sch_Netlist.getNetlist('JLCEDA') : ''; "
+        "return { components, drc: {"
+        "pageUuid: page.uuid, tabId, ready, consistent, items"
+        "}, netlistText };";
 
     const eda_fixer::EdaCli cli(args.cli, args.session);
     const auto response = cli.invoke(code);
@@ -919,9 +932,17 @@ int main(int argc, char** argv) {
                         semantic_y = semantic_coordinate(physical, "y");
                         semantic_has_position = true;
                     }
+                    const std::string semantic_pin_name =
+                        semantic_string(pin, "name");
+                    const std::string configured_type =
+                        eda_fixer::lookup_device_pin_type(
+                            device_semantics, device_name,
+                            semantic_number, semantic_pin_name);
                     const std::string known_type =
-                        known_component_pin_type(
-                            device_name, semantic_number);
+                        configured_type.empty()
+                            ? known_component_pin_type(
+                                  device_name, semantic_number)
+                            : configured_type;
                     if (!known_type.empty()) {
                         semantic_type = known_type;
                     }
@@ -1257,7 +1278,9 @@ int main(int argc, char** argv) {
                     }
                     const std::string source_component =
                         semantic_string(pin, "componentName");
-                    if (semantic_component_power_source(
+                    if (eda_fixer::lookup_device_power_source(
+                            device_semantics, source_component) ||
+                        semantic_component_power_source(
                             source_component)) {
                         has_source = true;
                     }
