@@ -1,0 +1,16 @@
+{
+  "models": [
+    {
+      "name": "deepseek",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    {
+      "name": "local-openai",
+      "baseUrl": "http://127.0.0.1:8000",
+      "model": "local-model",
+      "apiKeyEnv": "LOCAL_LLM_API_KEY"
+    }
+  ]
+}
