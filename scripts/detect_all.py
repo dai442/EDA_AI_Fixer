@@ -104,8 +104,16 @@ def merge_detections(results):
     summary["issues"] = len(merged_issues)
     summary["pcbDiagnostics"] = aggregate.get("diagnostics", 0)
 
+    ignored_by_rules = []
+    ignored_by_design = []
+    for result in results:
+        ignored_by_rules.extend(result.get("ignoredByRuleConfig", []))
+        ignored_by_design.extend(result.get("ignoredDiagnostics", []))
+
     base["summary"] = summary
     base["issues"] = merged_issues
+    base["ignoredByRuleConfig"] = ignored_by_rules
+    base["ignoredDiagnostics"] = ignored_by_design
     base["pcb"] = aggregate
     base["pcbBoards"] = board_reports
     base["mode"] = "detect-all"

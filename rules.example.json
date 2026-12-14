@@ -1,0 +1,14 @@
+{
+  "ignore": [
+    {
+      "code": "PIN_NO_NET_NO_NC",
+      "designator": "U4",
+      "reason": "保留调试引脚"
+    },
+    {
+      "code": "DFM_VIA_IN_PAD",
+      "net": "GND",
+      "reason": "确认作为散热过孔阵列"
+    }
+  ]
+}

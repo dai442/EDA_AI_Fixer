@@ -47,6 +47,7 @@ add_executable(
   src/detect.cpp
   src/eda_api.cpp
   src/policy.cpp
+  src/rules_config.cpp
 )
 
 add_executable(
@@ -165,3 +166,8 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_merge.py
           ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )
+
+
+add_executable(test_rules_config tests/test_rules_config.cpp src/rules_config.cpp)
+target_include_directories(test_rules_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rules_config COMMAND test_rules_config)

@@ -837,8 +837,11 @@ function appendSafetyPanel(host, title, lines, accent) {
 }
 
 function appendSafetyPanels(host, data) {
-  const ignored = data.ignoredDiagnostics ||
-    data.designReport?.ignoredByDesignIntent || [];
+  const ignored = [
+    ...(data.ignoredDiagnostics || []),
+    ...(data.ignoredByRuleConfig || []),
+    ...(data.designReport?.ignoredByDesignIntent || []),
+  ];
   if (ignored.length) {
     appendSafetyPanel(
       host,

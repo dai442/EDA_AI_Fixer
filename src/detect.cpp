@@ -14,6 +14,7 @@
 #include "drc_fingerprint.hpp"
 #include "json.hpp"
 #include "policy.hpp"
+#include "rules_config.hpp"
 
 namespace {
 
@@ -410,6 +411,18 @@ int main(int argc, char** argv) {
         if (!parsed) {
             return fail("Missing value for " + option);
         }
+    }
+
+    json rules_config = json::object();
+    const char* rules_file_env = std::getenv("EDA_RULES_FILE");
+    const std::string rules_file =
+        rules_file_env == nullptr || *rules_file_env == '\0'
+            ? "rules.json" : rules_file_env;
+    try {
+        rules_config = eda_fixer::load_rules_config(rules_file);
+    } catch (const std::exception& error) {
+        return fail(std::string("Rules configuration failed: ") +
+                    error.what());
     }
 
     if (args.session.empty() || args.project_id.empty() ||
@@ -2502,6 +2515,27 @@ int main(int argc, char** argv) {
 
     pcb_report["diagnostics"] = pcb_diagnostic_count;
 
+    json ignored_by_rule_config = json::array();
+    if (!issues.empty()) {
+        const auto filtered = eda_fixer::filter_ignored_issues(
+            issues, rules_config, ignored_by_rule_config);
+        for (const json& ignored_item : ignored_by_rule_config) {
+            const std::string source =
+                ignored_item.value("source", std::string{});
+            if (source == "pcb" || source == "pcb-dfm" ||
+                source == "pcb-cross-stage") {
+                if (pcb_diagnostic_count > 0) --pcb_diagnostic_count;
+            } else if (design_diagnostic_count > 0) {
+                --design_diagnostic_count;
+            }
+        }
+        issues = filtered;
+        pcb_report["diagnostics"] = pcb_diagnostic_count;
+        if (design_report.is_object()) {
+            design_report["diagnostics"] = design_diagnostic_count;
+        }
+    }
+
     for (json& item : issues) {
         const eda_fixer::PolicyDecision decision =
             eda_fixer::classify_issue(
@@ -2532,6 +2566,7 @@ int main(int argc, char** argv) {
                      {"design", design_report},
                     {"ignoredDiagnostics", ignored_diagnostics},
                     {"pcb", pcb_report},
+                    {"ignoredByRuleConfig", ignored_by_rule_config},
                                  }).dump(2)
               << '\n';
 
