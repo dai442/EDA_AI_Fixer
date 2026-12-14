@@ -167,6 +167,74 @@ bool reserved_component(const json& properties) {
     return false;
 }
 
+std::string trim_identity_text(std::string value) {
+    const auto first = std::find_if(
+        value.begin(), value.end(),
+        [](unsigned char ch) { return !std::isspace(ch); });
+    value.erase(value.begin(), first);
+    const auto last = std::find_if(
+        value.rbegin(), value.rend(),
+        [](unsigned char ch) { return !std::isspace(ch); });
+    value.erase(last.base(), value.end());
+    return value;
+}
+
+bool meaningful_component_identity(const std::string& raw_value) {
+    const std::string value = trim_identity_text(raw_value);
+    if (value.empty()) {
+        return false;
+    }
+    std::string lower = value;
+    std::transform(
+        lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    static const std::set<std::string> placeholders = {
+        "-", "--", "?", "n/a", "na", "none", "null",
+        "undefined", "unknown", "value"};
+    if (placeholders.count(lower) != 0) {
+        return false;
+    }
+    if (lower.front() == '{' ||
+        (lower.front() == '=' && lower.find('{') != std::string::npos)) {
+        return false;
+    }
+    return true;
+}
+
+std::string property_identity_text(const json& properties,
+                                   const std::string& key) {
+    if (!properties.is_object() || !properties.contains(key)) {
+        return {};
+    }
+    const json& value = properties[key];
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (value.is_number() || value.is_boolean()) {
+        return value.dump();
+    }
+    return {};
+}
+
+bool has_component_identity(const std::string& component_name,
+                            const json& properties) {
+    if (meaningful_component_identity(component_name)) {
+        return true;
+    }
+    for (const char* key : {
+             "Device", "Name", "Manufacturer Part",
+             "LCSC Part Name", "Supplier Part",
+             "Resistance", "Capacitance"}) {
+        if (meaningful_component_identity(
+                property_identity_text(properties, key))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool intent_test_net(const std::string& raw_name) {
     std::string name = raw_name;
     std::transform(
@@ -642,11 +710,17 @@ int main(int argc, char** argv) {
                     item["componentName"].is_string()
                 ? item["componentName"].get<std::string>()
                 : std::string{};
+        const json properties =
+            item.contains("properties") &&
+                    item["properties"].is_object()
+                ? item["properties"]
+                : json::object();
+
         components.push_back({
             {"primitiveId", primitive_id},
             {"designator", designator},
             {"value", save_value},
-            {"properties", item.value("properties", json::object())},
+            {"properties", properties},
             {"componentName", component_name},
             {"availableComponents", item.value("availableComponents", json::object())},
             {"pins", item.value("pins", json::array())},
@@ -671,14 +745,22 @@ int main(int argc, char** argv) {
             designators[designator].push_back(primitive_id);
         }
 
-        if (value.empty()) {
+        if (value.empty() &&
+            !has_component_identity(component_name, properties)) {
             json missing_value = issue(
                 "MISSING_VALUE", "warning",
-                "Component has no Value property",
+                "Component has no Value or usable device identity",
                 {primitive_id}, designator);
             missing_value["fingerprint"] =
                 "rule=MISSING_VALUE|primitives=" + primitive_id;
             missing_value["source"] = "component";
+            missing_value["evidence"] = {
+                {"componentName", component_name},
+                {"device", property_identity_text(properties, "Device")},
+                {"manufacturerPart",
+                 property_identity_text(properties, "Manufacturer Part")},
+                {"valuePropertyPresent", properties.contains("Value")},
+            };
             issues.push_back(std::move(missing_value));
         }
     }
@@ -875,10 +957,14 @@ int main(int argc, char** argv) {
                 if (designator.empty()) {
                     continue;
                 }
-                value_by_designator[designator] =
-                    component.value("value", std::string{});
-                name_by_designator[designator] =
+                const std::string component_name =
                     component.value("componentName", std::string{});
+                const std::string explicit_value =
+                    component.value("value", std::string{});
+                name_by_designator[designator] = component_name;
+                value_by_designator[designator] =
+                    explicit_value.empty()
+                        ? component_name : explicit_value;
             }
 
             for (auto component_it = components_map.begin();

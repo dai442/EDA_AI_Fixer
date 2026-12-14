@@ -148,14 +148,32 @@ def main():
     if args.cli:
         detect_command += ["--cli", args.cli]
 
+    print("[detect-all] 正在检测第 1 块 PCB...", file=sys.stderr, flush=True)
     first = run_json(detect_command + ["--pcb-index", "0"], timeout=300)
     total = int(first.get("pcb", {}).get("pcbTotal", 0) or 0)
     results = [first]
+    print(
+        f"[detect-all] 第 1 块 PCB 完成，共 {total} 块",
+        file=sys.stderr,
+        flush=True,
+    )
     for index in range(1, total):
+        print(
+            f"[detect-all] 正在检测第 {index + 1}/{total} 块 PCB...",
+            file=sys.stderr,
+            flush=True,
+        )
         results.append(run_json(
             detect_command + ["--pcb-index", str(index)],
             timeout=300,
         ))
+        print(
+            f"[detect-all] 第 {index + 1}/{total} 块 PCB 完成",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    print("[detect-all] 正在合并检测结果...", file=sys.stderr, flush=True)
 
     print(json.dumps(
         merge_detections(results),
