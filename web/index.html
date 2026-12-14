@@ -611,7 +611,82 @@ const valueLabels = {
   "sampled-centerline": "走线中心线采样",
   "conservative-pad-bounds": "焊盘保守包围范围",
   "sampled-poured-boundary": "覆铜边界采样",
+  array: "过孔阵列",
+  single: "单过孔",
+  signal: "信号网络",
+  "no-net": "无网络",
 };
+
+const intentLabels = {
+  ground_thermal_or_current_array: "接地散热或载流通孔阵列",
+  ground_multi_via_array: "接地多过孔焊盘",
+  power_current_capacity_array: "电源载流阵列",
+  signal_via_array: "信号过孔阵列",
+  ground_single_via_connection: "接地单过孔连接",
+  power_single_via_connection: "电源单过孔连接",
+  signal_layer_transition: "信号换层盘中孔",
+  unassigned_via_in_pad: "无网络盘中孔",
+  mechanical_or_padless_part: "无焊盘机械或图形封装",
+  padless_mechanical_or_graphic_footprint: "无焊盘机械或图形封装",
+  test_point_or_mechanical_structure: "测试点或机械结构",
+  unconnected_or_unpopulated_footprint: "未连接或未装配封装",
+  ground_referenced_capacitor: "含地参考电容（去耦/储能/滤波）",
+  power_path_capacitor: "电源路径电容",
+  functional_component_not_in_schematic: "功能器件未匹配到原理图",
+  unmatched_electrical_footprint: "电气封装未匹配",
+  ground_stitching_array: "接地缝合阵列",
+  mechanical_or_thermal_reinforcement: "机械或散热加强",
+  ground_thermal_array: "接地散热阵列",
+  current_capacity_array: "载流能力阵列",
+  power_thermal_array: "电源散热阵列",
+  power_transition_array: "电源换层阵列",
+  signal_stitching_array: "信号缝合阵列",
+  escape_routing_array: "逃逸布线阵列",
+  local_return_path: "局部回流路径",
+  accidental_via_in_pad: "误放盘中孔",
+  local_power_transition: "局部电源换层",
+  escape_routing_via: "逃逸布线换层",
+  test_structure: "测试结构",
+  unfinished_routing: "未完成布线",
+  manufacturing_artifact: "制造或图形残留",
+  mounting_or_mechanical_part: "安装或机械器件",
+  unfinished_footprint: "未完成封装",
+  intentional_non_bom_part: "有意不装配器件",
+  DNP_or_reserved_part: "DNP 或保留器件",
+  mechanical_placeholder: "机械占位器件",
+  decoupling_capacitor: "去耦电容",
+  bulk_or_filter_capacitor: "储能或滤波电容",
+  layout_added_decoupling: "PCB 侧增加的去耦电容",
+  schematic_pcb_sync_missing: "原理图与 PCB 未同步",
+  pcb_variant_with_extra_component: "PCB 变体中额外器件",
+  board_variant: "板级变体",
+};
+
+const confidenceLabels = {
+  high: "高",
+  medium: "中",
+  low: "低",
+};
+
+const categoryLabels = {
+  "process-risk": "工艺风险",
+  "design-consistency": "设计一致性",
+};
+
+Object.assign(evidenceLabels, {
+  padDesignator: "父器件位号",
+  padNumber: "焊盘编号",
+  padComponentName: "父器件名称",
+  viaPattern: "过孔形态",
+  viaCount: "过孔数量",
+  netClass: "网络类别",
+  largePad: "是否为大焊盘",
+  grounded: "是否连接地网络",
+  powered: "是否连接电源网络",
+  nets: "涉及网络",
+  padCount: "焊盘数量",
+  netCount: "网络数量",
+});
 
 function localizedKey(key) {
   if (evidenceLabels[key]) return evidenceLabels[key];
@@ -664,6 +739,32 @@ function appendEvidence(card, issue) {
     for (const [key, value] of Object.entries(issue.evidence)) {
       addEvidenceRow(box, key, value);
     }
+  }
+  if (issue.category) {
+    addEvidenceRow(box, "问题类别",
+      categoryLabels[issue.category] || issue.category);
+  }
+  if (issue.inferredIntent) {
+    addEvidenceRow(box, "推定设计意图",
+      intentLabels[issue.inferredIntent] || issue.inferredIntent);
+  }
+  if (issue.intentConfidence) {
+    addEvidenceRow(box, "意图置信度",
+      confidenceLabels[issue.intentConfidence] || issue.intentConfidence);
+  }
+  if (issue.alternativeIntents?.length) {
+    addEvidenceRow(box, "其他可能意图",
+      issue.alternativeIntents
+        .map(value => intentLabels[value] || value)
+        .join("、"));
+  }
+  if (issue.intentEvidence &&
+      typeof issue.intentEvidence === "object") {
+    addEvidenceRow(box, "意图判断依据",
+      displayValue(issue.intentEvidence));
+  }
+  if (issue.manualReviewRequired) {
+    addEvidenceRow(box, "需要人工复核", "是");
   }
   if (issue.recommendation) {
     addEvidenceRow(box, "建议",
@@ -898,6 +999,15 @@ function appendSafetyPanels(host, data, issues = []) {
       total + Number(issue.evidence?.viaCount || 1),
     0
   ) || rawViaPadCount;
+  const viaArrayGroupCount = viaPadGroups.filter(
+    issue => issue.evidence?.viaPattern === "array"
+  ).length;
+  const viaSingleGroupCount = viaPadGroups.filter(
+    issue => issue.evidence?.viaPattern === "single"
+  ).length;
+  const viaNetClassCount = netClass => viaPadGroups.filter(
+    issue => issue.evidence?.netClass === netClass
+  ).length;
   if (dfmCount || thinCount || viaPadCount) {
     appendSafetyPanel(
       host,
@@ -909,6 +1019,8 @@ function appendSafetyPanels(host, data, issues = []) {
         `去耦电容距离过远：${Number(pcb.pcbDecouplingTooFarCount || 0)} 处`,
         `盲埋孔：${Number(pcb.blindViaCount || 0)} 个`,
         `盘中孔：${viaPadGroupCount} 个焊盘组（${viaPadCount} 个过孔）`,
+        `盘中孔形态：过孔阵列 ${viaArrayGroupCount} 组，单过孔 ${viaSingleGroupCount} 组`,
+        `盘中孔网络：GND ${viaNetClassCount("ground")} 组，电源 ${viaNetClassCount("power")} 组，信号 ${viaNetClassCount("signal")} 组，无网络 ${viaNetClassCount("no-net")} 组`,
         `原理图/PCB 一致性冲突：${Number(pcb.crossStageDiagnostics || 0)} 项`,
         `差分对长度差超限：${Number(pcb.diffPairDiagnostics || 0)} 对`,
         "成本影响：需要结合板厂工艺与报价确认，系统不会虚构节省金额。",

@@ -83,6 +83,7 @@ bool is_power_net(const std::string& raw_name) {
         name.find("VDD") != std::string::npos ||
         name.find("VIN") != std::string::npos ||
         name.find("VBAT") != std::string::npos ||
+        name.find("VBUS") != std::string::npos ||
         name.find("VUSB") != std::string::npos) {
         return true;
     }
@@ -233,6 +234,224 @@ bool has_component_identity(const std::string& component_name,
         }
     }
     return false;
+}
+
+std::string lowercase_ascii(std::string value) {
+    std::transform(
+        value.begin(), value.end(), value.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return value;
+}
+
+std::string net_class_code(const std::string& net) {
+    if (net.empty()) {
+        return "no-net";
+    }
+    if (is_ground_net(net)) {
+        return "ground";
+    }
+    if (is_power_net(net)) {
+        return "power";
+    }
+    return "signal";
+}
+
+void annotate_via_in_pad_intent(json& item, const json& finding) {
+    const int via_count = finding.value("viaCount", 1);
+    const std::string pattern =
+        finding.value("viaPattern", via_count > 1 ? "array" : "single");
+    const std::string net =
+        finding.value("padNet", std::string{});
+    const std::string net_class =
+        finding.value("netClass", net_class_code(net));
+
+    bool large_pad = false;
+    if (finding.contains("padShape") &&
+        finding["padShape"].is_array() &&
+        finding["padShape"].size() >= 3 &&
+        finding["padShape"][1].is_number() &&
+        finding["padShape"][2].is_number()) {
+        large_pad =
+            finding["padShape"][1].get<double>() >= 80.0 &&
+            finding["padShape"][2].get<double>() >= 80.0;
+    }
+
+    std::string intent = "unclassified_via_in_pad";
+    std::string confidence = "low";
+    json alternatives = json::array();
+
+    if (net_class == "ground" && via_count >= 2 && large_pad) {
+        intent = "ground_thermal_or_current_array";
+        confidence = "high";
+        alternatives = json::array({
+            "ground_stitching_array",
+            "mechanical_or_thermal_reinforcement"});
+    } else if (net_class == "ground" && via_count >= 2) {
+        intent = "ground_multi_via_array";
+        confidence = "medium";
+        alternatives = json::array({
+            "ground_thermal_array",
+            "current_capacity_array"});
+    } else if (net_class == "power" && via_count >= 2) {
+        intent = "power_current_capacity_array";
+        confidence = "medium";
+        alternatives = json::array({
+            "power_thermal_array",
+            "power_transition_array"});
+    } else if (net_class == "signal" && via_count >= 2) {
+        intent = "signal_via_array";
+        confidence = "low";
+        alternatives = json::array({
+            "signal_stitching_array",
+            "escape_routing_array"});
+    } else if (net_class == "ground") {
+        intent = "ground_single_via_connection";
+        confidence = "medium";
+        alternatives = json::array({
+            "local_return_path",
+            "accidental_via_in_pad"});
+    } else if (net_class == "power") {
+        intent = "power_single_via_connection";
+        confidence = "medium";
+        alternatives = json::array({
+            "local_power_transition",
+            "accidental_via_in_pad"});
+    } else if (net_class == "signal") {
+        intent = "signal_layer_transition";
+        confidence = "medium";
+        alternatives = json::array({
+            "escape_routing_via",
+            "accidental_via_in_pad"});
+    } else {
+        intent = "unassigned_via_in_pad";
+        confidence = "low";
+        alternatives = json::array({
+            "test_structure",
+            "unfinished_routing",
+            "manufacturing_artifact"});
+    }
+
+    item["category"] = "process-risk";
+    item["inferredIntent"] = intent;
+    item["intentConfidence"] = confidence;
+    item["alternativeIntents"] = alternatives;
+    item["intentEvidence"] = {
+        {"viaPattern", pattern},
+        {"viaCount", via_count},
+        {"net", net},
+        {"netClass", net_class},
+        {"largePad", large_pad},
+        {"padDesignator",
+         finding.value("padDesignator", std::string{})},
+        {"padNumber", finding.value("padNumber", std::string{})},
+        {"padShape", finding.value("padShape", json::array())},
+    };
+    item["manualReviewRequired"] = true;
+}
+
+void annotate_orphan_intent(json& item, const json& finding) {
+    const std::string designator =
+        finding.value("designator", std::string{});
+    const std::string component_name =
+        finding.value("componentName", std::string{});
+    const std::string lower_name = lowercase_ascii(component_name);
+    std::string upper_designator = designator;
+    std::transform(
+        upper_designator.begin(), upper_designator.end(),
+        upper_designator.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+
+    const int pad_count = finding.value("padCount", 0);
+    const int net_count = finding.value("netCount", 0);
+    const json nets =
+        finding.value("nets", json::array());
+
+    bool grounded = false;
+    bool powered = false;
+    for (const json& net : nets) {
+        if (!net.is_string()) {
+            continue;
+        }
+        const std::string net_name = net.get<std::string>();
+        grounded = grounded || is_ground_net(net_name);
+        powered = powered || is_power_net(net_name);
+    }
+
+    const bool test_or_mechanical =
+        upper_designator.rfind("TP", 0) == 0 ||
+        upper_designator.rfind("MH", 0) == 0 ||
+        upper_designator.rfind("H", 0) == 0 ||
+        lower_name.find("mount") != std::string::npos ||
+        lower_name.find("test point") != std::string::npos ||
+        lower_name.find("testpoint") != std::string::npos;
+
+    std::string intent = "unmatched_electrical_footprint";
+    std::string confidence = "medium";
+    json alternatives = json::array({
+        "schematic_pcb_sync_missing",
+        "board_variant"});
+
+    if (pad_count == 0) {
+        intent = "padless_mechanical_or_graphic_footprint";
+        confidence = "medium";
+        alternatives = json::array({
+            "mounting_or_mechanical_part",
+            "unfinished_footprint"});
+    } else if (test_or_mechanical) {
+        intent = "test_point_or_mechanical_structure";
+        confidence = "medium";
+        alternatives = json::array({
+            "intentional_non_bom_part",
+            "schematic_pcb_sync_missing"});
+    } else if (net_count == 0) {
+        intent = "unconnected_or_unpopulated_footprint";
+        confidence = "medium";
+        alternatives = json::array({
+            "DNP_or_reserved_part",
+            "mechanical_placeholder",
+            "schematic_pcb_sync_missing"});
+    } else if (is_capacitor(designator, component_name) && grounded) {
+        intent = "ground_referenced_capacitor";
+        confidence = "high";
+        alternatives = json::array({
+            "decoupling_capacitor",
+            "bulk_or_filter_capacitor",
+            "layout_added_decoupling",
+            "schematic_pcb_sync_missing",
+            "board_variant"});
+    } else if (is_capacitor(designator, component_name) && powered) {
+        intent = "power_path_capacitor";
+        confidence = "medium";
+        alternatives = json::array({
+            "bulk_or_filter_capacitor",
+            "schematic_pcb_sync_missing",
+            "board_variant"});
+    } else if (net_count >= 2) {
+        intent = "functional_component_not_in_schematic";
+        confidence = "high";
+        alternatives = json::array({
+            "schematic_pcb_sync_missing",
+            "pcb_variant_with_extra_component"});
+    }
+
+    item["category"] = "design-consistency";
+    item["inferredIntent"] = intent;
+    item["intentConfidence"] = confidence;
+    item["alternativeIntents"] = alternatives;
+    item["intentEvidence"] = {
+        {"designator", designator},
+        {"componentName", component_name},
+        {"padCount", pad_count},
+        {"netCount", net_count},
+        {"nets", nets},
+        {"grounded", grounded},
+        {"powered", powered},
+    };
+    item["manualReviewRequired"] = true;
 }
 
 bool intent_test_net(const std::string& raw_name) {
@@ -2096,6 +2315,30 @@ int main(int argc, char** argv) {
         "          : (pcbComponentResult && "
         "             Array.isArray(pcbComponentResult.value) "
         "              ? pcbComponentResult.value : []); "
+        "      const padOwnerById = {}; "
+        "      for (const component of pcbComponentList) { "
+        "        const designator = "
+        "          component.getState_Designator ? "
+        "            component.getState_Designator() : ''; "
+        "        const componentName = "
+        "          component.getState_Name ? "
+        "            component.getState_Name() : ''; "
+        "        const pads = "
+        "          (component.getState_Pads ? "
+        "            component.getState_Pads() : []) || []; "
+        "        for (const pad of pads) { "
+        "          const padKey = "
+        "            (typeof pad.getState_PrimitiveId === 'function' "
+        "              ? pad.getState_PrimitiveId() "
+        "              : (pad.primitiveId || pad.uniqueId || "
+        "                 pad.id || pad.padId || '')); "
+        "          if (!padKey) continue; "
+        "          padOwnerById[padKey] = { "
+        "            designator, componentName, "
+        "            padNumber: pad.padNumber || '' "
+        "          }; "
+        "        } "
+        "      } "
         "      const padPositionById = {}; "
         "      for (const pad of padList) { "
         "        padPositionById[pad.getState_PrimitiveId()] = { "
@@ -2120,15 +2363,6 @@ int main(int argc, char** argv) {
         "        const designator = component.getState_Designator "
         "          ? component.getState_Designator() : ''; "
         "        if (!designator) continue; "
-        "        if (!schematicDesignatorSet.has(designator)) { "
-        "          pcbOrphanComponents.push({ "
-        "            designator, "
-        "            componentName: component.getState_Name "
-        "              ? component.getState_Name() : '', "
-        "            xMil: component.getState_X(), "
-        "            yMil: component.getState_Y() "
-        "          }); "
-        "        } "
         "        const componentName = component.getState_Name "
         "          ? component.getState_Name() : ''; "
         "        const componentX = component.getState_X(); "
@@ -2136,6 +2370,19 @@ int main(int argc, char** argv) {
         "        const componentPads = "
         "          (component.getState_Pads ? "
         "            component.getState_Pads() : []) || []; "
+        "        const componentNets = [...new Set("
+        "          componentPads.map(pad => pad.net).filter(Boolean))]; "
+        "        if (!schematicDesignatorSet.has(designator)) { "
+        "          pcbOrphanComponents.push({ "
+        "            designator, componentName, "
+        "            xMil: componentX, yMil: componentY, "
+        "            xMm: componentX * 0.0254, "
+        "            yMm: componentY * 0.0254, "
+        "            padCount: componentPads.length, "
+        "            netCount: componentNets.length, "
+        "            nets: componentNets "
+        "          }); "
+        "        } "
         "        const pads = componentPads.map(pad => { "
         "          const position = padPositionById[pad.primitiveId]; "
         "          return { "
@@ -2268,11 +2515,22 @@ int main(int argc, char** argv) {
         "          const padId = pad.getState_PrimitiveId(); "
         "          const key = 'viapad|' + padId; "
         "          if (!dfmMap[key]) { "
+        "            const owner = padOwnerById[padId] || {}; "
+        "            const rotationDeg = "
+        "              pad.getState_Rotation ? "
+        "                pad.getState_Rotation() : 0; "
         "            dfmMap[key] = { "
         "              kind: 'ViaInPad', padId, "
+        "              padDesignator: owner.designator || '', "
+        "              padNumber: owner.padNumber || '', "
+        "              padComponentName: owner.componentName || '', "
         "              padNet: net, "
         "              padLayer: pad.getState_Layer(), "
-        "              padShape: shape, viaCount: 0, viaIds: [] "
+        "              padShape: shape, rotationDeg, "
+        "              xMil: point.x, yMil: point.y, "
+        "              xMm: point.x * 0.0254, "
+        "              yMm: point.y * 0.0254, "
+        "              viaCount: 0, viaIds: [] "
         "            }; "
         "          } "
         "          dfmMap[key].viaCount += 1; "
@@ -2310,6 +2568,15 @@ int main(int argc, char** argv) {
         "          surface.net, surface.layer, inside, nearest, 0, "
         "          'sampled-poured-boundary', "
         "          { sampledBoundaryPointCount: pointCount }); "
+        "      } "
+        "      for (const finding of Object.values(dfmMap)) { "
+        "        if (finding.kind !== 'ViaInPad') continue; "
+        "        finding.viaPattern = "
+        "          finding.viaCount > 1 ? 'array' : 'single'; "
+        "        const padNet = String(finding.padNet || ''); "
+        "        finding.netClass = !padNet ? 'no-net' : "
+        "          (isGroundNetName(padNet) ? 'ground' : "
+        "           (isPowerNetName(padNet) ? 'power' : 'signal')); "
         "      } "
         "    } "
         "const schematics = await "
@@ -2650,6 +2917,9 @@ int main(int argc, char** argv) {
         item["evidence"] = finding;
         item["confidence"] =
             kind == "ViaInPad" ? "medium" : "high";
+        if (kind == "ViaInPad") {
+            annotate_via_in_pad_intent(item, finding);
+        }
         item["costImpact"] = "requires_quote";
         item["recommendation"] =
             kind == "ViaInPad"
@@ -2681,9 +2951,11 @@ int main(int argc, char** argv) {
                 "PCB_ORPHAN_COMPONENT", "", {designator});
         item["evidence"] = finding;
         item["confidence"] = "high";
+        annotate_orphan_intent(item, finding);
         item["recommendation"] =
-            "Confirm whether this footprint is intentional, such as a "
-            "mechanical part, test point, or DNP component";
+            "Review the inferred intent, evidence, and alternatives; "
+            "confirm whether this is a schematic/PCB mismatch or an "
+            "intentional board variant";
         issues.push_back(std::move(item));
         ++pcb_diagnostic_count;
         ++cross_stage_diagnostic_count;
