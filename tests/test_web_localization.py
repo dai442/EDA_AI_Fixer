@@ -15,6 +15,9 @@ required = [
     "function localizedKey(key)",
     "Object.assign(evidenceLabels",
     "仅检测（只读）",
+    "DFM 诊断合计（含下方分项）",
+    "个焊盘组",
+    "未解析占位符",
 ]
 
 for value in required:

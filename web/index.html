@@ -639,7 +639,11 @@ function addEvidenceRow(host, key, value) {
   keyNode.textContent = localizedKey(key);
   const valueNode = document.createElement("div");
   valueNode.className = "value";
-  valueNode.textContent = displayValue(value);
+  const rawValue = String(value ?? "").trim();
+  valueNode.textContent =
+    key === "componentName" && /^=\{.*\}$/.test(rawValue)
+      ? `未解析占位符（${rawValue}）`
+      : displayValue(value);
   row.append(keyNode, valueNode);
   host.appendChild(row);
 }
@@ -859,7 +863,7 @@ function appendSafetyPanel(host, title, lines, accent) {
   host.appendChild(panel);
 }
 
-function appendSafetyPanels(host, data) {
+function appendSafetyPanels(host, data, issues = []) {
   const ignored = [
     ...(data.ignoredDiagnostics || []),
     ...(data.ignoredByRuleConfig || []),
@@ -884,18 +888,27 @@ function appendSafetyPanels(host, data) {
   const pcb = data.pcbReport || data.pcb || {};
   const dfmCount = Number(pcb.dfmDiagnostics || 0);
   const thinCount = Number(pcb.thinTraceCount || 0);
-  const viaPadCount = Number(pcb.viaInPadCount || 0);
+  const rawViaPadCount = Number(pcb.viaInPadCount || 0);
+  const viaPadGroups = issues.filter(
+    issue => issue.code === "DFM_VIA_IN_PAD"
+  );
+  const viaPadGroupCount = viaPadGroups.length;
+  const viaPadCount = viaPadGroups.reduce(
+    (total, issue) =>
+      total + Number(issue.evidence?.viaCount || 1),
+    0
+  ) || rawViaPadCount;
   if (dfmCount || thinCount || viaPadCount) {
     appendSafetyPanel(
       host,
       "可制造性工艺与成本评估",
       [
-        `高成本工艺提示：${dfmCount} 项`,
+        `DFM 诊断合计（含下方分项）：${dfmCount} 项`,
         `小于 0.15mm 的走线：${thinCount} 条`,
         `供电主干线过细：${Number(pcb.powerTraceTooNarrowCount || 0)} 条`,
         `去耦电容距离过远：${Number(pcb.pcbDecouplingTooFarCount || 0)} 处`,
         `盲埋孔：${Number(pcb.blindViaCount || 0)} 个`,
-        `盘中孔：${viaPadCount} 处`,
+        `盘中孔：${viaPadGroupCount} 个焊盘组（${viaPadCount} 个过孔）`,
         `原理图/PCB 一致性冲突：${Number(pcb.crossStageDiagnostics || 0)} 项`,
         `差分对长度差超限：${Number(pcb.diffPairDiagnostics || 0)} 对`,
         "成本影响：需要结合板厂工艺与报价确认，系统不会虚构节省金额。",
@@ -920,7 +933,7 @@ function renderIssues(result) {
   currentRunId = data.runId || "";
   host.className = "";
   host.innerHTML = "";
-  appendSafetyPanels(host, data);
+  appendSafetyPanels(host, data, allPending);
 
   if (!pending.length) {
     const empty = document.createElement("div");
