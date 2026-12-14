@@ -373,6 +373,10 @@ Object.assign(codeLabels, {
   PCB_ORPHAN_COMPONENT: "PCB 存在原理图没有的封装",
 });
 
+Object.assign(codeLabels, {
+  DIFF_PAIR_LENGTH_MISMATCH: "差分对长度差超限",
+});
+
 const actionLabels = {
   rename_designator: "自动整理位号",
   connect_pin: "连接到已有网络",
@@ -498,6 +502,10 @@ Object.assign(issueExplanations, {
   PCB_ORPHAN_COMPONENT: "PCB 中存在原理图没有对应位号的封装。",
 });
 
+Object.assign(issueExplanations, {
+  DIFF_PAIR_LENGTH_MISMATCH: "差分对两条网络的走线长度差超过配置阈值，可能影响高速信号时序和共模抑制。",
+});
+
 const actionExplanations = {
   connect_pin: "把这个引脚连接到工程中已经存在的网络。",
   set_no_connect: "确认该引脚本来就应当不连接，并放置 NC 标记。",
@@ -535,6 +543,17 @@ Object.assign(evidenceLabels, {
   blindViaName: "盲埋孔规则名称",
 });
 
+Object.assign(evidenceLabels, {
+  netA: "差分网络 A",
+  netB: "差分网络 B",
+  lengthAMil: "网络 A 长度（密耳）",
+  lengthBMil: "网络 B 长度（密耳）",
+  skewMil: "长度差（密耳）",
+  skewMm: "长度差（毫米）",
+  requiredSkewMil: "允许长度差（密耳）",
+  measurementQuality: "测量方式",
+});
+
 const recommendationLabels = {
   MISSING_DECOUPLING: "建议确认电源需求后评估是否增加 100nF 去耦电容；系统不会自动添加器件。",
 };
@@ -556,6 +575,10 @@ Object.assign(recommendationLabels, {
   PCB_DECOUPLING_TOO_FAR: "建议将去耦电容靠近芯片电源引脚，缩短回流路径。",
   DFM_BLIND_VIA: "请确认盲埋孔是否必要，并向板厂确认工艺能力和报价。",
   PCB_ORPHAN_COMPONENT: "请确认该封装是否为机械件、测试点或有意保留的无装配器件。",
+});
+
+Object.assign(recommendationLabels, {
+  DIFF_PAIR_LENGTH_MISMATCH: "建议在满足布线空间和阻抗要求的前提下调整差分对长度匹配。",
 });
 
 function labelOf(map, value) {
@@ -874,6 +897,7 @@ function appendSafetyPanels(host, data) {
         `盲埋孔：${Number(pcb.blindViaCount || 0)} 个`,
         `盘中孔：${viaPadCount} 处`,
         `原理图/PCB 一致性冲突：${Number(pcb.crossStageDiagnostics || 0)} 项`,
+        `差分对长度差超限：${Number(pcb.diffPairDiagnostics || 0)} 对`,
         "成本影响：需要结合板厂工艺与报价确认，系统不会虚构节省金额。",
       ],
       "#f79009"

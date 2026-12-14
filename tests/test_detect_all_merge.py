@@ -19,6 +19,7 @@ first = {
         "pcbTotal": 2,
         "viaCount": 10,
         "diagnostics": 1,
+        "diffPairDiagnostics": 1,
     },
     "design": {"nets": []},
 }
@@ -34,6 +35,7 @@ second = {
         "pcbTotal": 2,
         "viaCount": 7,
         "diagnostics": 2,
+        "diffPairDiagnostics": 1,
     },
     "design": {"nets": []},
 }
@@ -43,6 +45,7 @@ assert merged["mode"] == "detect-all"
 assert merged["pcb"]["pcbTotal"] == 2
 assert merged["pcb"]["viaCount"] == 17
 assert merged["pcb"]["diagnostics"] == 3
+assert merged["pcb"]["diffPairDiagnostics"] == 2
 assert merged["summary"]["pcbDiagnostics"] == 3
 assert len(merged["issues"]) == 4
 assert sum(1 for item in merged["issues"]

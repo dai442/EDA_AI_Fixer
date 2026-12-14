@@ -19,7 +19,7 @@ SUM_FIELDS = {
     "planeDiagnostics", "dfmDiagnostics", "thinTraceCount",
     "viaInPadCount", "powerTraceTooNarrowCount",
     "pcbDecouplingTooFarCount", "blindViaCount",
-    "crossStageDiagnostics", "diagnostics",
+    "crossStageDiagnostics", "diagnostics", "diffPairDiagnostics",
 }
 
 

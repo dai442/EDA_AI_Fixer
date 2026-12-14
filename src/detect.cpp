@@ -1541,6 +1541,17 @@ int main(int argc, char** argv) {
         }
     }
 
+    double diff_pair_skew_mil = 5.0;
+    if (const char* raw_skew =
+            std::getenv("EDA_DIFF_PAIR_SKEW_MIL")) {
+        char* skew_end = nullptr;
+        const double parsed_skew =
+            std::strtod(raw_skew, &skew_end);
+        if (skew_end != raw_skew && parsed_skew >= 0.1 &&
+            parsed_skew <= 100.0) {
+            diff_pair_skew_mil = parsed_skew;
+        }
+    }
     double pcb_decoupling_radius_mm = 5.0;
     if (const char* raw_radius =
             std::getenv("EDA_DECOUPLING_RADIUS_MM")) {
@@ -1575,6 +1586,7 @@ int main(int argc, char** argv) {
         {"planeClearanceMm", via_clearance_mm},
         {"boardEdgeClearanceMm", via_clearance_mm},
         {"decouplingRadiusMm", pcb_decoupling_radius_mm},
+        {"diffPairSkewMil", diff_pair_skew_mil},
         {"schematicDesignators", schematic_designators},
         {"pcbIndex", args.pcb_index},
     };
@@ -1606,6 +1618,8 @@ int main(int argc, char** argv) {
         "let thinTraceCount = 0; "
         "let powerTraceTooNarrowCount = 0; "
         "let pcbDecouplingTooFarCount = 0; "
+        "const netTrackLengthMil = {}; "
+        "let diffPairDiagnostics = 0; "
         "let blindViaCount = 0; "
         "const pcbOrphanComponents = []; "
         "let pouredEdgeCheckSkipped = 0; "
@@ -1923,6 +1937,8 @@ int main(int argc, char** argv) {
         "        const x2 = line.getState_EndX(); "
         "        const y2 = line.getState_EndY(); "
         "        const length = Math.hypot(x2 - x1, y2 - y1); "
+        "        netTrackLengthMil[net] = "
+        "          (netTrackLengthMil[net] || 0) + length; "
         "        const samples = Math.max(2, "
         "          Math.min(5, Math.ceil(length / 5))); "
         "        let inside = true; "
@@ -1939,6 +1955,46 @@ int main(int argc, char** argv) {
         "          'sampled-centerline', "
         "          { start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, "
         "            lineWidthMil: width }); "
+        "      } "
+        "      const diffPairKeys = {}; "
+        "      const netNames = Object.keys(netTrackLengthMil); "
+        "      for (const net of netNames) { "
+        "        const upper = net.toUpperCase(); "
+        "        let counterpart = null; "
+        "        if (upper.endsWith('+')) { "
+        "          counterpart = net.slice(0, -1) + '-'; "
+        "        } else if (upper.endsWith('-')) { "
+        "          counterpart = net.slice(0, -1) + '+'; "
+        "        } else if (upper === 'DP') { "
+        "          counterpart = netNames.find(n => "
+        "            n.toUpperCase() === 'DM') || null; "
+        "        } else if (upper === 'DM') { "
+        "          counterpart = netNames.find(n => "
+        "            n.toUpperCase() === 'DP') || null; "
+        "        } else if (upper.endsWith('_P')) { "
+        "          counterpart = net.slice(0, -2) + '_N'; "
+        "        } else if (upper.endsWith('_N')) { "
+        "          counterpart = net.slice(0, -2) + '_P'; "
+        "        } "
+        "        if (!counterpart || "
+        "            !(counterpart in netTrackLengthMil)) continue; "
+        "        const key = [net, counterpart].sort().join('|'); "
+        "        if (diffPairKeys[key]) continue; "
+        "        diffPairKeys[key] = true; "
+        "        const lengthA = netTrackLengthMil[net]; "
+        "        const lengthB = netTrackLengthMil[counterpart]; "
+        "        const skewMil = Math.abs(lengthA - lengthB); "
+        "        if (skewMil <= identity.diffPairSkewMil) continue; "
+        "        diffPairDiagnostics += 1; "
+        "        dfmMap['diff-pair|' + key] = { "
+        "          kind: 'DiffPairLengthMismatch', "
+        "          primitiveId: key, "
+        "          netA: net, netB: counterpart, "
+        "          lengthAMil: lengthA, lengthBMil: lengthB, "
+        "          skewMil, skewMm: skewMil * 0.0254, "
+        "          requiredSkewMil: identity.diffPairSkewMil, "
+        "          measurementQuality: 'track-lines-only' "
+        "        }; "
         "      } "
         "      const padResult = await eda.pcb_PrimitivePad.getAll(); "
         "      const padList = Array.isArray(padResult) "
@@ -2198,7 +2254,8 @@ int main(int argc, char** argv) {
         "  dfmFindings: Object.values(dfmMap), "
         "  thinTraceCount, powerTraceTooNarrowCount, "
         "  pcbDecouplingTooFarCount, viaInPadCount, "
-        "  blindViaCount, pcbOrphanComponents };";
+        "  blindViaCount, diffPairDiagnostics, "
+        "  pcbOrphanComponents };";
 
     std::size_t pcb_diagnostic_count = 0;
     json pcb_report = {
@@ -2214,6 +2271,7 @@ int main(int argc, char** argv) {
         {"pouredCount", 0},
         {"unmappedPouredCount", 0},
         {"planeGeometrySkipped", 0},
+        {"diffPairDiagnostics", 0},
         {"planeDiagnostics", 0},
         {"boardEdgeClearanceMm", via_clearance_mm},
         {"boardOutlineCount", 0},
@@ -2244,6 +2302,7 @@ int main(int argc, char** argv) {
     json orphan_findings = json::array();
     std::size_t cross_stage_diagnostic_count = 0;
     std::size_t dfm_diagnostic_count = 0;
+    std::size_t diff_pair_diagnostic_count = 0;
     std::size_t board_edge_diagnostic_count = 0;
     std::size_t plane_diagnostic_count = 0;
     const auto pcb_response = cli.invoke(pcb_code);
@@ -2292,6 +2351,8 @@ int main(int argc, char** argv) {
             data.value("unmappedPouredCount", 0);
         pcb_report["planeGeometrySkipped"] =
             data.value("planeGeometrySkipped", 0);
+        pcb_report["diffPairDiagnostics"] =
+            data.value("diffPairDiagnostics", 0);
         pcb_report["boardOutlineCount"] =
             data.value("boardOutlineCount", 0);
         pcb_report["invalidBoardOutlineCount"] =
@@ -2483,6 +2544,11 @@ int main(int argc, char** argv) {
             message =
                 "Blind or buried via requires additional layer and "
                 "manufacturing processes";
+        } else if (kind == "DiffPairLengthMismatch") {
+            code = "DIFF_PAIR_LENGTH_MISMATCH";
+            message =
+                "Differential-pair track lengths differ by more than "
+                "the configured skew threshold";
         }
         const std::string primitive_id =
             semantic_string(
@@ -2509,6 +2575,9 @@ int main(int argc, char** argv) {
         issues.push_back(std::move(item));
         ++pcb_diagnostic_count;
         ++dfm_diagnostic_count;
+        if (code == "DIFF_PAIR_LENGTH_MISMATCH") {
+            ++diff_pair_diagnostic_count;
+        }
     }
     pcb_report["dfmDiagnostics"] = dfm_diagnostic_count;
 
@@ -2536,6 +2605,8 @@ int main(int argc, char** argv) {
     pcb_report["crossStageDiagnostics"] =
         cross_stage_diagnostic_count;
 
+    pcb_report["diffPairDiagnostics"] =
+        diff_pair_diagnostic_count;
     pcb_report["diagnostics"] = pcb_diagnostic_count;
 
     json ignored_by_rule_config = json::array();
