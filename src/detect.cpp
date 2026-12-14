@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <regex>
@@ -278,59 +279,201 @@ void annotate_via_in_pad_intent(json& item, const json& finding) {
             finding["padShape"][2].get<double>() >= 80.0;
     }
 
+    const std::string designator =
+        finding.value("padDesignator", std::string{});
+    const std::string component_name =
+        finding.value("padComponentName", std::string{});
+    const std::string lower_name = lowercase_ascii(component_name);
+
+    std::string upper_designator = designator;
+    std::transform(
+        upper_designator.begin(), upper_designator.end(),
+        upper_designator.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+
+    const bool capacitor_component =
+        is_capacitor(designator, component_name);
+    const bool active_component =
+        upper_designator.rfind("U", 0) == 0 ||
+        upper_designator.rfind("IC", 0) == 0 ||
+        upper_designator.rfind("Q", 0) == 0 ||
+        upper_designator.rfind("SW", 0) == 0 ||
+        lower_name.find("stm32") != std::string::npos ||
+        lower_name.find("esp32") != std::string::npos ||
+        lower_name.find("ch224") != std::string::npos ||
+        lower_name.find("ch910") != std::string::npos;
+    const bool connector_component =
+        upper_designator.rfind("CN", 0) == 0 ||
+        upper_designator.rfind("USB", 0) == 0 ||
+        upper_designator.rfind("J", 0) == 0 ||
+        upper_designator.rfind("XP", 0) == 0 ||
+        lower_name.find("connector") != std::string::npos ||
+        lower_name.find("header") != std::string::npos;
+
+    std::string component_class = "unknown";
+    if (capacitor_component) {
+        component_class = "capacitor";
+    } else if (active_component) {
+        component_class = "active-device";
+    } else if (connector_component) {
+        component_class = "connector";
+    } else if (
+        upper_designator.rfind("R", 0) == 0 ||
+        upper_designator.rfind("L", 0) == 0 ||
+        upper_designator.rfind("D", 0) == 0) {
+        component_class = "passive-device";
+    }
+
     std::string intent = "unclassified_via_in_pad";
     std::string confidence = "low";
     json alternatives = json::array();
 
-    if (net_class == "ground" && via_count >= 2 && large_pad) {
-        intent = "ground_thermal_or_current_array";
-        confidence = "high";
-        alternatives = json::array({
-            "ground_stitching_array",
-            "mechanical_or_thermal_reinforcement"});
+    const auto set_intent = [&](
+        const std::string& value,
+        const std::string& conf,
+        std::initializer_list<const char*> alts) {
+        intent = value;
+        confidence = conf;
+        alternatives = json::array();
+        for (const char* alt : alts) {
+            alternatives.push_back(alt);
+        }
+    };
+
+    if (capacitor_component && net_class == "ground" &&
+        via_count >= 2) {
+        set_intent(
+            "capacitor_ground_return_array",
+            via_count >= 4 ? "high" : "medium",
+            {"low_impedance_ground_return",
+             "thermal_reinforcement",
+             "ground_stitching_array"});
+    } else if (capacitor_component && net_class == "ground") {
+        set_intent(
+            "capacitor_ground_return_via",
+            "medium",
+            {"local_return_path",
+             "low_inductance_decoupling",
+             "accidental_via_in_pad"});
+    } else if (capacitor_component && net_class == "power" &&
+               via_count >= 2) {
+        set_intent(
+            "capacitor_power_current_array",
+            "high",
+            {"low_impedance_power_transition",
+             "current_capacity_array",
+             "thermal_transition"});
+    } else if (capacitor_component && net_class == "power") {
+        set_intent(
+            "capacitor_power_transition_via",
+            "medium",
+            {"local_power_transition",
+             "low_inductance_decoupling",
+             "accidental_via_in_pad"});
+    } else if (active_component && net_class == "ground" &&
+               via_count >= 2 && large_pad) {
+        set_intent(
+            "active_device_ground_thermal_array",
+            "high",
+            {"thermal_reinforcement",
+             "current_capacity_array",
+             "ground_stitching_array"});
+    } else if (active_component && net_class == "ground" &&
+               via_count >= 2) {
+        set_intent(
+            "active_device_ground_array",
+            "medium",
+            {"ground_thermal_array",
+             "current_capacity_array",
+             "ground_stitching_array"});
+    } else if (active_component && net_class == "ground") {
+        set_intent(
+            "active_device_ground_connection",
+            "medium",
+            {"local_return_path",
+             "test_or_debug_connection",
+             "accidental_via_in_pad"});
+    } else if (active_component && net_class == "power" &&
+               via_count >= 2) {
+        set_intent(
+            "active_device_power_current_array",
+            large_pad ? "high" : "medium",
+            {"power_current_capacity_array",
+             "thermal_transition",
+             "power_transition_array"});
+    } else if (active_component && net_class == "power") {
+        set_intent(
+            "active_device_power_transition",
+            "medium",
+            {"local_power_transition",
+             "current_path_transition",
+             "accidental_via_in_pad"});
+    } else if (connector_component && net_class == "power" &&
+               via_count >= 2) {
+        set_intent(
+            "connector_power_current_array",
+            "high",
+            {"current_sharing_array",
+             "thermal_transition",
+             "connector_power_distribution"});
+    } else if (connector_component && net_class == "power") {
+        set_intent(
+            "connector_power_transition",
+            "medium",
+            {"current_path_transition",
+             "local_power_transition",
+             "accidental_via_in_pad"});
+    } else if (net_class == "ground" && via_count >= 2 && large_pad) {
+        set_intent(
+            "ground_thermal_or_current_array",
+            "high",
+            {"ground_stitching_array",
+             "mechanical_or_thermal_reinforcement"});
     } else if (net_class == "ground" && via_count >= 2) {
-        intent = "ground_multi_via_array";
-        confidence = "medium";
-        alternatives = json::array({
-            "ground_thermal_array",
-            "current_capacity_array"});
+        set_intent(
+            "ground_multi_via_array",
+            "medium",
+            {"ground_thermal_array",
+             "current_capacity_array"});
     } else if (net_class == "power" && via_count >= 2) {
-        intent = "power_current_capacity_array";
-        confidence = "medium";
-        alternatives = json::array({
-            "power_thermal_array",
-            "power_transition_array"});
+        set_intent(
+            "power_current_capacity_array",
+            "medium",
+            {"power_thermal_array",
+             "power_transition_array"});
     } else if (net_class == "signal" && via_count >= 2) {
-        intent = "signal_via_array";
-        confidence = "low";
-        alternatives = json::array({
-            "signal_stitching_array",
-            "escape_routing_array"});
+        set_intent(
+            "signal_via_array",
+            "low",
+            {"signal_stitching_array",
+             "escape_routing_array"});
     } else if (net_class == "ground") {
-        intent = "ground_single_via_connection";
-        confidence = "medium";
-        alternatives = json::array({
-            "local_return_path",
-            "accidental_via_in_pad"});
+        set_intent(
+            "ground_single_via_connection",
+            "medium",
+            {"local_return_path",
+             "accidental_via_in_pad"});
     } else if (net_class == "power") {
-        intent = "power_single_via_connection";
-        confidence = "medium";
-        alternatives = json::array({
-            "local_power_transition",
-            "accidental_via_in_pad"});
+        set_intent(
+            "power_single_via_connection",
+            "medium",
+            {"local_power_transition",
+             "accidental_via_in_pad"});
     } else if (net_class == "signal") {
-        intent = "signal_layer_transition";
-        confidence = "medium";
-        alternatives = json::array({
-            "escape_routing_via",
-            "accidental_via_in_pad"});
+        set_intent(
+            "signal_layer_transition",
+            "medium",
+            {"escape_routing_via",
+             "accidental_via_in_pad"});
     } else {
-        intent = "unassigned_via_in_pad";
-        confidence = "low";
-        alternatives = json::array({
-            "test_structure",
-            "unfinished_routing",
-            "manufacturing_artifact"});
+        set_intent(
+            "unassigned_via_in_pad",
+            "low",
+            {"test_structure",
+             "unfinished_routing",
+             "manufacturing_artifact"});
     }
 
     item["category"] = "process-risk";
@@ -343,6 +486,7 @@ void annotate_via_in_pad_intent(json& item, const json& finding) {
         {"net", net},
         {"netClass", net_class},
         {"largePad", large_pad},
+        {"componentClass", component_class},
         {"padDesignator",
          finding.value("padDesignator", std::string{})},
         {"padNumber", finding.value("padNumber", std::string{})},

@@ -610,6 +610,31 @@ const intentRecommendations = {
     "确认该对象是否为测试点、安装件或其他非 BOM 结构。",
 };
 
+Object.assign(intentRecommendations, {
+  capacitor_ground_return_array:
+    "检查该电容接地端的低阻抗回流和散热需求，并确认阵列过孔对应的塞孔、填孔工艺。",
+  capacitor_ground_return_via:
+    "检查该电容接地焊盘中的单过孔是否用于降低接地电感；若只是普通连接，应确认制造工艺。",
+  capacitor_power_current_array:
+    "检查该电容电源端的载流和低阻抗换层需求，并确认过孔阵列与填孔工艺。",
+  capacitor_power_transition_via:
+    "检查电源侧单过孔是否用于低电感换层或布线空间，并确认电流余量。",
+  active_device_ground_thermal_array:
+    "按有源器件散热焊盘检查过孔阵列，核对热设计、电流需求和板厂填孔能力。",
+  active_device_ground_array:
+    "检查有源器件接地端多过孔的散热、载流或接地缝合用途。",
+  active_device_ground_connection:
+    "检查有源器件接地单过孔是否用于局部回流、测试或层间连接。",
+  active_device_power_current_array:
+    "检查有源器件电源端阵列过孔的载流、压降、散热和换层需求。",
+  active_device_power_transition:
+    "检查有源器件电源端单过孔的电流余量和换层必要性。",
+  connector_power_current_array:
+    "按连接器大电流路径检查过孔阵列的载流能力、温升和板厂工艺。",
+  connector_power_transition:
+    "检查连接器电源焊盘的单过孔能否承载实际电流，并确认换层必要性。",
+});
+
 function labelOf(map, value) {
   return map[value] || "操作";
 }
@@ -647,6 +672,17 @@ const valueLabels = {
   "component-pad": "器件焊盘",
   "unresolved-pad": "未归属焊盘",
 };
+
+Object.assign(valueLabels, {
+  capacitor: "电容",
+  "active-device": "有源或开关器件",
+  connector: "连接器",
+  "passive-device": "无源器件",
+});
+
+Object.assign(evidenceLabels, {
+  componentClass: "父器件类别",
+});
 
 const intentLabels = {
   ground_thermal_or_current_array: "接地散热或载流通孔阵列",
@@ -692,6 +728,29 @@ const intentLabels = {
   pcb_variant_with_extra_component: "PCB 变体中额外器件",
   board_variant: "板级变体",
 };
+
+Object.assign(intentLabels, {
+  capacitor_ground_return_array: "电容接地回流过孔阵列",
+  capacitor_ground_return_via: "电容接地单过孔",
+  capacitor_power_current_array: "电容电源侧载流阵列",
+  capacitor_power_transition_via: "电容电源侧换层过孔",
+  active_device_ground_thermal_array: "有源器件接地散热过孔阵列",
+  active_device_ground_array: "有源器件接地多过孔阵列",
+  active_device_ground_connection: "有源器件接地连接过孔",
+  active_device_power_current_array: "有源器件电源载流阵列",
+  active_device_power_transition: "有源器件电源换层过孔",
+  connector_power_current_array: "连接器电源载流阵列",
+  connector_power_transition: "连接器电源换层过孔",
+  low_impedance_ground_return: "低阻抗接地回流",
+  low_inductance_decoupling: "低电感去耦路径",
+  low_impedance_power_transition: "低阻抗电源换层",
+  current_sharing_array: "并联分流阵列",
+  current_path_transition: "电流路径换层",
+  connector_power_distribution: "连接器电源分配",
+  thermal_transition: "散热换层",
+  thermal_reinforcement: "散热加强",
+  test_or_debug_connection: "测试或调试连接",
+});
 
 const confidenceLabels = {
   high: "高",
