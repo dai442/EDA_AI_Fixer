@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -22,6 +23,8 @@ REPO_ROOT = WEB_DIR.parent
 FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
 CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"
+PROPOSE_BIN = REPO_ROOT / "build" / "propose"
+DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 
 
 def parse_json_output(text: str):
@@ -221,10 +224,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
 
-            if parsed.path == "/api/detect":
+            if parsed.path == "/api/models":
+                self.send_json(
+                    run_binary([str(PROPOSE_BIN), "--list-models"], timeout=30)
+                )
+                return
+
+            if parsed.path == "/api/model-compare":
                 project = str(payload.get("project", "")).strip()
-                if not project:
-                    raise ValueError("Project path is required")
+                designator = str(payload.get("designator", "")).strip()
+                request = str(payload.get("request", "")).strip()
+                if not project or not designator or not request:
+                    raise ValueError(
+                        "project, designator, and request are required"
+                    )
 
                 context_args = [str(CONTEXT_BIN), "--project", project]
                 schematic = str(payload.get("schematic", "")).strip()
@@ -244,18 +257,40 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(context_result, 400)
                     return
 
-                detect_args = [
-                    str(DETECT_BIN),
-                    "--session",
-                    str(context_data.get("sessionId", "")),
-                    "--project-id",
-                    str(context_data.get("projectId", "")),
-                    "--schematic",
-                    str(context_data.get("schematicName", "")),
-                    "--page",
-                    str(context_data.get("pageName", "")),
+                command = [
+                    str(PROPOSE_BIN),
+                    "--session", str(context_data.get("sessionId", "")),
+                    "--project-id", str(context_data.get("projectId", "")),
+                    "--schematic", str(context_data.get("schematicName", "")),
+                    "--page", str(context_data.get("pageName", "")),
+                    "--designator", designator,
+                    "--request", request,
+                    "--compare-all",
                 ]
-                detect_result = run_binary(detect_args, timeout=300)
+                self.send_json(run_binary(command, timeout=600))
+                return
+
+            if parsed.path == "/api/detect":
+                project = str(payload.get("project", "")).strip()
+                if not project:
+                    raise ValueError("Project path is required")
+
+                detect_args = [
+                    sys.executable,
+                    str(DETECT_ALL),
+                    "--project",
+                    project,
+                ]
+                schematic = str(payload.get("schematic", "")).strip()
+                page = str(payload.get("page", "")).strip()
+                if schematic:
+                    detect_args.extend(["--schematic", schematic])
+                if page:
+                    detect_args.extend(["--page", page])
+                if bool(payload.get("skipDrc", False)):
+                    detect_args.append("--skip-drc")
+
+                detect_result = run_binary(detect_args, timeout=600)
                 detect_data = detect_result.get("data")
                 if not isinstance(detect_data, dict):
                     self.send_json(detect_result, 400)

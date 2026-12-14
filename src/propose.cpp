@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "eda_api.hpp"
-#include "httplib.h"
+#include "llm_provider.hpp"
 #include "json.hpp"
 
 namespace {
@@ -22,6 +22,9 @@ struct Arguments {
     std::string page;
     std::string designator;
     std::string request;
+    std::string model_name;
+    bool list_models = false;
+    bool compare_all = false;
     bool apply = false;
 };
 
@@ -130,6 +133,14 @@ int main(int argc, char** argv) {
             args.apply = true;
             continue;
         }
+        if (option == "--list-models") {
+            args.list_models = true;
+            continue;
+        }
+        if (option == "--compare-all") {
+            args.compare_all = true;
+            continue;
+        }
 
         bool parsed = true;
         if (option == "--cli") {
@@ -146,6 +157,8 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.designator);
         } else if (option == "--request") {
             parsed = read_argument(argc, argv, i, args.request);
+        } else if (option == "--model") {
+            parsed = read_argument(argc, argv, i, args.model_name);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -155,16 +168,40 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::vector<eda_fixer::LlmModelConfig> model_configs;
+    eda_fixer::LlmModelConfig model_config;
+    try {
+        model_configs = eda_fixer::load_llm_models();
+        model_config = eda_fixer::find_llm_model(
+            model_configs, args.model_name);
+    } catch (const std::exception& error) {
+        return fail(std::string("Model configuration failed: ") +
+                    error.what());
+    }
+
+    if (args.list_models) {
+        json models = json::array();
+        for (const auto& model : model_configs) {
+            models.push_back({
+                {"name", model.name},
+                {"baseUrl", model.base_url},
+                {"model", model.model},
+                {"apiKeyEnv", model.api_key_env},
+            });
+        }
+        std::cout << json({
+                         {"ok", true},
+                         {"models", models},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
     if (args.session.empty() || args.project_id.empty() ||
         args.schematic.empty() || args.page.empty() ||
         args.designator.empty() || args.request.empty()) {
         usage();
         return 2;
-    }
-
-    const char* api_key = std::getenv("DEEPSEEK_API_KEY");
-    if (api_key == nullptr || *api_key == '\0') {
-        return fail("DEEPSEEK_API_KEY is not set");
     }
 
     const eda_fixer::EdaCli eda(args.cli, args.session);
@@ -243,7 +280,7 @@ int main(int argc, char** argv) {
     };
 
     const json request_body = {
-        {"model", "deepseek-chat"},
+        {"model", model_config.model},
         {"temperature", 0},
         {"messages",
          json::array({
@@ -252,7 +289,8 @@ int main(int argc, char** argv) {
                "You are an EDA repair planner. Call propose_repair exactly "
                "once. Preserve the supplied target and copy currentValue "
                "exactly. The proposedValue must be the exact value requested "
-               "by the user. Do not modify files or claim execution."}},
+               "by the user. Do not modify files or claim execution. "
+                 "Write the reason field in Simplified Chinese."}},
              {{"role", "user"}, {"content", user_context.dump()}},
          })},
         {"tools", json::array({tool})},
@@ -263,41 +301,107 @@ int main(int argc, char** argv) {
          }},
     };
 
-    httplib::Client client("https://api.deepseek.com");
-    const httplib::Headers headers = {
-        {"Authorization", std::string("Bearer ") + api_key},
-    };
+    if (args.compare_all) {
+        if (args.apply) {
+            return fail("--compare-all cannot be combined with --apply");
+        }
 
-    const auto response =
-        client.Post("/chat/completions", headers, request_body.dump(),
-                    "application/json");
-    if (!response) {
-        return fail("DeepSeek request failed");
+        json comparisons = json::array();
+        for (const auto& candidate : model_configs) {
+            json item = {
+                {"name", candidate.name},
+                {"model", candidate.model},
+                {"baseUrl", candidate.base_url},
+            };
+            try {
+                json candidate_request = request_body;
+                candidate_request["model"] = candidate.model;
+                const auto result =
+                    eda_fixer::post_chat_completion(
+                        candidate, candidate_request);
+                item["durationMs"] = result.duration_ms;
+                if (!result.ok) {
+                    item["ok"] = false;
+                    item["error"] = result.error;
+                    comparisons.push_back(std::move(item));
+                    continue;
+                }
+                if (!result.body.contains("choices") ||
+                    !result.body["choices"].is_array() ||
+                    result.body["choices"].empty()) {
+                    item["ok"] = false;
+                    item["error"] = "response has no choices";
+                    comparisons.push_back(std::move(item));
+                    continue;
+                }
+                const json& message =
+                    result.body["choices"][0]["message"];
+                if (!message.contains("tool_calls") ||
+                    !message["tool_calls"].is_array() ||
+                    message["tool_calls"].empty()) {
+                    item["ok"] = false;
+                    item["error"] = "no tool call returned";
+                    comparisons.push_back(std::move(item));
+                    continue;
+                }
+                const json& call = message["tool_calls"][0];
+                if (call["function"].value("name", "") !=
+                    "propose_repair") {
+                    item["ok"] = false;
+                    item["error"] = "unexpected function";
+                    comparisons.push_back(std::move(item));
+                    continue;
+                }
+                item["plan"] = validate_plan(
+                    parse_tool_arguments(
+                        call["function"]["arguments"]),
+                    args, current_value);
+                item["ok"] = true;
+            } catch (const std::exception& error) {
+                item["ok"] = false;
+                item["error"] = error.what();
+            }
+            comparisons.push_back(std::move(item));
+        }
+
+        std::cout << json({
+                         {"ok", true},
+                         {"mode", "comparison"},
+                         {"request", user_context},
+                         {"models", comparisons},
+                     }).dump(2)
+                  << '\n';
+        return 0;
     }
-    if (response->status != 200) {
-        std::cerr << response->body << '\n';
-        return fail("DeepSeek HTTP status: " +
-                    std::to_string(response->status));
+
+    const auto llm_result =
+        eda_fixer::post_chat_completion(model_config, request_body);
+    if (!llm_result.ok) {
+        if (!llm_result.raw.empty()) {
+            std::cerr << llm_result.raw << '\n';
+        }
+        return fail(model_config.name + " request failed: " +
+                    llm_result.error);
     }
 
     try {
-        const json response_json = json::parse(response->body);
+        const json& response_json = llm_result.body;
         if (!response_json.contains("choices") ||
             !response_json["choices"].is_array() ||
             response_json["choices"].empty()) {
-            return fail("DeepSeek response has no choices");
+            return fail(model_config.name + " response has no choices");
         }
 
         const json& message = response_json["choices"][0]["message"];
         if (!message.contains("tool_calls") ||
             !message["tool_calls"].is_array() ||
             message["tool_calls"].empty()) {
-            return fail("DeepSeek did not return a tool call");
+            return fail(model_config.name + " did not return a tool call");
         }
 
         const json& call = message["tool_calls"][0];
         if (call["function"].value("name", "") != "propose_repair") {
-            return fail("DeepSeek called an unexpected function");
+            return fail(model_config.name + " called an unexpected function");
         }
 
         const json plan =

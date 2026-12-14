@@ -606,6 +606,7 @@ MIT
 检测器除原生 DRC 外，还会分析：
 
 - 同一网络上的多个 Output 驱动。
+- 自动遍历工程内的全部 PCB，并合并板级检测结果。
 - 电源网络是否识别到电源标志或供电来源。
 - 未连接且未标记 NC 的引脚。
 - 上拉、下拉配置冲突。
@@ -655,3 +656,27 @@ ctest --test-dir build --output-on-failure
 ```
 
 当前测试覆盖策略门禁、网络影响分类、`.eprj3` 文件工程快照与恢复、自适应熔断和 Web 中文映射。
+
+## 多模型计划对比
+
+复制模型配置模板：
+
+```bash
+cp models.example.json models.json
+```
+
+每个模型通过 OpenAI-compatible 的 `/chat/completions` 接口调用，API Key 只从环境变量读取。
+
+查看已配置模型：
+
+```bash
+./build/propose --list-models
+```
+
+将同一请求交给全部模型生成并校验计划：
+
+```bash
+./build/propose --session SESSION --project-id PROJECT --schematic CLI_test --page P1 --designator U1 --request "将 Value 设置为 10K" --compare-all
+```
+
+`--compare-all` 只生成和验证计划，禁止与 `--apply` 组合。模型不能绕过策略白名单、审批、快照和回滚。Web 控制台也提供“多模型修复计划对比”面板。

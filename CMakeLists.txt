@@ -28,7 +28,7 @@ target_include_directories(
   set_value
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-add_executable(propose src/propose.cpp src/eda_api.cpp)
+add_executable(propose src/propose.cpp src/eda_api.cpp src/llm_provider.cpp)
 target_include_directories(
   propose
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -148,4 +148,20 @@ add_test(
   NAME web_localization
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_localization.py
+)
+
+
+add_test(
+  NAME llm_model_config
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_llm_models.py
+          $<TARGET_FILE:propose>
+)
+
+
+add_test(
+  NAME detect_all_merge
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_merge.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )

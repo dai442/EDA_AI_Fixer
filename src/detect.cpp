@@ -27,6 +27,7 @@ struct Arguments {
     std::string schematic;
     std::string page;
     bool skip_drc = false;
+    int pcb_index = 0;
 };
 
 void usage() {
@@ -34,7 +35,7 @@ void usage() {
         << "Usage:\n"
         << "  detect --session ID --project-id ID \\\n"
         << "         --schematic NAME --page NAME \\\n"
-        << "         [--skip-drc] [--cli PATH]\n";
+        << "         [--skip-drc] [--pcb-index N] [--cli PATH]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -375,6 +376,19 @@ int main(int argc, char** argv) {
         }
         if (option == "--skip-drc") {
             args.skip_drc = true;
+            continue;
+        }
+        if (option == "--pcb-index") {
+            if (i + 1 >= argc) {
+                return fail("Missing value for --pcb-index");
+            }
+            char* end = nullptr;
+            const long value = std::strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' || value < 0 ||
+                value > 10000) {
+                return fail("Invalid --pcb-index value");
+            }
+            args.pcb_index = static_cast<int>(value);
             continue;
         }
 
@@ -801,6 +815,7 @@ int main(int argc, char** argv) {
         {"diagnostics", 0},
     };
     std::size_t design_diagnostic_count = 0;
+    std::set<std::string> project_designators;
     if (payload.contains("netlistText") &&
         payload["netlistText"].is_string() &&
         !payload["netlistText"].get<std::string>().empty()) {
@@ -848,6 +863,9 @@ int main(int argc, char** argv) {
                     component.value("props", json::object());
                 const std::string designator =
                     props.value("Designator", std::string{});
+                if (!designator.empty()) {
+                    project_designators.insert(designator);
+                }
                 const std::string device_name =
                     props.value("DeviceName", std::string{});
                 const json pin_map =
@@ -1500,11 +1518,17 @@ int main(int argc, char** argv) {
     }
 
     json schematic_designators = json::array();
-    for (const json& component : components) {
-        const std::string designator =
-            component.value("designator", std::string{});
-        if (!designator.empty()) {
+    if (!project_designators.empty()) {
+        for (const std::string& designator : project_designators) {
             schematic_designators.push_back(designator);
+        }
+    } else {
+        for (const json& component : components) {
+            const std::string designator =
+                component.value("designator", std::string{});
+            if (!designator.empty()) {
+                schematic_designators.push_back(designator);
+            }
         }
     }
 
@@ -1516,6 +1540,7 @@ int main(int argc, char** argv) {
         {"boardEdgeClearanceMm", via_clearance_mm},
         {"decouplingRadiusMm", pcb_decoupling_radius_mm},
         {"schematicDesignators", schematic_designators},
+        {"pcbIndex", args.pcb_index},
     };
     const std::string pcb_code =
         "const identity = " + pcb_identity.dump() + "; "
@@ -1524,14 +1549,17 @@ int main(int argc, char** argv) {
         "  ? pcbResult "
         "  : (pcbResult && Array.isArray(pcbResult.value) "
         "      ? pcbResult.value : []); "
-        "const pcb = pcbs.find(p => p.parentBoardName) || "
-        "pcbs[0] || null; "
+        "const pcbCandidates = pcbs.filter("
+        "  p => p.parentBoardName); "
+        "const pcbTotal = pcbCandidates.length; "
+        "const pcb = pcbCandidates[identity.pcbIndex] || null; "
         "let ready = false; "
         "let vias = []; "
         "const planeMap = {}; "
         "let pourCount = 0; "
         "let pouredCount = 0; "
         "let unmappedPouredCount = 0; "
+        "let planeGeometrySkipped = 0; "
         "const edgeMap = {}; "
         "let boardOutlineCount = 0; "
         "let trackCount = 0; "
@@ -1639,6 +1667,7 @@ int main(int argc, char** argv) {
         "          primitiveId: poured.getState_PrimitiveId(), "
         "          net: pourNet, layer, path: fill.path "
         "        }); "
+        "        try { "
         "        for (const via of vias) { "
         "          if (!via.net || via.net === pourNet || "
         "              via.blindViaName) continue; "
@@ -1663,6 +1692,9 @@ int main(int argc, char** argv) {
         "            planeMap[key] = finding; "
         "          } "
         "        } "
+        "        } catch (error) { "
+        "          planeGeometrySkipped += 1; "
+        "        } "
         "      } "
         "    } "
         "    const outlineResult = await "
@@ -1671,20 +1703,102 @@ int main(int argc, char** argv) {
         "      ? outlineResult "
         "      : (outlineResult && Array.isArray(outlineResult.value) "
         "          ? outlineResult.value : []); "
-        "    const boardPolygons = outlineList "
-        "      .filter(p => p.getState_Layer() === 11) "
-        "      .map(p => p.getState_Polygon()) "
-        "      .filter(p => p); "
+        "    const boardPolygons = []; "
+        "    let invalidBoardOutlineCount = 0; "
+        "    const outlineSources = []; "
+        "    for (const outline of outlineList) { "
+        "      if (outline.getState_Layer() !== 11) continue; "
+        "      try { "
+        "        const polygon = outline.getState_Polygon(); "
+        "        const source = polygon ? polygon.getSource() : null; "
+        "        if (!Array.isArray(source) || source.length < 5) { "
+        "          invalidBoardOutlineCount += 1; "
+        "          continue; "
+        "        } "
+        "        const start = [source[0], source[1]]; "
+        "        const end = [source[source.length - 2], "
+        "          source[source.length - 1]]; "
+        "        outlineSources.push({ source, start, end }); "
+        "      } catch (error) { "
+        "        invalidBoardOutlineCount += 1; "
+        "      } "
+        "    } "
+        "    const pointDistance = (a, b) => "
+        "      Math.hypot(a[0] - b[0], a[1] - b[1]); "
+        "    while (outlineSources.length) { "
+        "      const first = outlineSources.shift(); "
+        "      const merged = first.source.slice(); "
+        "      let currentEnd = first.end; "
+        "      let changed = true; "
+        "      while (changed && outlineSources.length) { "
+        "        changed = false; "
+        "        for (let i = 0; i < outlineSources.length; i += 1) { "
+        "          if (pointDistance(currentEnd, "
+        "              outlineSources[i].start) <= 10) { "
+        "            const next = outlineSources.splice(i, 1)[0]; "
+        "            merged.push(...next.source.slice(2)); "
+        "            currentEnd = next.end; "
+        "            changed = true; "
+        "            break; "
+        "          } "
+        "        } "
+        "      } "
+        "      try { "
+        "        if (pointDistance(currentEnd, first.start) <= 10) { "
+        "          const polygon = eda.pcb_MathPolygon.createPolygon(merged); "
+        "          if (polygon) boardPolygons.push(polygon); "
+        "          else invalidBoardOutlineCount += 1; "
+        "        } else { "
+        "          invalidBoardOutlineCount += 1; "
+        "        } "
+        "      } catch (error) { "
+        "        invalidBoardOutlineCount += 1; "
+        "      } "
+        "    } "
         "    boardOutlineCount = boardPolygons.length; "
-        "    const boardEdgeEligible = boardOutlineCount === 1; "
-        "    const boardEdgeSkipReason = boardEdgeEligible ? \"\" "
-        "      : \"multiple outline primitives require topology merge\"; "
-        "    const insideBoard = point => "
-        "      boardPolygons.some(p => "
-        "        eda.sys_Math.containsPoint(p, point)); "
-        "    const edgeDistance = point => Math.min.apply(null, "
-        "      boardPolygons.map(p => "
-        "        eda.sys_Math.distanceToPoint(p, point))); "
+        "    const boardEdgeEligible = boardOutlineCount === 1 && "
+        "      invalidBoardOutlineCount === 0; "
+        "    const boardEdgeSkipReason = boardEdgeEligible ? '' : "
+        "      (invalidBoardOutlineCount > 0 "
+        "        ? 'invalid outline geometry: ' + "
+        "          invalidBoardOutlineCount + ' primitive(s)' "
+        "        : 'multiple outline primitives require topology merge'); "
+        "    const insideBoard = point => { "
+        "      if (!boardEdgeEligible) return true; "
+        "      try { "
+        "        return boardPolygons.some(p => "
+        "          eda.sys_Math.containsPoint(p, point)); "
+        "      } catch (error) { "
+        "        return true; "
+        "      } "
+        "    }; "
+        "    const edgeDistance = point => { "
+        "      if (!boardEdgeEligible) return Infinity; "
+        "      try { "
+        "        if (!insideBoard(point)) return 0; "
+        "        const directions = [ "
+        "          [1, 0], [-1, 0], [0, 1], [0, -1] "
+        "        ]; "
+        "        let nearest = Infinity; "
+        "        for (const direction of directions) { "
+        "          let low = 0; "
+        "          let high = 100000; "
+        "          for (let i = 0; i < 24; i += 1) { "
+        "            const middle = (low + high) / 2; "
+        "            const testPoint = { "
+        "              x: point.x + direction[0] * middle, "
+        "              y: point.y + direction[1] * middle "
+        "            }; "
+        "            if (insideBoard(testPoint)) low = middle; "
+        "            else high = middle; "
+        "          } "
+        "          nearest = Math.min(nearest, low); "
+        "        } "
+        "        return nearest; "
+        "      } catch (error) { "
+        "        return Infinity; "
+        "      } "
+        "    }; "
         "    const edgeFinding = (kind, primitiveId, net, layer, "
         "        inside, nearestEdgeMil, copperRadiusMil, quality, extra) => { "
         "      if (!boardEdgeEligible) return; "
@@ -2012,12 +2126,15 @@ int main(int argc, char** argv) {
         "  if (tabId) await "
         "    eda.dmt_EditorControl.waitForDocumentReady(tabId); "
         "} "
-        "return { pcb, ready, viaCount: vias.length, "
+        "return { pcb, pcbTotal, pcbIndex: identity.pcbIndex, "
+        "  ready, viaCount: vias.length, "
         "  analyzedPairs, skippedBlindPairs, findings, "
         "  pourCount, pouredCount, unmappedPouredCount, "
+        "  planeGeometrySkipped, "
         "  planeFindings: Object.values(planeMap), "
         "  boardEdgeFindings: Object.values(edgeMap), "
-        "  boardOutlineCount, boardEdgeCheckSkipped: "
+        "  boardOutlineCount, invalidBoardOutlineCount, "
+        "  boardEdgeCheckSkipped: "
         "    !boardEdgeEligible, boardEdgeSkipReason, trackCount, "
         "  padCount, unsupportedPadCount, "
         "  pouredCopperSurfaceCount: edgeCopperSurfaces.length, "
@@ -2031,6 +2148,8 @@ int main(int argc, char** argv) {
     json pcb_report = {
         {"available", false},
         {"viaCount", 0},
+        {"pcbIndex", args.pcb_index},
+        {"pcbTotal", 0},
         {"requiredClearanceMm", via_clearance_mm},
         {"layerAware", false},
         {"analyzedViaPairs", 0},
@@ -2038,9 +2157,11 @@ int main(int argc, char** argv) {
         {"pourCount", 0},
         {"pouredCount", 0},
         {"unmappedPouredCount", 0},
+        {"planeGeometrySkipped", 0},
         {"planeDiagnostics", 0},
         {"boardEdgeClearanceMm", via_clearance_mm},
         {"boardOutlineCount", 0},
+        {"invalidBoardOutlineCount", 0},
         {"boardEdgeCheckSkipped", false},
         {"boardEdgeSkipReason", ""},
         {"trackCount", 0},
@@ -2092,11 +2213,16 @@ int main(int argc, char** argv) {
             data.value("blindViaCount", 0);
         orphan_findings =
             data.value("pcbOrphanComponents", json::array());
+        pcb_report["pcbOrphanComponents"] = orphan_findings;
         pcb_report["viaInPadCount"] =
             data.value("viaInPadCount", 0);
 
         pcb_report["available"] = true;
         pcb_report["ready"] = data.value("ready", false);
+        pcb_report["pcbTotal"] =
+            data.value("pcbTotal", 0);
+        pcb_report["pcbIndex"] =
+            data.value("pcbIndex", args.pcb_index);
         pcb_report["viaCount"] = data.value("viaCount", 0);
         pcb_report["analyzedViaPairs"] =
             data.value("analyzedPairs", 0);
@@ -2108,8 +2234,12 @@ int main(int argc, char** argv) {
             data.value("pouredCount", 0);
         pcb_report["unmappedPouredCount"] =
             data.value("unmappedPouredCount", 0);
+        pcb_report["planeGeometrySkipped"] =
+            data.value("planeGeometrySkipped", 0);
         pcb_report["boardOutlineCount"] =
             data.value("boardOutlineCount", 0);
+        pcb_report["invalidBoardOutlineCount"] =
+            data.value("invalidBoardOutlineCount", 0);
         pcb_report["boardEdgeCheckSkipped"] =
             data.value("boardEdgeCheckSkipped", false);
         pcb_report["boardEdgeSkipReason"] =

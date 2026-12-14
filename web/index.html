@@ -298,6 +298,24 @@
     <div id="issues" class="empty">先点击“开始检查”。</div>
   </section>
 
+  <section class="panel">
+    <h2>多模型修复计划对比</h2>
+    <div class="row">
+      <div class="field narrow">
+        <label for="modelDesignator">目标位号</label>
+        <input id="modelDesignator" placeholder="例如 U1">
+      </div>
+      <div class="field">
+        <label for="modelRequest">修复请求</label>
+        <input id="modelRequest" placeholder="例如 将 Value 设置为 10K">
+      </div>
+    </div>
+    <div class="toolbar">
+      <button id="modelCompareButton" class="secondary">比较多模型</button>
+    </div>
+    <div id="modelCompareResult" class="empty">尚未比较多模型。</div>
+  </section>
+
   <section class="split">
     <section class="panel">
       <h2>执行结果</h2>
@@ -1239,6 +1257,88 @@ $("planButton").addEventListener("click", async () => {
     setBusy(false);
   }
 });
+
+  $("modelCompareButton").addEventListener("click", async () => {
+    const designator = $("modelDesignator").value.trim();
+    const requestText = $("modelRequest").value.trim();
+    if (!designator || !requestText) {
+      notice("请填写目标位号和修复请求。", "error");
+      return;
+    }
+
+    try {
+      setBusy(true);
+      notice("正在请求多个模型并校验修复计划……");
+      const args = planArgs();
+      const result = await request("/api/model-compare", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          ...args,
+          designator,
+          request: requestText,
+        }),
+      });
+      const host = $("modelCompareResult");
+      host.className = "";
+      host.innerHTML = "";
+
+      const models = result.data?.models || [];
+      if (!models.length) {
+        host.className = "empty";
+        host.textContent = "没有返回模型结果。";
+      }
+
+      for (const model of models) {
+        const card = document.createElement("article");
+        card.className = model.ok ? "issue suggestion" : "issue blocked";
+        card.style.marginBottom = "12px";
+
+        const title = document.createElement("h3");
+        title.textContent =
+          `${model.name || "未知模型"} · ${model.model || "-"}`;
+        card.appendChild(title);
+
+        const status = document.createElement("div");
+        status.className = "reason";
+        status.textContent = model.ok
+          ? `计划生成成功，耗时 ${model.durationMs ?? "-"}ms`
+          : `计划生成失败：${model.error || "未知错误"}`;
+        card.appendChild(status);
+
+        if (model.plan) {
+          const plan = document.createElement("div");
+          plan.className = "evidence";
+          const rows = [
+            ["目标位号", model.plan.designator],
+            ["属性", model.plan.propertyName],
+            ["当前值", model.plan.currentValue],
+            ["建议值", model.plan.proposedValue],
+            ["原因", model.plan.reason],
+          ];
+          for (const [key, value] of rows) {
+            const row = document.createElement("div");
+            row.className = "evidence-row";
+            const keyNode = document.createElement("div");
+            keyNode.className = "key";
+            keyNode.textContent = key;
+            const valueNode = document.createElement("div");
+            valueNode.className = "value";
+            valueNode.textContent = value ?? "-";
+            row.append(keyNode, valueNode);
+            plan.appendChild(row);
+          }
+          card.appendChild(plan);
+        }
+        host.appendChild(card);
+      }
+      notice("多模型对比完成。", "ok");
+    } catch (error) {
+      notice(String(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  });
 
   $("detectButton").addEventListener("click", async () => {
     try {
