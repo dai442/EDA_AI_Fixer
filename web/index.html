@@ -581,6 +581,35 @@ Object.assign(recommendationLabels, {
   DIFF_PAIR_LENGTH_MISMATCH: "建议在满足布线空间和阻抗要求的前提下调整差分对长度匹配。",
 });
 
+const intentRecommendations = {
+  ground_thermal_or_current_array:
+    "按接地散热或载流通孔阵列复核，检查电源器件散热需求和板厂塞孔、填孔能力。",
+  ground_multi_via_array:
+    "按接地多过孔阵列复核，确认是否用于散热、载流或接地缝合。",
+  power_current_capacity_array:
+    "按电源载流阵列复核，检查电流需求、压降和板厂填孔能力。",
+  signal_via_array:
+    "检查信号过孔阵列是否用于换层、逃逸或接地缝合，并确认阻抗和回流路径。",
+  ground_single_via_connection:
+    "检查单过孔接地的用途，确认为局部回流、测试结构还是误放盘中孔。",
+  power_single_via_connection:
+    "检查单过孔电源连接的载流能力和换层必要性。",
+  signal_layer_transition:
+    "检查信号盘中孔是否用于换层，并确认回流路径、阻抗和制造工艺。",
+  unassigned_via_in_pad:
+    "无网络盘中孔需要重点复核，检查是否为未完成布线、测试结构或图形残留。",
+  ground_referenced_capacitor:
+    "核对该电容是否在原理图中缺失；若为 PCB 侧新增，确认其去耦、储能或滤波用途和参数。",
+  power_path_capacitor:
+    "核对该电源路径电容的用途、参数以及原理图与 PCB 是否同步。",
+  functional_component_not_in_schematic:
+    "核对该功能器件是否来自板级变体或原理图未同步，并确认连接、封装和 BOM 归属。",
+  unconnected_or_unpopulated_footprint:
+    "确认该封装是否为 DNP、预留器件、测试点或机械占位。",
+  test_point_or_mechanical_structure:
+    "确认该对象是否为测试点、安装件或其他非 BOM 结构。",
+};
+
 function labelOf(map, value) {
   return map[value] || "操作";
 }
@@ -615,6 +644,8 @@ const valueLabels = {
   single: "单过孔",
   signal: "信号网络",
   "no-net": "无网络",
+  "component-pad": "器件焊盘",
+  "unresolved-pad": "未归属焊盘",
 };
 
 const intentLabels = {
@@ -674,6 +705,7 @@ const categoryLabels = {
 };
 
 Object.assign(evidenceLabels, {
+  padId: "焊盘 ID",
   padDesignator: "父器件位号",
   padNumber: "焊盘编号",
   padComponentName: "父器件名称",
@@ -686,6 +718,14 @@ Object.assign(evidenceLabels, {
   nets: "涉及网络",
   padCount: "焊盘数量",
   netCount: "网络数量",
+  padOwnerResolved: "是否映射父器件",
+  padAssociation: "焊盘归属",
+  xMil: "X 坐标（密耳）",
+  yMil: "Y 坐标（密耳）",
+  xMm: "X 坐标（毫米）",
+  yMm: "Y 坐标（毫米）",
+  viaIds: "过孔 ID",
+  rotationDeg: "旋转角度",
 });
 
 function localizedKey(key) {
@@ -715,10 +755,14 @@ function addEvidenceRow(host, key, value) {
   const valueNode = document.createElement("div");
   valueNode.className = "value";
   const rawValue = String(value ?? "").trim();
+  let renderedValue = displayValue(value);
+  if ((key === "padDesignator" || key === "padNumber") && !rawValue) {
+    renderedValue = "未映射";
+  }
   valueNode.textContent =
     key === "componentName" && /^=\{.*\}$/.test(rawValue)
       ? `未解析占位符（${rawValue}）`
-      : displayValue(value);
+      : renderedValue;
   row.append(keyNode, valueNode);
   host.appendChild(row);
 }
@@ -734,7 +778,12 @@ function appendEvidence(card, issue) {
   addEvidenceRow(box, "问题", issueExplanations[issue.code] ||
     issue.message || "系统检测到该问题");
   addEvidenceRow(box, "检测依据", sourceLabel(issue.source));
-  addEvidenceRow(box, "当前网络", issue.net || "没有网络连接");
+  const effectiveNet =
+    issue.net ||
+    issue.evidence?.padNet ||
+    (issue.evidence?.nets || []).filter(Boolean).join("、") ||
+    "没有网络连接";
+  addEvidenceRow(box, "当前网络", effectiveNet);
   if (issue.evidence && typeof issue.evidence === "object") {
     for (const [key, value] of Object.entries(issue.evidence)) {
       addEvidenceRow(box, key, value);
@@ -768,7 +817,9 @@ function appendEvidence(card, issue) {
   }
   if (issue.recommendation) {
     addEvidenceRow(box, "建议",
-      recommendationLabels[issue.code] || issue.recommendation);
+      intentRecommendations[issue.inferredIntent] ||
+      recommendationLabels[issue.code] ||
+      issue.recommendation);
   }
   card.appendChild(box);
 
@@ -1193,6 +1244,7 @@ function renderIssues(result) {
       suggestionTitle.textContent = "需要人工处理";
       suggestion.append(
         suggestionTitle,
+        intentRecommendations[issue.inferredIntent] ||
         recommendationLabels[issue.code] ||
         issue.recommendation ||
           "当前没有可安全自动执行的动作，请在嘉立创 EDA 中人工确认。"
