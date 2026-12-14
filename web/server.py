@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -24,6 +25,7 @@ FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
 CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"
 PROPOSE_BIN = REPO_ROOT / "build" / "propose"
+DECIDE_BIN = REPO_ROOT / "build" / "decide"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 
 
@@ -268,6 +270,40 @@ class Handler(BaseHTTPRequestHandler):
                     "--compare-all",
                 ]
                 self.send_json(run_binary(command, timeout=600))
+                return
+
+            if parsed.path == "/api/decide":
+                issue = payload.get("issue")
+                if not isinstance(issue, dict):
+                    raise ValueError("issue object is required")
+                if not issubclass(type(issue.get("code")), str) or not issue.get("code"):
+                    raise ValueError("issue.code is required")
+                request_text = str(payload.get("request", "")).strip()
+                model_name = str(payload.get("model", "")).strip()
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    suffix=".json",
+                    encoding="utf-8",
+                    delete=False,
+                ) as handle:
+                    json.dump(issue, handle, ensure_ascii=False)
+                    issue_path = Path(handle.name)
+
+                try:
+                    command = [
+                        str(DECIDE_BIN),
+                        "--issue-file",
+                        str(issue_path),
+                    ]
+                    if request_text:
+                        command.extend(["--request", request_text])
+                    if model_name:
+                        command.extend(["--model", model_name])
+                    result = run_binary(command, timeout=180)
+                finally:
+                    issue_path.unlink(missing_ok=True)
+
+                self.send_json(result)
                 return
 
             if parsed.path == "/api/detect":

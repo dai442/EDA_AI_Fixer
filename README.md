@@ -42,7 +42,7 @@ tools execute only policy-approved changes and verify the result.
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
-| LLM 决策候选 | `decide` 针对单个问题生成候选方案、风险排序和推荐理由；强制执行人工审批 |
+| LLM 决策候选 | CLI 与 Web 卡片针对单个问题生成候选方案、风险排序和推荐理由；支持切换选择并强制人工审批 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
 | 位号自动规划 | 根据已占用位号分配最小可用编号 |
 | 位号修改 | 冲突检查、格式检查、自动/手动修改和回读 |

@@ -130,6 +130,70 @@
       color: #765014;
     }
     .suggestion-box strong { display: block; margin-bottom: 4px; }
+    .ai-decision {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 8px;
+      background: #f8f6ff;
+      border: 1px solid #ded5f5;
+    }
+    .ai-decision-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .ai-decision-head strong { color: #51398e; }
+    .ai-decision button {
+      background: #6848b7;
+      color: white;
+    }
+    .ai-decision-status { color: #667085; font-size: 13px; }
+    .ai-decision-output { margin-top: 10px; }
+    .decision-summary {
+      padding: 9px 10px;
+      margin-bottom: 10px;
+      border-radius: 7px;
+      background: white;
+      border: 1px solid #e4ddf4;
+    }
+    .decision-candidate {
+      cursor: pointer;
+      padding: 10px;
+      margin-top: 8px;
+      border-radius: 7px;
+      background: white;
+      border: 1px solid #e4ddf4;
+    }
+    .decision-candidate.selected {
+      background: #faf8ff;
+      border-color: #6848b7;
+      box-shadow: 0 0 0 1px #6848b7 inset;
+    }
+    .decision-candidate.recommended {
+      border-color: #7760b5;
+      box-shadow: 0 0 0 1px #7760b5 inset;
+    }
+    .decision-choice {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .decision-choice input {
+      width: 16px;
+      height: 16px;
+      accent-color: #6848b7;
+    }
+    .decision-candidate-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .decision-line { margin: 4px 0; color: #475467; }
+
     .action-panel {
       margin-top: 10px;
       padding: 12px;
@@ -1257,6 +1321,183 @@ function appendSafetyPanels(host, data, issues = []) {
   }
 }
 
+const decisionActionLabels = {
+  set_property: "设置属性",
+  connect_pin: "连接引脚",
+  set_no_connect: "标记 NC",
+  rename_designator: "重命名位号",
+  suggest_layout_change: "建议调整布局或布线",
+  keep_as_is: "保持现状",
+  manual_review: "人工复核",
+};
+
+const aiDecisionState = new Map();
+
+function aiDecisionIssueKey(issue) {
+  return issue.fingerprint ||
+    issue.issueId ||
+    [issue.code, issue.designator, issue.pcbName].filter(Boolean).join("|");
+}
+
+function renderAiDecision(output, status, result, issueKey, candidatesState) {
+  const decision = result.decision || {};
+  const candidates = decision.candidates || [];
+  const recommendedId = decision.recommendedCandidateId || "";
+  const selectedId =
+    candidatesState.selectedCandidateId ||
+    (candidates.some(item => item.candidateId === recommendedId)
+      ? recommendedId
+      : (candidates[0]?.candidateId || ""));
+
+  candidatesState.selectedCandidateId = selectedId;
+  aiDecisionState.set(issueKey, candidatesState);
+
+  output.innerHTML = "";
+  status.textContent =
+    `模型 ${result.model || "-"} 已完成决策，耗时 ${result.durationMs ?? "-"} ms；` +
+    "当前仅提供候选方案，可以切换选择，但不会自动执行。";
+
+  const summary = document.createElement("div");
+  summary.className = "decision-summary";
+  summary.textContent = decision.decisionSummary || "没有决策摘要";
+  output.appendChild(summary);
+
+  const radioName = "decision-" + issueKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const cards = new Map();
+  let gate = null;
+
+  function updateSelection() {
+    const activeId = candidatesState.selectedCandidateId;
+    for (const [candidateId, node] of cards) {
+      node.classList.toggle("selected", candidateId === activeId);
+    }
+    const selected = candidates.find(item => item.candidateId === activeId);
+    if (gate) {
+      gate.textContent =
+        `当前选择：${activeId || "-"} · ` +
+        `${decisionActionLabels[selected?.action] || selected?.action || "-"}；` +
+        `风险排序：${(decision.riskRanking || []).join(" → ")}；` +
+        `执行门禁：${decision.executionAllowed ? "允许" : "仅建议，必须人工审批"}`;
+    }
+  }
+
+  for (const candidate of candidates) {
+    const item = document.createElement("div");
+    item.className = "decision-candidate" +
+      (candidate.candidateId === recommendedId ? " recommended" : "") +
+      (candidate.candidateId === selectedId ? " selected" : "");
+    item.dataset.candidateId = candidate.candidateId;
+
+    const itemHead = document.createElement("div");
+    itemHead.className = "decision-candidate-head";
+
+    const choice = document.createElement("label");
+    choice.className = "decision-choice";
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = radioName;
+    radio.value = candidate.candidateId;
+    radio.checked = candidate.candidateId === selectedId;
+    radio.addEventListener("change", () => {
+      if (!radio.checked) return;
+      candidatesState.selectedCandidateId = candidate.candidateId;
+      aiDecisionState.set(issueKey, candidatesState);
+      updateSelection();
+    });
+
+    const left = document.createElement("span");
+    left.textContent =
+      `${candidate.candidateId} · ${decisionActionLabels[candidate.action] || candidate.action}`;
+    choice.append(radio, left);
+
+    const right = document.createElement("span");
+    right.textContent =
+      (candidate.candidateId === recommendedId ? "推荐 · " : "") +
+      `风险${confidenceLabels[candidate.riskLevel] || candidate.riskLevel}` +
+      ` · 置信度${confidenceLabels[candidate.confidence] || candidate.confidence}`;
+    itemHead.append(choice, right);
+
+    const reason = document.createElement("div");
+    reason.className = "decision-line";
+    reason.textContent = `理由：${candidate.reason || "无"}`;
+    const impact = document.createElement("div");
+    impact.className = "decision-line";
+    impact.textContent = `影响：${candidate.impact || "无"}`;
+
+    item.append(itemHead, reason, impact);
+    item.addEventListener("click", event => {
+      if (event.target === radio) return;
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change"));
+    });
+    cards.set(candidate.candidateId, item);
+    output.appendChild(item);
+  }
+
+  gate = document.createElement("div");
+  gate.className = "decision-line";
+  output.appendChild(gate);
+  updateSelection();
+}
+
+function appendAiDecision(card, issue) {
+  const panel = document.createElement("div");
+  panel.className = "ai-decision";
+  const issueKey = aiDecisionIssueKey(issue);
+
+  const head = document.createElement("div");
+  head.className = "ai-decision-head";
+  const title = document.createElement("strong");
+  title.textContent = "AI 电气决策";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "生成 AI 决策";
+  head.append(title, button);
+
+  const status = document.createElement("div");
+  status.className = "ai-decision-status";
+  status.textContent = "仅生成候选方案和风险排序，不会自动修改工程。";
+
+  const output = document.createElement("div");
+  output.className = "ai-decision-output";
+  panel.append(head, status, output);
+  card.appendChild(panel);
+
+  const saved = aiDecisionState.get(issueKey);
+  if (saved?.result) {
+    button.textContent = "重新生成 AI 决策";
+    renderAiDecision(output, status, saved.result, issueKey, saved);
+  }
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.textContent = "模型正在分析问题证据……";
+    try {
+      const response = await request("/api/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          issue,
+          request: "请根据问题证据给出候选修复策略、风险排序和推荐理由。",
+        }),
+      });
+      const result = response.data || {};
+      const previous = aiDecisionState.get(issueKey) || {};
+      const state = {
+        result,
+        selectedCandidateId: previous.selectedCandidateId || "",
+      };
+      button.textContent = "重新生成 AI 决策";
+      renderAiDecision(output, status, result, issueKey, state);
+    } catch (error) {
+      status.textContent = "AI 决策生成失败。";
+      output.textContent = String(error.message || error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function renderIssues(result) {
   latestPlanResult = result;
   const host = $("issues");
@@ -1410,6 +1651,7 @@ function renderIssues(result) {
     }
 
     appendEvidence(card, issue);
+    appendAiDecision(card, issue);
 
     const actions = (issue.allowedActions || [])
       .filter(action => executableActions.has(action));
