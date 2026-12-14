@@ -35,10 +35,18 @@ std::vector<std::string> allowed_decision_actions(
         return {"set_property", "keep_as_is", "manual_review"};
     }
     if (issue_code == "PIN_NO_NET_NO_NC" ||
-        issue_code == "FLOATING_PIN" ||
-        issue_code == "DANGLING_WIRE") {
+        issue_code == "FLOATING_PIN") {
         return {"connect_pin", "set_no_connect", "keep_as_is",
                 "manual_review"};
+    }
+    if (issue_code == "DANGLING_WIRE") {
+        return {"remove_dangling_wire", "keep_as_is",
+                "manual_review"};
+    }
+    if (issue_code == "DUPLICATE_DESIGNATOR" ||
+        issue_code == "UNASSIGNED_DESIGNATOR" ||
+        issue_code == "INVALID_DESIGNATOR") {
+        return {"rename_designator", "manual_review"};
     }
     if (issue_code == "MISSING_DECOUPLING" ||
         issue_code == "MISSING_NEARBY_DECOUPLING" ||

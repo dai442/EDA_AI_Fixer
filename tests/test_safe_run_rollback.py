@@ -129,10 +129,8 @@ print(json.dumps({
         "net": "SIG",
         "primitives": [{"primitiveId": "primitive-2", "sheet": "P1"}],
     }],
-    "applyResult": {
-        "propertyStates": {
-            "issue-1": {"value": "10k"}
-        }
+    "propertyStates": {
+        "issue-1": {"value": "10k"}
     },
 }))
 ''',

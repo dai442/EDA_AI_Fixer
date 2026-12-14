@@ -14,7 +14,7 @@ int main() {
     const Case cases[] = {
         {"MULTIPLE_OUTPUT_DRIVERS", eda_fixer::RiskLevel::Refuse, false, true},
         {"POWER_NET_UNSOURCED", eda_fixer::RiskLevel::Suggest, false, true},
-        {"PIN_NO_NET_NO_NC", eda_fixer::RiskLevel::Suggest, false, true},
+        {"PIN_NO_NET_NO_NC", eda_fixer::RiskLevel::Confirm, false, true},
         {"PULL_DIRECTION_CONFLICT", eda_fixer::RiskLevel::Suggest, false, true},
         {"VIA_CLEARANCE_CONFLICT", eda_fixer::RiskLevel::Refuse, false, true},
         {"VIA_PLANE_CLEARANCE_CONFLICT", eda_fixer::RiskLevel::Refuse, false, true},

@@ -14,9 +14,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import uuid
 
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -27,6 +29,17 @@ DETECT_BIN = REPO_ROOT / "build" / "detect"
 PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
+
+
+def normalize_project_path(value):
+    text = str(value or "").strip()
+    while (
+        len(text) >= 2
+        and text[0] == text[-1]
+        and text[0] in {'"', "'"}
+    ):
+        text = text[1:-1].strip()
+    return text
 
 
 def parse_json_output(text: str):
@@ -114,6 +127,82 @@ def run_binary(command: list[str], timeout: int = 300):
         "data": parse_json_output(stdout),
     }
 
+
+
+EXECUTABLE_DECISION_ACTIONS = {
+    "set_property",
+    "connect_pin",
+    "set_no_connect",
+    "remove_dangling_wire",
+    "rename_designator",
+}
+
+
+def validate_decision_selection(issue, decision, candidate_id):
+    if not isinstance(issue, dict) or not isinstance(decision, dict):
+        raise ValueError("issue and decision objects are required")
+    if not candidate_id:
+        raise ValueError("candidateId is required")
+    if not DECIDE_BIN.exists():
+        raise RuntimeError(f"decide binary not found: {DECIDE_BIN}")
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix="-issue.json",
+        encoding="utf-8",
+        delete=False,
+    ) as issue_handle:
+        json.dump(issue, issue_handle, ensure_ascii=False)
+        issue_path = Path(issue_handle.name)
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix="-decision.json",
+        encoding="utf-8",
+        delete=False,
+    ) as decision_handle:
+        json.dump(decision, decision_handle, ensure_ascii=False)
+        decision_path = Path(decision_handle.name)
+
+    try:
+        result = run_binary(
+            [
+                str(DECIDE_BIN),
+                "--issue-file", str(issue_path),
+                "--decision-file", str(decision_path),
+                "--candidate-id", candidate_id,
+            ],
+            timeout=60,
+        )
+    finally:
+        issue_path.unlink(missing_ok=True)
+        decision_path.unlink(missing_ok=True)
+
+    data = result.get("data")
+    if (
+        not result.get("ok")
+        or not isinstance(data, dict)
+        or not data.get("ok")
+        or data.get("mode") != "selection"
+    ):
+        detail = result.get("stderr") or result.get("stdout") or result
+        raise ValueError(f"candidate validation failed: {detail}")
+    return data
+
+
+def write_decision_record(runs_root, record):
+    root = Path(runs_root)
+    if not root.is_absolute():
+        root = REPO_ROOT / root
+    directory = root / "ai-decisions"
+    directory.mkdir(parents=True, exist_ok=True)
+    record_id = f"decision-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    path = directory / f"{record_id}.json"
+    path.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return record_id, path
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -233,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/model-compare":
-                project = str(payload.get("project", "")).strip()
+                project = normalize_project_path(payload.get("project", ""))
                 designator = str(payload.get("designator", "")).strip()
                 request = str(payload.get("request", "")).strip()
                 if not project or not designator or not request:
@@ -307,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/detect":
-                project = str(payload.get("project", "")).strip()
+                project = normalize_project_path(payload.get("project", ""))
                 if not project:
                     raise ValueError("Project path is required")
 
@@ -359,8 +448,261 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(detect_result)
                 return
 
+            if parsed.path == "/api/decision-confirm":
+                issue = payload.get("issue")
+                decision = payload.get("decision")
+                candidate_id = str(
+                    payload.get("candidateId", "")
+                ).strip()
+                confirmed = bool(payload.get("confirmed", False))
+                parameters = payload.get("parameters") or {}
+                if not isinstance(parameters, dict):
+                    raise ValueError("parameters must be an object")
+
+                validated = validate_decision_selection(
+                    issue, decision, candidate_id
+                )
+                candidate = validated.get("selectedCandidate") or {}
+                action = str(candidate.get("action", "")).strip()
+                if not action:
+                    raise ValueError("selected candidate has no action")
+
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
+                record = {
+                    "recordId": None,
+                    "createdAtUnix": int(time.time()),
+                    "issue": {
+                        "code": issue.get("code", ""),
+                        "designator": issue.get("designator", ""),
+                        "fingerprint": issue.get("fingerprint", ""),
+                        "pcbName": issue.get("pcbName", ""),
+                    },
+                    "decision": validated.get("decision", decision),
+                    "selectedCandidateId": candidate_id,
+                    "selectedCandidate": candidate,
+                    "parameters": parameters,
+                    "confirmed": confirmed,
+                    "status": "recorded_only",
+                    "executionPerformed": False,
+                }
+
+                if action not in EXECUTABLE_DECISION_ACTIONS:
+                    record["status"] = "recorded_only"
+                    record_id, record_path = write_decision_record(
+                        runs_root, record
+                    )
+                    record["recordId"] = record_id
+                    record_path.write_text(
+                        json.dumps(record, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    self.send_json({
+                        "ok": True,
+                        "status": "recorded_only",
+                        "executionPerformed": False,
+                        "recordId": record_id,
+                        "recordPath": str(record_path),
+                        "selectedCandidate": candidate,
+                    })
+                    return
+
+                if not confirmed:
+                    record["status"] = "awaiting_approval"
+                    record_id, record_path = write_decision_record(
+                        runs_root, record
+                    )
+                    record["recordId"] = record_id
+                    record_path.write_text(
+                        json.dumps(record, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    self.send_json({
+                        "ok": True,
+                        "status": "awaiting_approval",
+                        "executionPerformed": False,
+                        "recordId": record_id,
+                        "recordPath": str(record_path),
+                    })
+                    return
+
+                project = normalize_project_path(payload.get("project", ""))
+                if not project:
+                    raise ValueError(
+                        "project is required to execute selected candidate"
+                    )
+
+                project_path = Path(project)
+                try:
+                    if project_path.is_file():
+                        mode = project_path.stat().st_mode
+                        if not (mode & 0o200):
+                            raise ValueError(
+                                "工程文件是只读的。请在嘉立创 EDA 中另存为"
+                                "可写工作副本，并关闭原工程后重试。"
+                            )
+                    elif project_path.is_dir() and not os.access(project_path, os.W_OK):
+                        raise ValueError(
+                            "工程目录不可写。请使用可写工作副本。"
+                        )
+                except OSError as error:
+                    raise ValueError(f"无法检查工程写权限：{error}") from error
+
+                value = str(parameters.get("value", "")).strip()
+                target_net = str(
+                    parameters.get("targetNet", "")
+                ).strip()
+                property_name = str(
+                    parameters.get("property", "Value")
+                ).strip() or "Value"
+
+                if action == "set_property" and not value:
+                    raise ValueError(
+                        "set_property requires parameters.value"
+                    )
+                if action == "connect_pin" and not target_net:
+                    raise ValueError(
+                        "connect_pin requires parameters.targetNet"
+                    )
+
+                plan_args = ["--project", project]
+                schematic = str(payload.get("schematic", "")).strip()
+                page = str(payload.get("page", "")).strip()
+                if schematic:
+                    plan_args.extend(["--schematic", schematic])
+                if page:
+                    plan_args.extend(["--page", page])
+
+                plan_result = run_fix(plan_args, runs_root, timeout=600)
+                plan_data = plan_result.get("data")
+                if (
+                    not plan_result.get("ok")
+                    or not isinstance(plan_data, dict)
+                    or not plan_data.get("ok")
+                    or not plan_data.get("runId")
+                ):
+                    record["status"] = "plan_failed"
+                    record_id, _ = write_decision_record(runs_root, record)
+                    self.send_json({
+                        "ok": True,
+                        "status": "plan_failed",
+                        "executionPerformed": False,
+                        "executionOk": False,
+                        "recordId": record_id,
+                        "planResult": plan_result,
+                    })
+                    return
+
+                run_id = str(plan_data["runId"])
+                execution_args = [
+                    "--resume", run_id,
+                    "--apply",
+                ]
+                fingerprint = str(
+                    issue.get("fingerprint", "")
+                ).strip()
+                code = str(issue.get("code", "")).strip()
+                if fingerprint:
+                    execution_args.extend([
+                        "--select-fingerprint",
+                        f"{fingerprint}={action}",
+                    ])
+                elif code:
+                    execution_args.extend([
+                        "--select-code",
+                        f"{code}={action}",
+                    ])
+                else:
+                    raise ValueError(
+                        "selected candidate requires an issue selector"
+                    )
+
+                if action == "set_property":
+                    execution_args.extend([
+                        "--property", property_name,
+                        "--value", value,
+                    ])
+                elif action == "connect_pin":
+                    execution_args.extend(["--target-net", target_net])
+
+                record["status"] = "execution_started"
+                record["runId"] = run_id
+                record["action"] = action
+                record_id, record_path = write_decision_record(
+                    runs_root, record
+                )
+                record["recordId"] = record_id
+
+                execution_result = run_fix(
+                    execution_args, runs_root, timeout=900
+                )
+                execution_ok = bool(execution_result.get("ok"))
+                status = (
+                    "applied_and_verified"
+                    if execution_ok else
+                    "execution_failed_or_rolled_back"
+                )
+
+                execution_summary = {}
+                if not execution_ok:
+                    run_directory = Path(
+                        plan_data.get("runDirectory", "")
+                    )
+                    rollback_path = run_directory / "rollback.json"
+                    if rollback_path.is_file():
+                        try:
+                            rollback = json.loads(
+                                rollback_path.read_text(encoding="utf-8")
+                            )
+                            failure = rollback.get("failure") or {}
+                            failure_result = failure.get("result") or {}
+                            netlist = failure_result.get(
+                                "netlistVerification"
+                            ) or {}
+                            execution_summary = {
+                                "rolledBack":
+                                    rollback.get("status") == "rolled_back",
+                                "recoveryVerified": bool(
+                                    rollback.get("recoveryVerified")
+                                ),
+                                "snapshotRestored": bool(
+                                    (rollback.get("compare") or {}).get(
+                                        "identical"
+                                    )
+                                ),
+                                "failureStage":
+                                    failure.get("stage", ""),
+                                "netlistVerification": netlist,
+                            }
+                        except (OSError, json.JSONDecodeError):
+                            execution_summary = {}
+
+                record["status"] = status
+                record["executionPerformed"] = True
+                record["executionOk"] = execution_ok
+                record["executionSummary"] = execution_summary
+                record_path.write_text(
+                    json.dumps(record, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+                self.send_json({
+                    "ok": True,
+                    "status": status,
+                    "executionPerformed": True,
+                    "executionOk": execution_ok,
+                    "executionSummary": execution_summary,
+                    "recordId": record_id,
+                    "recordPath": str(record_path),
+                    "runId": run_id,
+                    "planResult": plan_result,
+                    "executionResult": execution_result,
+                })
+                return
+
             if parsed.path == "/api/plan":
-                project = str(payload.get("project", "")).strip()
+                project = normalize_project_path(payload.get("project", ""))
                 if not project:
                     raise ValueError("Project path is required")
                 args = ["--project", project]

@@ -1,7 +1,10 @@
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
+#include <limits>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +43,88 @@ bool read_argument(int argc, char** argv, int& index,
 int fail(const std::string& message) {
     std::cerr << message << '\n';
     return 1;
+}
+
+std::string normalize_project_path(std::string value) {
+    value.erase(
+        value.begin(),
+        std::find_if(
+            value.begin(), value.end(),
+            [](unsigned char ch) { return !std::isspace(ch); }));
+    value.erase(
+        std::find_if(
+            value.rbegin(), value.rend(),
+            [](unsigned char ch) { return !std::isspace(ch); }).base(),
+        value.end());
+    if (value.size() >= 2 &&
+        ((value.front() == '"' && value.back() == '"') ||
+         (value.front() == '\'' && value.back() == '\''))) {
+        value = value.substr(1, value.size() - 2);
+    }
+    std::replace(value.begin(), value.end(), '\\', '/');
+    if (value.size() >= 3 &&
+        std::isalpha(static_cast<unsigned char>(value[0])) &&
+        value[1] == ':' && value[2] == '/') {
+        const char drive = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(value[0])));
+        value = "/mnt/" + std::string(1, drive) + value.substr(2);
+    }
+    while (value.size() > 1 && value.back() == '/') {
+        value.pop_back();
+    }
+    return value;
+}
+
+
+std::string lowercase_ascii(std::string value) {
+    std::transform(
+        value.begin(), value.end(), value.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return value;
+}
+
+
+std::string project_match_key(std::string value) {
+    const auto bar = value.find('|');
+    if (bar != std::string::npos) {
+        value = value.substr(0, bar);
+    }
+    value = lowercase_ascii(value);
+    const std::string prefix = "proprj";
+    const std::string copy_token =
+        "\xE5\xB7\xA5\xE4\xBD\x9C\xE5\x89\xAF\xE6\x9C\xAC";
+    auto erase_all = [](std::string& target, const std::string& token) {
+        if (token.empty()) return;
+        std::size_t position = 0;
+        while ((position = target.find(token, position)) !=
+               std::string::npos) {
+            target.erase(position, token.size());
+        }
+    };
+    erase_all(value, prefix);
+    erase_all(value, copy_token);
+    std::string result;
+    for (unsigned char ch : value) {
+        if (ch >= 128 ||
+            std::isalnum(ch) ||
+            ch == '.' || ch == '_' || ch == '-') {
+            if (ch == '.' || ch == '_' || ch == '-') {
+                continue;
+            }
+            result.push_back(static_cast<char>(ch));
+        }
+    }
+    return result;
+}
+
+std::string project_stem(const std::string& path) {
+    const auto slash = path.find_last_of('/');
+    const std::string name =
+        slash == std::string::npos ? path : path.substr(slash + 1);
+    const auto dot = name.find_last_of('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
 std::string string_field(const json& object, const char* key,
@@ -92,6 +177,13 @@ int main(int argc, char** argv) {
 
     eda_fixer::EdaCli cli(args.cli, "");
     std::vector<std::string> session_candidates;
+    std::vector<json> alive_sessions;
+    const std::string requested_project =
+        normalize_project_path(args.project);
+    const std::string requested_stem =
+        lowercase_ascii(project_stem(requested_project));
+    const std::string requested_key =
+        project_match_key(requested_stem);
     const auto sessions = cli.execute({"session", "list"});
     if (sessions.ok && sessions.body.contains("value") &&
         sessions.body["value"].is_array()) {
@@ -104,48 +196,145 @@ int main(int argc, char** argv) {
             if (candidate.empty()) {
                 continue;
             }
-            if (string_field(session, "origin") == "user") {
-                session_candidates.push_back(candidate);
-            }
-        }
-        for (const json& session : sessions.body["value"]) {
-            if (string_field(session, "status") != "alive") {
+            alive_sessions.push_back(session);
+            const std::string session_path =
+                normalize_project_path(
+                    string_field(session, "path"));
+            const std::string session_title =
+                lowercase_ascii(string_field(session, "title"));
+            const bool path_matches =
+                !session_path.empty() &&
+                session_path == requested_project;
+            const std::string session_title_key =
+                project_match_key(string_field(session, "title"));
+            const bool title_matches =
+                (!requested_stem.empty() &&
+                 !session_title.empty() &&
+                 session_title.find(requested_stem) !=
+                     std::string::npos) ||
+                (!requested_key.empty() &&
+                 session_title_key == requested_key);
+            if (!path_matches && !title_matches) {
                 continue;
             }
-            if (string_field(session, "path") != args.project) {
-                continue;
-            }
-            const std::string candidate =
-                string_field(session, "sessionId");
-            if (!candidate.empty() &&
-                std::find(session_candidates.begin(),
+            if (std::find(session_candidates.begin(),
                           session_candidates.end(), candidate) ==
-                    session_candidates.end()) {
+                session_candidates.end()) {
                 session_candidates.push_back(candidate);
             }
         }
     }
 
     std::string session_id;
-    eda_fixer::CliResponse probe_info;
+    eda_fixer::CliResponse info;
     const std::string query_code =
         "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
         "return list;";
 
-    for (const std::string& candidate : session_candidates) {
+    auto wait_for_schematics = [&](const std::string& candidate) {
         eda_fixer::EdaCli probe(args.cli, candidate);
-        probe_info = probe.invoke(query_code);
-        if (probe_info.ok && probe_info.body.contains("value") &&
-            probe_info.body["value"].is_array() &&
-            !probe_info.body["value"].empty()) {
-            session_id = candidate;
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            auto response = probe.invoke(query_code);
+            if (response.ok && response.body.contains("value") &&
+                response.body["value"].is_array() &&
+                !response.body["value"].empty()) {
+                info = response;
+                session_id = candidate;
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        return false;
+    };
+
+    for (const std::string& candidate : session_candidates) {
+        if (wait_for_schematics(candidate)) {
             break;
         }
     }
 
     if (session_id.empty()) {
+        std::error_code size_error;
+        const auto requested_size =
+            std::filesystem::file_size(args.project, size_error);
+        if (!size_error && requested_size > 0) {
+            std::string best_candidate;
+            std::uintmax_t best_delta =
+                std::numeric_limits<std::uintmax_t>::max();
+            const std::string size_probe_code =
+                "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
+                "let projectFileSize = null; "
+                "try { "
+                "  const file = await eda.sys_FileManager.getProjectFile("
+                "    '__eda_fixer_probe', '', 'epro2'); "
+                "  if (file && typeof file.size === 'number') "
+                "projectFileSize = file.size; "
+                "} catch (error) {} "
+                "return { "
+                "  schematics: Array.isArray(list) ? list : [], "
+                "  projectFileSize "
+                "};";
+            for (const json& session : alive_sessions) {
+                const std::string candidate =
+                    string_field(session, "sessionId");
+                if (candidate.empty()) {
+                    continue;
+                }
+                eda_fixer::EdaCli probe(args.cli, candidate);
+                auto response = probe.invoke(size_probe_code);
+                if (!response.ok || !response.body.contains("value") ||
+                    !response.body["value"].is_object()) {
+                    continue;
+                }
+                const json& value = response.body["value"];
+                if (!value.contains("schematics") ||
+                    !value["schematics"].is_array() ||
+                    value["schematics"].empty() ||
+                    !value.contains("projectFileSize") ||
+                    !value["projectFileSize"].is_number()) {
+                    continue;
+                }
+                const auto exported_size = static_cast<std::uintmax_t>(
+                    value["projectFileSize"].get<double>());
+                if (exported_size == 0) {
+                    continue;
+                }
+                const std::uintmax_t delta =
+                    exported_size > requested_size
+                        ? exported_size - requested_size
+                        : requested_size - exported_size;
+                if (delta < best_delta) {
+                    best_delta = delta;
+                    best_candidate = candidate;
+                }
+            }
+            const std::uintmax_t tolerance =
+                std::max<std::uintmax_t>(65536, requested_size / 10);
+            if (!best_candidate.empty() && best_delta <= tolerance) {
+                session_candidates.push_back(best_candidate);
+                wait_for_schematics(best_candidate);
+            }
+        }
+    }
+
+    if (session_id.empty() && !session_candidates.empty()) {
+        std::cerr << "Matching EDA window exists but context is not ready\n";
+        for (const json& session : alive_sessions) {
+            std::cerr << "session="
+                      << string_field(session, "sessionId")
+                      << " origin="
+                      << string_field(session, "origin")
+                      << " path="
+                      << string_field(session, "path")
+                      << " title="
+                      << string_field(session, "title") << '\n';
+        }
+        return fail("Failed to query schematic context");
+    }
+
+    if (session_id.empty()) {
         const auto opened =
-            cli.execute({"open", "--path", args.project});
+            cli.execute({"open", "--path", eda_fixer::to_windows_path(args.project)});
         if (!opened.ok || !opened.body.contains("value") ||
             !opened.body["value"].is_object()) {
             std::cerr << opened.raw << '\n';
@@ -159,7 +348,6 @@ int main(int argc, char** argv) {
     }
 
     eda_fixer::EdaCli session(args.cli, session_id);
-    eda_fixer::CliResponse info;
     for (int attempt = 0; attempt < 20; ++attempt) {
         info = session.invoke(
             "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "

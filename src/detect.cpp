@@ -1500,6 +1500,7 @@ int main(int argc, char** argv) {
                     bool semantic_has_position = false;
                     double semantic_x = 0.0;
                     double semantic_y = 0.0;
+                    std::string semantic_pin_id;
                     const auto physical_it = physical_pins.find(
                         designator + "|" + semantic_number);
                     if (physical_it != physical_pins.end()) {
@@ -1509,6 +1510,8 @@ int main(int argc, char** argv) {
                             semantic_flag(physical, "noConnected");
                         semantic_x = semantic_coordinate(physical, "x");
                         semantic_y = semantic_coordinate(physical, "y");
+                        semantic_pin_id =
+                            semantic_string(physical, "pinId");
                         semantic_has_position = true;
                     }
                     const std::string semantic_pin_name =
@@ -1532,6 +1535,7 @@ int main(int argc, char** argv) {
                         {"component", designator},
                         {"componentName", device_name},
                         {"pinNumber", semantic_number},
+                        {"pinId", semantic_pin_id},
                         {"pinType", semantic_type},
                         {"noConnected", semantic_nc},
                         {"net", net},
@@ -1926,9 +1930,16 @@ int main(int argc, char** argv) {
                 const std::string label =
                     semantic_string(pin, "component") + "." +
                     semantic_string(pin, "pinNumber");
+                std::vector<std::string> pin_ids;
+                const std::string pin_id =
+                    semantic_string(pin, "pinId");
+                if (!pin_id.empty()) {
+                    pin_ids.push_back(pin_id);
+                }
                 json finding = issue(
                     "PIN_NO_NET_NO_NC", "suggestion",
-                    "Pin " + label + " has no net and no NC marker", {});
+                    "Pin " + label + " has no net and no NC marker",
+                    pin_ids, pin_component);
                 finding["source"] = "schematic";
                 finding["fingerprint"] =
                     semantic_fingerprint(

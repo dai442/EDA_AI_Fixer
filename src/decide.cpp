@@ -19,6 +19,8 @@ struct Arguments {
     std::string issue_id;
     std::string request;
     std::string model_name;
+    std::string decision_file;
+    std::string candidate_id;
     bool list_models = false;
     bool compare_all = false;
 };
@@ -27,6 +29,7 @@ void usage() {
     std::cout
         << "Usage:\n"
         << "  decide --issue-file FILE [--issue-id ID] \\\n"
+        << "         [--decision-file FILE --candidate-id A|B|C] \\\n"
         << "         [--request TEXT] [--model NAME] [--compare-all]\n"
         << "  decide --list-models\n";
 }
@@ -158,6 +161,7 @@ json decision_tool() {
                                       json::array({
                                           "set_property", "connect_pin",
                                           "set_no_connect",
+                                          "remove_dangling_wire",
                                           "rename_designator",
                                           "suggest_layout_change",
                                           "keep_as_is", "manual_review"})}}},
@@ -287,6 +291,10 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.request);
         } else if (option == "--model") {
             parsed = read_argument(argc, argv, i, args.model_name);
+        } else if (option == "--decision-file") {
+            parsed = read_argument(argc, argv, i, args.decision_file);
+        } else if (option == "--candidate-id") {
+            parsed = read_argument(argc, argv, i, args.candidate_id);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -336,6 +344,51 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         return fail(std::string("Issue loading failed: ") +
                     error.what());
+    }
+
+    if (!args.decision_file.empty()) {
+        try {
+            if (args.candidate_id.empty()) {
+                throw std::runtime_error(
+                    "candidate id is required for validation mode");
+            }
+            json document = read_json_file(args.decision_file);
+            json decision =
+                document.contains("decision") &&
+                        document["decision"].is_object()
+                    ? document["decision"]
+                    : document;
+            const json normalized =
+                eda_fixer::validate_llm_decision(issue, decision);
+            const std::string candidate_id = args.candidate_id;
+            const json* selected = nullptr;
+            for (const json& candidate : normalized["candidates"]) {
+                if (candidate.value("candidateId", std::string{}) ==
+                    candidate_id) {
+                    selected = &candidate;
+                    break;
+                }
+            }
+            if (selected == nullptr) {
+                throw std::runtime_error(
+                    "selected candidate does not exist");
+            }
+            std::cout << json({
+                             {"ok", true},
+                             {"mode", "selection"},
+                             {"issue", issue_summary(issue)},
+                             {"selectedCandidateId", candidate_id},
+                             {"selectedCandidate", *selected},
+                             {"decision", normalized},
+                             {"manualApprovalRequired", true},
+                             {"executionAllowed", false},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        } catch (const std::exception& error) {
+            return fail(std::string("Selection validation failed: ") +
+                        error.what());
+        }
     }
 
     if (args.compare_all) {

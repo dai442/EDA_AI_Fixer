@@ -46,4 +46,51 @@ with tempfile.TemporaryDirectory() as temp:
     assert restored.returncode == 0, restored.stderr or restored.stdout
     assert eprj3.read_text(encoding="utf-8") == '{"name":"demo"}\n'
 
+
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    archive = root / "demo.epro2"
+    original_bytes = b"PK-demo-baseline"
+    archive.write_bytes(original_bytes)
+
+    target = root / "archive-snapshot"
+    created = subprocess.run(
+        [str(snapshot_bin), "create", "--project", str(archive),
+         "--target", str(target)],
+        text=True, capture_output=True, check=False,
+    )
+    assert created.returncode == 0, created.stderr or created.stdout
+    created_data = json.loads(created.stdout)
+    assert created_data["projectKind"] == "archive-file"
+    assert (target / "demo.epro2").read_bytes() == original_bytes
+
+    compared = subprocess.run(
+        [str(snapshot_bin), "compare", "--project", str(archive),
+         "--root", str(target)],
+        text=True, capture_output=True, check=False,
+    )
+    assert compared.returncode == 0
+    assert json.loads(compared.stdout)["identical"] is True
+
+    modified_bytes = b"PK-demo-modified"
+    archive.write_bytes(modified_bytes)
+    compared = subprocess.run(
+        [str(snapshot_bin), "compare", "--project", str(archive),
+         "--root", str(target)],
+        text=True, capture_output=True, check=False,
+    )
+    assert compared.returncode == 0
+    assert json.loads(compared.stdout)["identical"] is False
+
+    rescue = root / "demo.epro2-rescue-test"
+    restored = subprocess.run(
+        [str(snapshot_bin), "restore", "--project", str(archive),
+         "--root", str(target), "--rescue", str(rescue), "--apply"],
+        text=True, capture_output=True, check=False,
+    )
+    assert restored.returncode == 0, restored.stderr or restored.stdout
+    assert archive.read_bytes() == original_bytes
+    assert rescue.read_bytes() == modified_bytes
+
 print("snapshot project-file tests passed")

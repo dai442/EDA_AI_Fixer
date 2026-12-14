@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -145,6 +146,63 @@ std::map<std::string, json> fingerprint_map(const json& drc) {
         result[eda_fixer::drc_fingerprint(item)] = item;
     }
     return result;
+}
+
+std::set<std::string> drc_primitive_ids(const json& item) {
+    std::set<std::string> result;
+    if (!item.contains("primitives") || !item["primitives"].is_array()) {
+        return result;
+    }
+    for (const json& primitive : item["primitives"]) {
+        const std::string id =
+            primitive.value("primitiveId", std::string{});
+        if (!id.empty()) {
+            result.insert(id);
+        }
+    }
+    return result;
+}
+
+std::set<std::string> drc_sheet_ids(const json& item) {
+    std::set<std::string> result;
+    if (!item.contains("primitives") || !item["primitives"].is_array()) {
+        return result;
+    }
+    for (const json& primitive : item["primitives"]) {
+        const std::string sheet =
+            primitive.value("sheet", std::string{});
+        if (!sheet.empty()) {
+            result.insert(sheet);
+        }
+    }
+    return result;
+}
+
+bool is_group_reduction(
+    const json& after_item,
+    const json& before_item) {
+    if (after_item.value("rule", std::string{}) !=
+        before_item.value("rule", std::string{})) {
+        return false;
+    }
+    if (after_item.value("net", std::string{}) !=
+        before_item.value("net", std::string{})) {
+        return false;
+    }
+    if (drc_sheet_ids(after_item) != drc_sheet_ids(before_item)) {
+        return false;
+    }
+    const auto after_ids = drc_primitive_ids(after_item);
+    const auto before_ids = drc_primitive_ids(before_item);
+    if (after_ids.empty() || before_ids.size() <= after_ids.size()) {
+        return false;
+    }
+    for (const std::string& id : after_ids) {
+        if (before_ids.count(id) == 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool contains_target_primitive(const std::map<std::string, json>& drc,
@@ -473,11 +531,19 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::error_code project_error;
-    if (fs::is_regular_file(args.project_path, project_error)) {
-        args.project_path =
-            fs::absolute(args.project_path).parent_path().string();
+    const fs::path project_path_object =
+        fs::absolute(args.project_path);
+    const bool archive_project =
+        fs::is_regular_file(project_path_object, project_error) &&
+        project_path_object.extension() == ".epro2";
+    if (!archive_project &&
+        fs::is_regular_file(project_path_object, project_error)) {
+        args.project_path = project_path_object.parent_path().string();
     }
-    if (!fs::is_directory(args.project_path) ||
+    const bool valid_project_path =
+        archive_project ||
+        fs::is_directory(args.project_path);
+    if (!valid_project_path ||
         !fs::is_directory(args.snapshot_root)) {
         return fail("Project or snapshot directory is missing");
     }
@@ -542,7 +608,8 @@ int main(int argc, char** argv) {
         "--plan",       args.plan,       "--session",
         args.session,   "--project-id",  args.project_id,
         "--schematic",  args.schematic,  "--page",
-        args.page,      "--snapshot-root", args.snapshot_root,
+        args.page,      "--project-path", args.project_path,
+        "--snapshot-root", args.snapshot_root,
         "--cli",        args.cli,
     };
     if (args.apply) {
@@ -607,42 +674,71 @@ int main(int argc, char** argv) {
     json introduced = json::array();
     json persisting = json::array();
     json resolved = json::array();
+    std::set<std::string> matched_before_fingerprints;
 
     for (const auto& entry : after_fingerprints) {
-        if (before_fingerprints.find(entry.first) ==
-            before_fingerprints.end()) {
-            introduced.push_back({
+        const auto exact_before =
+            before_fingerprints.find(entry.first);
+        if (exact_before != before_fingerprints.end()) {
+            persisting.push_back({
                 {"fingerprint", entry.first},
                 {"problem", entry.second},
             });
-        } else {
+            matched_before_fingerprints.insert(exact_before->first);
+            continue;
+        }
+
+        const std::pair<const std::string, json>* reduced_from = nullptr;
+        for (const auto& before_entry : before_fingerprints) {
+            if (matched_before_fingerprints.count(before_entry.first) != 0) {
+                continue;
+            }
+            if (is_group_reduction(entry.second, before_entry.second)) {
+                reduced_from = &before_entry;
+                break;
+            }
+        }
+        if (reduced_from != nullptr) {
             persisting.push_back({
+                {"fingerprint", entry.first},
+                {"problem", entry.second},
+                {"change", "group_reduced"},
+                {"derivedFromFingerprint", reduced_from->first},
+            });
+            matched_before_fingerprints.insert(reduced_from->first);
+        } else {
+            introduced.push_back({
                 {"fingerprint", entry.first},
                 {"problem", entry.second},
             });
         }
     }
     for (const auto& entry : before_fingerprints) {
-        if (after_fingerprints.find(entry.first) ==
-            after_fingerprints.end()) {
-            resolved.push_back({
-                {"fingerprint", entry.first},
-                {"problem", entry.second},
-            });
+        if (after_fingerprints.find(entry.first) !=
+                after_fingerprints.end() ||
+            matched_before_fingerprints.count(entry.first) != 0) {
+            continue;
         }
+        resolved.push_back({
+            {"fingerprint", entry.first},
+            {"problem", entry.second},
+        });
     }
 
     bool target_resolved = true;
     for (const json& action : approved_targets) {
         const std::string selected_action =
             action.value("selectedAction", std::string{});
+        const json apply_result =
+            applied.value.contains("applyResult") &&
+                    applied.value["applyResult"].is_object()
+                ? applied.value["applyResult"]
+                : applied.value;
         if (selected_action == "set_property") {
             const std::string issue_id =
                 action.value("issueId", std::string{});
             const std::string expected =
                 action.value("propertyValue", std::string{});
-            const json apply_result =
-                applied.value.value("applyResult", json::object());
             target_resolved =
                 target_resolved &&
                 apply_result.contains("propertyStates") &&
@@ -652,6 +748,30 @@ int main(int argc, char** argv) {
             continue;
         }
         if (selected_action == "rename_designator") {
+            continue;
+        }
+        if (selected_action == "set_no_connect") {
+            const json pin_states =
+                apply_result.value("pinStates", json::object());
+            if (action.contains("primitiveIds") &&
+                action["primitiveIds"].is_array()) {
+                for (const json& id_value : action["primitiveIds"]) {
+                    if (id_value.is_string()) {
+                        target_resolved =
+                            target_resolved &&
+                            pin_states.value(
+                                id_value.get<std::string>(), false);
+                    }
+                }
+            }
+            continue;
+        }
+        if (selected_action == "connect_pin") {
+            const json netlist =
+                apply_result.value(
+                    "netlistVerification", json::object());
+            target_resolved =
+                target_resolved && netlist.value("ok", false);
             continue;
         }
         const std::string fingerprint =

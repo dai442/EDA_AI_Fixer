@@ -193,6 +193,25 @@
       margin-bottom: 6px;
     }
     .decision-line { margin: 4px 0; color: #475467; }
+    .decision-approval {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #e4ddf4;
+    }
+    .decision-approval input {
+      width: min(260px, 100%);
+      margin-left: 8px;
+    }
+    .decision-approval-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .decision-approval-status {
+      color: #475467;
+      font-size: 13px;
+    }
 
     .action-panel {
       margin-top: 10px;
@@ -310,6 +329,21 @@
       overflow: auto;
       font: 12px/1.55 var(--mono);
     }
+    .issue-search-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 12px;
+    }
+    .issue-search-row input {
+      flex: 1;
+      min-width: 240px;
+    }
+    .issue-search-status {
+      color: var(--muted);
+      font-size: 13px;
+      white-space: nowrap;
+    }
     .empty { color: var(--muted); padding: 10px 0; }
     .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
@@ -359,6 +393,11 @@
 
   <section class="panel">
     <h2>发现的问题</h2>
+    <div class="issue-search-row">
+      <input id="issueSearch" type="search"
+        placeholder="搜索位号、网络、问题类型、规则、证据或意图">
+      <span id="issueSearchStatus"></span>
+    </div>
     <div id="issues" class="empty">先点击“开始检查”。</div>
   </section>
 
@@ -466,6 +505,16 @@ const statusLabels = {
   approved: "已批准",
   applied_and_verified: "已完成并验证",
 };
+
+Object.assign(codeLabels, {
+  OVERLAPPIN: "图元重叠",
+  SHOWDANDLING: "悬空导线",
+  PORTTONET: "端口与网络连接不一致",
+  NETOBJECTONGRID: "网络对象未对齐栅格",
+  CHECKFLOATPIN: "悬空引脚",
+  PIN_NO_NET_NO_NC: "引脚未连接且未标记 NC",
+  FLOATING_PIN: "悬空引脚",
+});
 
 const issueExplanations = {
     DFM_THIN_TRACE: "极细走线工艺",
@@ -582,7 +631,10 @@ const ruleLabels = {
   CHECKFLOATPIN: "悬空引脚检查",
   SHOWDANDLING: "悬空导线检查",
   MISSING_VALUE: "元件参数检查",
-  ATTRMATCHCODE: "元件属性与供应商编号检查",
+  ATTRMATCHCODE: "元件属性与供应商编号不匹配检查",
+  OVERLAPPIN: "图元重叠检查",
+  PORTTONET: "端口与网络连接检查",
+  NETOBJECTONGRID: "网络对象栅格对齐检查",
 };
 
 const evidenceLabels = {
@@ -747,6 +799,15 @@ function sourceLabel(value) {
   }[value] || "其他检查";
 }
 
+Object.assign(issueExplanations, {
+  OVERLAPPIN: "图元位置发生重叠，可能造成图形遮挡、连线交叉或误连接，需要核对局部布局。",
+  SHOWDANDLING: "导线端点没有连接到有效引脚，可能是画图时残留的未完成导线或缺少网络标签。",
+  PORTTONET: "端口与所连接网络的名称或类型不一致，需要确认端口定义和网络关系。",
+  NETOBJECTONGRID: "网络对象没有对齐到栅格，可能影响布线一致性和后续编辑。",
+  CHECKFLOATPIN: "引脚没有网络连接，也没有标记 NC，需要确认该引脚是应连接网络还是可悬空。",
+  PIN_NO_NET_NO_NC: "引脚既没有连接网络，也没有标记 NC，存在悬空输入或遗漏连接的风险。",
+});
+
 const valueLabels = {
   in: "输入",
   input: "输入",
@@ -800,6 +861,22 @@ Object.assign(evidenceLabels, {
   distanceMm: "实际距离（毫米）",
   radiusMm: "检查半径（毫米）",
   inputOrBatteryRail: "是否输入或电池电源轨",
+});
+
+Object.assign(valueLabels, {
+  RECT: "矩形",
+  ELLIPSE: "椭圆",
+  OVAL: "长圆",
+  NGON: "多边形",
+  "track-lines-only": "仅统计走线，未包含过孔长度",
+  PcbDecouplingTooFar: "PCB 去耦距离过远",
+  PowerTraceTooNarrow: "电源走线过窄",
+  BlindVia: "盲埋孔",
+  DiffPairLengthMismatch: "差分对长度差超限",
+  Pad: "焊盘",
+  Via: "过孔",
+  Track: "走线",
+  Poured: "覆铜",
 });
 
 const intentLabels = {
@@ -995,6 +1072,79 @@ function addEvidenceRow(host, key, value) {
   host.appendChild(row);
 }
 
+function issueTitle(issue) {
+  if (codeLabels[issue.code]) return codeLabels[issue.code];
+  if (issue.rule && ruleLabels[issue.rule]) {
+    return ruleLabels[issue.rule].replace(/检查$/, "");
+  }
+  return "设计检查问题";
+}
+
+function issueDescription(issue) {
+  if (issueExplanations[issue.code]) {
+    return issueExplanations[issue.code];
+  }
+  const message = String(issue.message || "").trim();
+  if (/[\u3400-\u9fff]/.test(message)) {
+    return message;
+  }
+  if (issue.rule && ruleLabels[issue.rule]) {
+    return `嘉立创原生 DRC 报告了“${ruleLabels[issue.rule]}”问题。`;
+  }
+  return `系统检测到需要人工确认的${issueTitle(issue)}问题。`;
+}
+
+function issueDesignators(issue) {
+  const evidence = issue.evidence || {};
+  const values = [
+    issue.designator,
+    evidence.designator,
+    evidence.component,
+    evidence.consumer,
+    evidence.padDesignator,
+  ];
+  if (typeof evidence.powerPin === "string") {
+    values.push(evidence.powerPin.split(".")[0]);
+  }
+  return [...new Set(
+    values
+      .filter(value => typeof value === "string" && value.trim())
+      .map(value => value.trim().toLowerCase())
+  )];
+}
+
+function isBareDesignatorTerm(term) {
+  return /^[a-z]+\d+$/i.test(term);
+}
+
+function issueMatchesSearchTerm(issue, term) {
+  if (isBareDesignatorTerm(term)) {
+    return issueDesignators(issue).includes(term.toLowerCase());
+  }
+  return issueSearchText(issue).includes(term);
+}
+
+function issueSearchText(issue) {
+  const localized = [
+    issue.issueId,
+    issue.designator,
+    issue.net,
+    issue.pcbName,
+    issueTitle(issue),
+    issueDescription(issue),
+    codeLabels[issue.code],
+    ruleLabels[issue.rule],
+    issue.inferredIntent ? intentLabels[issue.inferredIntent] : "",
+    ...(issue.alternativeIntents || []).map(
+      value => intentLabels[value] || value
+    ),
+    ...(issue.reviewFocus || []).map(
+      value => valueLabels[value] || value
+    ),
+  ].filter(Boolean);
+  return `${localized.join(" ")} ${JSON.stringify(issue || {})}`.toLowerCase();
+}
+
 function appendEvidence(card, issue) {
   const box = document.createElement("div");
   box.className = "evidence";
@@ -1003,8 +1153,7 @@ function appendEvidence(card, issue) {
   title.textContent = "问题位置与原因";
   box.appendChild(title);
 
-  addEvidenceRow(box, "问题", issueExplanations[issue.code] ||
-    issue.message || "系统检测到该问题");
+  addEvidenceRow(box, "问题", issueDescription(issue));
   addEvidenceRow(box, "检测依据", sourceLabel(issue.source));
   const effectiveNet =
     issue.net ||
@@ -1073,7 +1222,7 @@ function appendEvidence(card, issue) {
     sourceLabel(issue.source));
   addEvidenceRow(technicalBody, "检查规则",
     ruleLabels[issue.rule] || codeLabels[issue.code] || "规则检查");
-  addEvidenceRow(technicalBody, "检查说明", issueExplanations[issue.code] || "系统检测到该问题");
+  addEvidenceRow(technicalBody, "检查说明", issueDescription(issue));
   addEvidenceRow(technicalBody, "元件", issue.designator || "-");
   addEvidenceRow(technicalBody, "网络", issue.net);
   if (issue.primitiveIds?.length) {
@@ -1188,8 +1337,21 @@ async function request(path, options = {}) {
   return body;
 }
 
+function normalizeProjectPath(value) {
+  let text = String(value || "").trim();
+  while (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) ||
+     (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
 function planArgs() {
-  const project = $("project").value.trim();
+  const project = normalizeProjectPath($("project").value);
+  $("project").value = project;
   if (!project) throw new Error("请先填写工程路径");
   currentRunsRoot = $("runsRoot").value.trim() || "runs";
   return {
@@ -1324,6 +1486,7 @@ function appendSafetyPanels(host, data, issues = []) {
 const decisionActionLabels = {
   set_property: "设置属性",
   connect_pin: "连接引脚",
+  remove_dangling_wire: "删除悬空导线",
   set_no_connect: "标记 NC",
   rename_designator: "重命名位号",
   suggest_layout_change: "建议调整布局或布线",
@@ -1339,7 +1502,22 @@ function aiDecisionIssueKey(issue) {
     [issue.code, issue.designator, issue.pcbName].filter(Boolean).join("|");
 }
 
-function renderAiDecision(output, status, result, issueKey, candidatesState) {
+const executableDecisionActions = new Set([
+  "set_property",
+  "connect_pin",
+  "set_no_connect",
+  "remove_dangling_wire",
+  "rename_designator",
+]);
+
+function renderAiDecision(
+  output,
+  status,
+  result,
+  issueKey,
+  candidatesState,
+  issue
+) {
   const decision = result.decision || {};
   const candidates = decision.candidates || [];
   const recommendedId = decision.recommendedCandidateId || "";
@@ -1366,12 +1544,67 @@ function renderAiDecision(output, status, result, issueKey, candidatesState) {
   const cards = new Map();
   let gate = null;
 
+  const approval = document.createElement("div");
+  approval.className = "decision-approval";
+  const parametersHost = document.createElement("div");
+  const approvalActions = document.createElement("div");
+  approvalActions.className = "decision-approval-actions";
+  const approvalButton = document.createElement("button");
+  approvalButton.type = "button";
+  const approvalStatus = document.createElement("span");
+  approvalStatus.className = "decision-approval-status";
+  approvalActions.append(approvalButton, approvalStatus);
+  approval.append(parametersHost, approvalActions);
+
+  let valueInput = null;
+  let targetNetInput = null;
+
+  function selectedCandidate() {
+    return candidates.find(
+      item => item.candidateId === candidatesState.selectedCandidateId
+    );
+  }
+
+  function rebuildApproval() {
+    parametersHost.innerHTML = "";
+    valueInput = null;
+    targetNetInput = null;
+    approvalStatus.textContent = "";
+
+    const selected = selectedCandidate();
+    if (!selected) return;
+    const action = selected.action || "";
+    const executable = executableDecisionActions.has(action);
+    approvalButton.disabled = false;
+    approvalButton.textContent = executable
+      ? "确认并执行所选方案"
+      : "记录人工决定";
+
+    if (action === "set_property") {
+      const label = document.createElement("label");
+      label.textContent = "Value 属性值：";
+      valueInput = document.createElement("input");
+      valueInput.type = "text";
+      valueInput.placeholder = "必须由使用者明确填写";
+      label.appendChild(valueInput);
+      parametersHost.appendChild(label);
+    } else if (action === "connect_pin") {
+      const label = document.createElement("label");
+      label.textContent = "目标网络：";
+      targetNetInput = document.createElement("input");
+      targetNetInput.type = "text";
+      targetNetInput.placeholder = "必须是工程中已存在的网络";
+      label.appendChild(targetNetInput);
+      parametersHost.appendChild(label);
+    }
+  }
+
   function updateSelection() {
     const activeId = candidatesState.selectedCandidateId;
     for (const [candidateId, node] of cards) {
       node.classList.toggle("selected", candidateId === activeId);
     }
-    const selected = candidates.find(item => item.candidateId === activeId);
+    const selected = selectedCandidate();
     if (gate) {
       gate.textContent =
         `当前选择：${activeId || "-"} · ` +
@@ -1379,6 +1612,7 @@ function renderAiDecision(output, status, result, issueKey, candidatesState) {
         `风险排序：${(decision.riskRanking || []).join(" → ")}；` +
         `执行门禁：${decision.executionAllowed ? "允许" : "仅建议，必须人工审批"}`;
     }
+    rebuildApproval();
   }
 
   for (const candidate of candidates) {
@@ -1437,6 +1671,119 @@ function renderAiDecision(output, status, result, issueKey, candidatesState) {
   gate = document.createElement("div");
   gate.className = "decision-line";
   output.appendChild(gate);
+  output.appendChild(approval);
+
+  approvalButton.addEventListener("click", async () => {
+    const selected = selectedCandidate();
+    if (!selected) return;
+    const action = selected.action || "";
+    const executable = executableDecisionActions.has(action);
+    const parameters = {};
+
+    if (action === "set_property") {
+      const value = valueInput?.value.trim() || "";
+      if (!value) {
+        approvalStatus.textContent = "请填写明确的属性值。";
+        return;
+      }
+      parameters.property = "Value";
+      parameters.value = value;
+    }
+    if (action === "connect_pin") {
+      const targetNet = targetNetInput?.value.trim() || "";
+      if (!targetNet) {
+        approvalStatus.textContent = "请填写工程中已存在的目标网络。";
+        return;
+      }
+      parameters.targetNet = targetNet;
+    }
+
+    let project = "";
+    let schematic = "";
+    let page = "";
+    let runsRoot = $("runsRoot").value.trim() || "runs";
+    if (executable) {
+      try {
+        const context = planArgs();
+        project = context.project;
+        schematic = context.schematic;
+        page = context.page;
+        runsRoot = currentRunsRoot;
+      } catch (error) {
+        approvalStatus.textContent = String(error.message || error);
+        return;
+      }
+      const actionLabel = decisionActionLabels[action] || action;
+      const confirmed = window.confirm(
+        `确认执行候选 ${selected.candidateId}（${actionLabel}）？` +
+        "\n系统会先创建快照，再执行并验证；失败时自动回滚。"
+      );
+      if (!confirmed) {
+        approvalStatus.textContent = "已取消，不执行修改。";
+        return;
+      }
+    }
+
+    approvalButton.disabled = true;
+    approvalStatus.textContent = executable
+      ? "正在创建快照、执行并验证……"
+      : "正在记录人工决定……";
+
+    try {
+      const response = await request("/api/decision-confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          issue,
+          decision,
+          candidateId: selected.candidateId,
+          confirmed: executable,
+          parameters,
+          project,
+          schematic,
+          page,
+          runsRoot,
+        }),
+      });
+
+      if (response.status === "recorded_only") {
+        approvalStatus.textContent =
+          `已记录人工决定（${response.recordId || "-"}），未修改工程。`;
+        approvalButton.disabled = false;
+      } else if (response.status === "applied_and_verified") {
+        approvalStatus.textContent =
+          `已执行并验证，运行编号 ${response.runId || "-"}。`;
+      } else {
+        const summary = response.executionSummary || {};
+        const netlist = summary.netlistVerification || {};
+        const differences = netlist.unexpectedDifferences || [];
+        let message = "";
+        if (summary.rolledBack) {
+          message =
+            `执行被安全门禁拦截并已自动回滚；恢复验证：` +
+            `${summary.recoveryVerified ? "通过" : "未通过"}；` +
+            `拦截阶段：${summary.failureStage || "未知"}；` +
+            "回滚后 EDA 已关闭，请重新打开工程后再试";
+          if (differences.length) {
+            message += "；非预期连接变化：" +
+              differences.slice(0, 3).map(item =>
+                `${item.connection} ${item.before || "空"} → ${item.after || "空"}`
+              ).join("、");
+          }
+        } else {
+          message =
+            `未完成执行：${response.status || "未知状态"}，` +
+            `运行编号 ${response.runId || "-"}。`;
+        }
+        approvalStatus.textContent = message;
+        approvalButton.disabled = false;
+      }
+    } catch (error) {
+      approvalStatus.textContent = String(error.message || error);
+      approvalButton.disabled = false;
+    }
+  });
+
   updateSelection();
 }
 
@@ -1466,7 +1813,7 @@ function appendAiDecision(card, issue) {
   const saved = aiDecisionState.get(issueKey);
   if (saved?.result) {
     button.textContent = "重新生成 AI 决策";
-    renderAiDecision(output, status, saved.result, issueKey, saved);
+    renderAiDecision(output, status, saved.result, issueKey, saved, issue);
   }
 
   button.addEventListener("click", async () => {
@@ -1488,7 +1835,7 @@ function appendAiDecision(card, issue) {
         selectedCandidateId: previous.selectedCandidateId || "",
       };
       button.textContent = "重新生成 AI 决策";
-      renderAiDecision(output, status, result, issueKey, state);
+      renderAiDecision(output, status, result, issueKey, state, issue);
     } catch (error) {
       status.textContent = "AI 决策生成失败。";
       output.textContent = String(error.message || error);
@@ -1505,11 +1852,25 @@ function renderIssues(result) {
   const data = result.data || {};
   const allPending = issuesFrom(result);
   const drcOnly = $("drcOnly").checked;
-  const pending = drcOnly
+  const drcFiltered = drcOnly
     ? allPending.filter(issue =>
         issue.source === "native-drc" ||
         String(issue.rule || "").length > 0)
     : allPending;
+  const searchQuery = ($("issueSearch")?.value || "").trim().toLowerCase();
+  const searchTerms = searchQuery.split(/\s+/).filter(Boolean);
+  const pending = searchTerms.length
+    ? drcFiltered.filter(issue => {
+        return searchTerms.every(
+          term => issueMatchesSearchTerm(issue, term)
+        );
+      })
+    : drcFiltered;
+  if ($("issueSearchStatus")) {
+    $("issueSearchStatus").textContent = allPending.length
+      ? `显示 ${pending.length} / ${drcFiltered.length} 项`
+      : "";
+  }
   currentRunId = data.runId || "";
   host.className = "";
   host.innerHTML = "";
@@ -1518,9 +1879,15 @@ function renderIssues(result) {
   if (!pending.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = drcOnly && allPending.length
-      ? `当前没有原生 DRC 问题；已隐藏 ${allPending.length} 项设计完整性检查。`
-      : "当前没有待审批问题。可以查看状态或报告。";
+    if (searchTerms.length && drcFiltered.length) {
+      empty.textContent =
+        `没有找到匹配“${$("issueSearch").value.trim()}”的问题；` +
+        `已搜索 ${drcFiltered.length} 项。`;
+    } else {
+      empty.textContent = drcOnly && allPending.length
+        ? `当前没有原生 DRC 问题；已隐藏 ${allPending.length} 项设计完整性检查。`
+        : "当前没有待审批问题。可以查看状态或报告。";
+    }
     host.appendChild(empty);
     return;
   }
@@ -1536,7 +1903,7 @@ function renderIssues(result) {
         : "issue";
 
     const title = document.createElement("h3");
-    title.textContent = `${codeLabels[issue.code] || "设计检查问题"}  ${issue.designator || ""}`;
+    title.textContent = `${issueTitle(issue)}  ${issue.designator || ""}`;
     const sourceBadge = document.createElement("span");
     sourceBadge.className = "badge source";
     sourceBadge.textContent = issue.source === "native-drc"
@@ -1982,6 +2349,12 @@ $("planButton").addEventListener("click", async () => {
   });
 
 $("drcOnly").addEventListener("change", () => {
+  if (latestPlanResult) {
+    renderIssues(latestPlanResult);
+  }
+});
+
+$("issueSearch").addEventListener("input", () => {
   if (latestPlanResult) {
     renderIssues(latestPlanResult);
   }

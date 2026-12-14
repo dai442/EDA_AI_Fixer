@@ -147,6 +147,7 @@ void append_trace(const fs::path& path, const json& entry) {
 }
 
 std::string project_directory(const std::string& project_path) {
+    fs::path normalized(project_path);
     if (project_path.size() >= 3 &&
         std::isalpha(static_cast<unsigned char>(project_path[0])) &&
         project_path[1] == ':' &&
@@ -155,11 +156,17 @@ std::string project_directory(const std::string& project_path) {
         std::replace(rest.begin(), rest.end(), '\\', '/');
         const char drive = static_cast<char>(
             std::tolower(static_cast<unsigned char>(project_path[0])));
-        return fs::path("/mnt/" + std::string(1, drive) + rest)
-            .parent_path()
-            .string();
+        normalized = fs::path("/mnt/" + std::string(1, drive) + rest);
     }
-    return fs::path(project_path).parent_path().string();
+    normalized = fs::absolute(normalized);
+    std::error_code error;
+    if (fs::is_regular_file(normalized, error)) {
+        if (normalized.extension() == ".epro2") {
+            return normalized.string();
+        }
+        return normalized.parent_path().string();
+    }
+    return normalized.string();
 }
 
 }  // namespace

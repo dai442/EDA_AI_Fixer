@@ -133,11 +133,12 @@ PolicyDecision classify_issue(const std::string& code) {
 
     if (code == "PIN_NO_NET_NO_NC") {
         return {
-            RiskLevel::Suggest,
+            RiskLevel::Confirm,
             false,
             true,
-            {"review_pin_connection"},
-            "The pin must be reviewed and connected or marked NC.",
+            {"connect_pin", "set_no_connect"},
+            "The pin must be reviewed and either connected or marked NC "
+            "with explicit human approval.",
         };
     }
 

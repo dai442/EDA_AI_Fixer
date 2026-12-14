@@ -132,11 +132,18 @@ json build_manifest(const fs::path& root) {
     };
 }
 
-fs::path resolve_project_directory(const std::string& value) {
-    fs::path path = value;
+bool is_archive_project(const fs::path& path) {
     std::error_code error;
-    if (fs::is_regular_file(path, error)) {
-        path = fs::absolute(path).parent_path();
+    return fs::is_regular_file(path, error) &&
+           path.extension() == ".epro2";
+}
+
+fs::path resolve_project_path(const std::string& value) {
+    fs::path path = fs::absolute(value);
+    std::error_code error;
+    if (fs::is_regular_file(path, error) &&
+        path.extension() != ".epro2") {
+        path = path.parent_path();
     }
     return path;
 }
@@ -155,39 +162,54 @@ bool is_within(const fs::path& child, const fs::path& parent) {
 }
 
 int create_snapshot(const Arguments& args) {
-    const fs::path project = resolve_project_directory(args.project);
+    const fs::path project = resolve_project_path(args.project);
     const fs::path target = args.target;
+    const bool archive = is_archive_project(project);
 
-    if (!fs::is_directory(project)) {
-        return fail("Project path is not a directory");
+    if (!archive && !fs::is_directory(project)) {
+        return fail("Project path is not a supported directory or .epro2 file");
     }
     if (fs::exists(target)) {
         return fail("Snapshot target already exists");
     }
-    if (is_within(target, project)) {
+    if (!archive && is_within(target, project)) {
         return fail("Snapshot target cannot be inside the project");
     }
 
-    std::size_t eprj3_count = 0;
-    for (const auto& entry : fs::directory_iterator(project)) {
-        if (entry.is_regular_file() &&
-            entry.path().extension() == ".eprj3") {
-            ++eprj3_count;
+    if (!archive) {
+        std::size_t eprj3_count = 0;
+        for (const auto& entry : fs::directory_iterator(project)) {
+            if (entry.is_regular_file() &&
+                entry.path().extension() == ".eprj3") {
+                ++eprj3_count;
+            }
         }
-    }
-    if (eprj3_count != 1) {
-        return fail("Project directory must contain exactly one .eprj3 file");
+        if (eprj3_count != 1) {
+            return fail(
+                "Project directory must contain exactly one .eprj3 file");
+        }
     }
 
     try {
         fs::create_directories(target);
-        for (const auto& entry : fs::directory_iterator(project)) {
-            fs::copy(entry.path(), target / entry.path().filename(),
-                     fs::copy_options::recursive |
-                         fs::copy_options::copy_symlinks);
+        json manifest;
+        if (archive) {
+            fs::copy_file(
+                project, target / project.filename(),
+                fs::copy_options::overwrite_existing);
+            manifest = build_manifest(target);
+            manifest["projectKind"] = "archive-file";
+            manifest["archiveName"] = project.filename().string();
+        } else {
+            for (const auto& entry : fs::directory_iterator(project)) {
+                fs::copy(entry.path(), target / entry.path().filename(),
+                         fs::copy_options::recursive |
+                             fs::copy_options::copy_symlinks);
+            }
+            manifest = build_manifest(target);
+            manifest["projectKind"] = "directory";
         }
 
-        const json manifest = build_manifest(target);
         std::ofstream output(target / kManifestName, std::ios::binary);
         if (!output) {
             return fail("Cannot write snapshot manifest");
@@ -198,13 +220,15 @@ int create_snapshot(const Arguments& args) {
                          {"ok", true},
                          {"command", "create"},
                          {"project", fs::absolute(project).string()},
+                         {"projectKind", manifest["projectKind"]},
                          {"snapshot", fs::absolute(target).string()},
                          {"fileCount", manifest["fileCount"]},
                      }).dump(2)
                   << '\n';
         return 0;
     } catch (const std::exception& error) {
-        return fail(std::string("Snapshot creation failed: ") + error.what());
+        return fail(std::string("Snapshot creation failed: ") +
+                    error.what());
     }
 }
 
@@ -277,13 +301,13 @@ int verify_snapshot(const Arguments& args) {
 }
 
 int compare_project(const Arguments& args) {
-    const fs::path project = resolve_project_directory(args.project);
+    const fs::path project = resolve_project_path(args.project);
     const fs::path root = args.root;
     const fs::path manifest_path = root / kManifestName;
 
-    if (!fs::is_directory(project) || !fs::is_directory(root) ||
+    if (!fs::is_directory(root) ||
         !fs::is_regular_file(manifest_path)) {
-        return fail("Project directory, snapshot root or manifest is missing");
+        return fail("Snapshot root or manifest is missing");
     }
 
     try {
@@ -292,6 +316,57 @@ int compare_project(const Arguments& args) {
         input >> manifest;
         if (!manifest.contains("files") || !manifest["files"].is_array()) {
             return fail("Snapshot manifest has no files list");
+        }
+        const std::string project_kind =
+            manifest.value("projectKind", std::string("directory"));
+
+        if (project_kind == "archive-file") {
+            if (!fs::is_regular_file(project)) {
+                return fail("Project archive file is missing");
+            }
+            const std::string archive_name = manifest.value(
+                "archiveName", project.filename().string());
+            const fs::path snapshot_file = root / archive_name;
+            std::string expected_hash;
+            for (const json& item : manifest["files"]) {
+                if (item.value("path", std::string{}) == archive_name) {
+                    expected_hash =
+                        item.value("sha256", std::string{});
+                    break;
+                }
+            }
+            if (expected_hash.empty() ||
+                !fs::is_regular_file(snapshot_file)) {
+                return fail("Snapshot archive entry is missing");
+            }
+            const std::string actual_hash = sha256_file(project);
+            const bool identical = actual_hash == expected_hash;
+            json modified = json::array();
+            if (!identical) {
+                modified.push_back({
+                    {"path", archive_name},
+                    {"expected", expected_hash},
+                    {"actual", actual_hash},
+                });
+            }
+            std::cout << json({
+                             {"ok", true},
+                             {"command", "compare"},
+                             {"projectKind", project_kind},
+                             {"identical", identical},
+                             {"project", fs::absolute(project).string()},
+                             {"snapshot", fs::absolute(root).string()},
+                             {"unchangedFiles", identical ? 1 : 0},
+                             {"added", json::array()},
+                             {"removed", json::array()},
+                             {"modified", modified},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        }
+
+        if (!fs::is_directory(project)) {
+            return fail("Project directory, snapshot root or manifest is missing");
         }
 
         std::map<std::string, std::string> expected;
@@ -342,6 +417,7 @@ int compare_project(const Arguments& args) {
         std::cout << json({
                          {"ok", true},
                          {"command", "compare"},
+                         {"projectKind", project_kind},
                          {"identical", identical},
                          {"project", fs::absolute(project).string()},
                          {"snapshot", fs::absolute(root).string()},
@@ -359,29 +435,117 @@ int compare_project(const Arguments& args) {
 }
 
 int restore_project(const Arguments& args) {
-    const fs::path project = resolve_project_directory(args.project);
+    const fs::path project = resolve_project_path(args.project);
     const fs::path root = args.root;
     const fs::path rescue = args.rescue;
     const fs::path manifest_path = root / kManifestName;
 
-    if (!fs::is_directory(project) || !fs::is_directory(root) ||
+    if (!fs::is_directory(root) ||
         !fs::is_regular_file(manifest_path)) {
-        return fail("Project directory, snapshot root or manifest is missing");
-    }
-    if (project.filename().empty()) {
-        return fail("Refusing to restore an unsafe project path");
-    }
-    if (is_within(root, project)) {
-        return fail("Snapshot root cannot be inside the project");
+        return fail("Snapshot root or manifest is missing");
     }
     if (fs::exists(rescue)) {
         return fail("Rescue target already exists");
     }
 
     try {
+        std::ifstream manifest_input(manifest_path, std::ios::binary);
+        json manifest;
+        manifest_input >> manifest;
+        if (!manifest.contains("files") || !manifest["files"].is_array()) {
+            return fail("Snapshot manifest has no files list");
+        }
+        const std::string project_kind =
+            manifest.value("projectKind", std::string("directory"));
+
         if (fs::weakly_canonical(project.parent_path()) !=
             fs::weakly_canonical(rescue.parent_path())) {
-            return fail("Rescue directory must be a sibling of the project");
+            return fail("Rescue path must be a sibling of the project");
+        }
+
+        if (project_kind == "archive-file") {
+            const std::string archive_name = manifest.value(
+                "archiveName", project.filename().string());
+            const fs::path snapshot_file = root / archive_name;
+            std::string expected_hash;
+            for (const json& item : manifest["files"]) {
+                if (item.value("path", std::string{}) == archive_name) {
+                    expected_hash =
+                        item.value("sha256", std::string{});
+                    break;
+                }
+            }
+            if (expected_hash.empty() ||
+                !fs::is_regular_file(snapshot_file) ||
+                sha256_file(snapshot_file) != expected_hash) {
+                return fail(
+                    "Snapshot archive failed verification; restore refused");
+            }
+            if (fs::exists(project) && !fs::is_regular_file(project)) {
+                return fail("Project archive path is not a regular file");
+            }
+
+            if (!args.apply) {
+                std::cout << json({
+                                 {"ok", true},
+                                 {"command", "restore"},
+                                 {"dryRun", true},
+                                 {"projectKind", project_kind},
+                                 {"project", fs::absolute(project).string()},
+                                 {"snapshot", fs::absolute(root).string()},
+                                 {"rescue", fs::absolute(rescue).string()},
+                                 {"message",
+                                  "Close the EDA session, then rerun with --apply"},
+                             }).dump(2)
+                          << '\n';
+                return 0;
+            }
+
+            bool moved = false;
+            bool created = false;
+            try {
+                if (fs::exists(project)) {
+                    fs::rename(project, rescue);
+                    moved = true;
+                }
+                fs::copy_file(snapshot_file, project);
+                created = true;
+                if (sha256_file(project) != expected_hash) {
+                    throw std::runtime_error(
+                        "restored archive hash does not match snapshot");
+                }
+                std::cout << json({
+                                 {"ok", true},
+                                 {"command", "restore"},
+                                 {"projectKind", project_kind},
+                                 {"project", fs::absolute(project).string()},
+                                 {"snapshot", fs::absolute(root).string()},
+                                 {"rescue", fs::absolute(rescue).string()},
+                                 {"verifiedFiles", 1},
+                             }).dump(2)
+                          << '\n';
+                return 0;
+            } catch (...) {
+                std::error_code remove_error;
+                if (created) {
+                    fs::remove(project, remove_error);
+                }
+                if (moved) {
+                    std::error_code rename_error;
+                    fs::rename(rescue, project, rename_error);
+                }
+                throw;
+            }
+        }
+
+        if (!fs::is_directory(project)) {
+            return fail("Project directory, snapshot root or manifest is missing");
+        }
+        if (project.filename().empty()) {
+            return fail("Refusing to restore an unsafe project path");
+        }
+        if (is_within(root, project)) {
+            return fail("Snapshot root cannot be inside the project");
         }
 
         std::size_t eprj3_count = 0;
@@ -394,13 +558,6 @@ int restore_project(const Arguments& args) {
         if (eprj3_count != 1) {
             return fail(
                 "Project directory must contain exactly one .eprj3 file");
-        }
-
-        std::ifstream manifest_input(manifest_path, std::ios::binary);
-        json manifest;
-        manifest_input >> manifest;
-        if (!manifest.contains("files") || !manifest["files"].is_array()) {
-            return fail("Snapshot manifest has no files list");
         }
 
         json snapshot_problems = json::array();
@@ -424,6 +581,7 @@ int restore_project(const Arguments& args) {
                              {"ok", true},
                              {"command", "restore"},
                              {"dryRun", true},
+                             {"projectKind", project_kind},
                              {"project", fs::absolute(project).string()},
                              {"snapshot", fs::absolute(root).string()},
                              {"rescue", fs::absolute(rescue).string()},
@@ -458,6 +616,7 @@ int restore_project(const Arguments& args) {
             std::cout << json({
                              {"ok", true},
                              {"command", "restore"},
+                             {"projectKind", project_kind},
                              {"project", fs::absolute(project).string()},
                              {"snapshot", fs::absolute(root).string()},
                              {"rescue", fs::absolute(rescue).string()},

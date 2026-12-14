@@ -243,3 +243,19 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_models.py
           $<TARGET_FILE:decide>
 )
+
+
+add_test(
+  NAME decide_selection_validation
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_selection.py
+          $<TARGET_FILE:decide>
+)
+
+
+add_test(
+  NAME safe_run_group_reduction
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_group_reduction.py
+          $<TARGET_FILE:safe_run>
+)

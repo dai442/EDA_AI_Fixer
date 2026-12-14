@@ -23,6 +23,7 @@ struct Arguments {
     std::string project_id;
     std::string schematic;
     std::string page;
+    std::string project_path;
     std::string plan;
     std::string snapshot_root;
     bool apply = false;
@@ -32,7 +33,7 @@ void usage() {
     std::cout
         << "Usage:\n"
         << "  apply-plan --plan APPROVED_JSON --session ID \\\n"
-        << "             --project-id ID --schematic NAME --page NAME \\\n"
+        << "             --project-id ID --schematic NAME --page NAME [--project-path PATH] \\\n"
         << "             --snapshot-root DIR \\\n"
         << "             [--apply] [--cli PATH]\n";
 }
@@ -49,6 +50,68 @@ bool read_argument(int argc, char** argv, int& index,
 int fail(const std::string& message) {
     std::cerr << message << '\n';
     return 1;
+}
+
+
+int base64_value(char ch) {
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+    if (ch == '+') return 62;
+    if (ch == '/') return 63;
+    return -1;
+}
+
+bool decode_base64(const std::string& input, std::string& output) {
+    output.clear();
+    output.reserve(input.size() * 3 / 4);
+    int value = 0;
+    int bits = -8;
+    for (char raw : input) {
+        const unsigned char ch = static_cast<unsigned char>(raw);
+        if (ch == '=') {
+            break;
+        }
+        if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') {
+            continue;
+        }
+        const int digit = base64_value(static_cast<char>(ch));
+        if (digit < 0) {
+            return false;
+        }
+        value = (value << 6) | digit;
+        bits += 6;
+        if (bits >= 0) {
+            output.push_back(
+                static_cast<char>((value >> bits) & 0xFF));
+            bits -= 8;
+        }
+    }
+    return true;
+}
+
+bool write_project_archive(
+    const std::string& path,
+    const std::string& bytes,
+    std::string& error) {
+    if (bytes.size() < 4 || bytes[0] != 'P' || bytes[1] != 'K') {
+        error = "exported project is not an epro2 zip archive";
+        return false;
+    }
+    std::ofstream output(
+        path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        error = "cannot open project archive for writing: " + path;
+        return false;
+    }
+    output.write(
+        bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    output.flush();
+    if (!output) {
+        error = "failed while writing project archive: " + path;
+        return false;
+    }
+    return true;
 }
 
 std::map<std::string, std::string> connection_map(const json& rows) {
@@ -104,6 +167,8 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.page);
         } else if (option == "--plan") {
             parsed = read_argument(argc, argv, i, args.plan);
+        } else if (option == "--project-path") {
+            parsed = read_argument(argc, argv, i, args.project_path);
         } else if (option == "--snapshot-root") {
             parsed = read_argument(argc, argv, i, args.snapshot_root);
         } else {
@@ -271,6 +336,11 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        const std::string project_path_for_js =
+            args.project_path.empty()
+                ? std::string{}
+                : eda_fixer::to_windows_path(args.project_path);
+
         json page_request = {
             {"projectId", args.project_id},
             {"schematicName", args.schematic},
@@ -278,7 +348,9 @@ int main(int argc, char** argv) {
         };
 
         const std::string code =
-            "const identity = " + page_request.dump() +
+            "const projectPath = " +
+            json(project_path_for_js).dump() +
+            "; const identity = " + page_request.dump() +
             "; const actions = " + approved_actions.dump() +
             "; const schematics = "
             "await eda.dmt_Schematic.getAllSchematicsInfo(); "
@@ -469,17 +541,16 @@ int main(int argc, char** argv) {
             "    updates.push({issueId: action.issueId, ok: false, "
             "error: 'cannot derive component ID'}); continue; "
             "  } "
-            "  const pins = await "
-            "eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(componentId); "
-            "  const pin = pins && pins.find("
-            "p => p.getState_PrimitiveId() === pinId); "
-            "  if (!pin) { "
+            "  const updatedPin = await eda.sch_SourcePin.setNoConnect({"
+            "    ...identity, primitiveId: componentId, pinId, noConnect: true"
+            "  }); "
+            "  if (!updatedPin.ok || !updatedPin.value || "
+            "      updatedPin.value.noConnect !== true) { "
             "    updates.push({issueId: action.issueId, ok: false, "
-            "error: 'target pin not found'}); continue; "
+            "error: updatedPin.error || "
+            "      'source No-Connect update was not applied'}); "
+            "    continue; "
             "  } "
-            "  const asyncPin = pin.toAsync(); "
-            "  asyncPin.setState_NoConnected(true); "
-            "  await asyncPin.done(); "
             "  const componentDetail = await "
             "eda.sch_SourcePrimitiveComponent.get({"
             "    ...identity, primitiveId: componentId"
@@ -505,8 +576,13 @@ int main(int argc, char** argv) {
             "const pinStates = {}; "
             "for (const action of actions.filter("
             "a => a.selectedAction === 'set_no_connect')) { "
-            "  const pinId = action.primitiveIds[0]; "
-            "  const componentId = pinId.slice(0, pinId.indexOf('-')); "
+            "  const pinId = action.primitiveIds && "
+            "action.primitiveIds[0]; "
+            "  const separator = pinId ? pinId.indexOf('-') : -1; "
+            "  if (!pinId || separator <= 0) { "
+            "    pinStates[action.issueId] = null; continue; "
+            "  } "
+            "  const componentId = pinId.slice(0, separator); "
             "  const pins = await "
             "eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(componentId); "
             "  const pin = pins && pins.find("
@@ -544,10 +620,38 @@ int main(int argc, char** argv) {
             "  removedStates[wireId] = "
             "(await eda.sch_PrimitiveWire.get(wireId)) === undefined; "
             "} "
+            "let projectArchiveBase64 = ''; "
+            "let projectArchiveError = null; "
+            "if (/\\.epro2?$/i.test(projectPath)) { "
+            "  try { "
+            "    const projectFile = await "
+            "eda.sys_FileManager.getProjectFile("
+            "      'eda-fixer-project', '', 'epro2'); "
+            "    if (!projectFile) { "
+            "      projectArchiveError = "
+            "        'getProjectFile returned undefined'; "
+            "    } else { "
+            "      const bytes = new Uint8Array("
+            "        await projectFile.arrayBuffer()); "
+            "      let binary = ''; "
+            "      const chunk = 8192; "
+            "      for (let i = 0; i < bytes.length; i += chunk) { "
+            "        binary += String.fromCharCode.apply(null, "
+            "          bytes.subarray(i, "
+            "            Math.min(i + chunk, bytes.length))); "
+            "      } "
+            "      projectArchiveBase64 = btoa(binary); "
+            "    } "
+            "  } catch (error) { "
+            "    projectArchiveError = "
+            "      String(error && error.message || error); "
+            "  } "
+            "} "
             "return {tabId, beforeConsistent, afterConsistent, "
             "saved, beforeDrc, afterDrc, persisted, updates, "
             "pinStates, propertyStates, designatorStates, removedStates, "
-            "beforeNetlist, afterNetlist, actionTargets};";
+            "beforeNetlist, afterNetlist, actionTargets, "
+            "projectArchiveBase64, projectArchiveError};";
 
         const eda_fixer::EdaCli cli(args.cli, args.session);
         const auto response = cli.invoke(code);
@@ -781,12 +885,55 @@ int main(int argc, char** argv) {
             };
         }
 
+        bool archive_write_attempted = false;
+        bool archive_write_ok = true;
+        std::string archive_write_error;
+        if (result.contains("projectArchiveBase64") &&
+            result["projectArchiveBase64"].is_string()) {
+            const std::string encoded =
+                result["projectArchiveBase64"].get<std::string>();
+            if (!encoded.empty()) {
+                archive_write_attempted = true;
+                if (args.project_path.empty()) {
+                    archive_write_ok = false;
+                    archive_write_error = "missing --project-path";
+                } else {
+                    std::string archive_bytes;
+                    if (!decode_base64(encoded, archive_bytes)) {
+                        archive_write_ok = false;
+                        archive_write_error = "invalid base64 archive";
+                    } else if (!write_project_archive(
+                                   args.project_path, archive_bytes,
+                                   archive_write_error)) {
+                        archive_write_ok = false;
+                    }
+                }
+            }
+        }
+        if (result.contains("projectArchiveError") &&
+            result["projectArchiveError"].is_string() &&
+            !result["projectArchiveError"].get<std::string>().empty()) {
+            archive_write_ok = false;
+            archive_write_error =
+                result["projectArchiveError"].get<std::string>();
+        }
+
         json final_result = result;
+        final_result.erase("projectArchiveBase64");
+        json archive_error = nullptr;
+        if (!archive_write_error.empty()) {
+            archive_error = archive_write_error;
+        }
+        final_result["projectArchiveWrite"] = {
+            {"attempted", archive_write_attempted},
+            {"ok", archive_write_ok},
+            {"error", archive_error},
+        };
         final_result["netlistVerification"] = netlist_verification;
         std::cout << final_result.dump(2) << '\n';
         if (!all_updated || !all_no_connect ||
             !all_properties_updated || !all_renamed ||
-            !all_removed || !netlist_ok) {
+            !all_removed || !netlist_ok || !archive_write_ok) {
             return fail("Post-execution pin verification failed");
         }
         return 0;

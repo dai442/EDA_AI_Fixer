@@ -35,5 +35,6 @@ private:
 };
 
 std::string shell_quote(const std::string& value);
+std::string to_windows_path(const std::string& path);
 
 }  // namespace eda_fixer
