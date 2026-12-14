@@ -146,6 +146,13 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_circuit_breaker.py
           $<TARGET_FILE:safe_run>
 )
+
+add_test(
+  NAME safe_run_rollback
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_rollback.py
+          $<TARGET_FILE:safe_run>
+)
 add_test(
   NAME web_localization
   COMMAND ${Python3_EXECUTABLE}

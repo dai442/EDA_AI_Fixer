@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+safe_run_source = Path(sys.argv[1]).resolve()
+project_file_name = "demo.eprj3"
+baseline_text = '{"name":"demo","revision":1}\n'
+
+
+def write_executable(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def parse_options(arguments):
+    options = {}
+    index = 0
+    while index < len(arguments):
+        value = arguments[index]
+        if value in {"--apply"}:
+            options[value] = True
+            index += 1
+            continue
+        if value.startswith("--") and index + 1 < len(arguments):
+            options[value] = arguments[index + 1]
+            index += 2
+            continue
+        index += 1
+    return options
+
+
+def run_case(root, mode):
+    case = root / mode
+    tools = case / "tools"
+    project = case / "project"
+    snapshot_root = case / "snapshot"
+    run_dir = case / "run"
+    rescue = case / "rescue"
+    for directory in (tools, project, snapshot_root, run_dir):
+        directory.mkdir(parents=True)
+
+    safe_run = tools / "safe_run"
+    shutil.copy2(safe_run_source, safe_run)
+    safe_run.chmod(safe_run.stat().st_mode | stat.S_IXUSR)
+
+    write_executable(
+        tools / "snapshot",
+        '''#!/usr/bin/env python3
+import json
+import shutil
+import sys
+from pathlib import Path
+
+def options(values):
+    result = {}
+    index = 0
+    while index < len(values):
+        if values[index] == "--apply":
+            result[values[index]] = True
+            index += 1
+        elif index + 1 < len(values):
+            result[values[index]] = values[index + 1]
+            index += 2
+        else:
+            index += 1
+    return result
+
+command = sys.argv[1]
+opts = options(sys.argv[2:])
+project = Path(opts["--project"])
+root = Path(opts["--root"])
+name = "demo.eprj3"
+
+if command == "compare":
+    current = project / name
+    expected = root / name
+    print(json.dumps({
+        "ok": True,
+        "identical": current.exists() and expected.exists()
+            and current.read_bytes() == expected.read_bytes(),
+    }))
+    raise SystemExit(0)
+
+if command == "restore":
+    rescue = Path(opts["--rescue"])
+    rescue.mkdir(parents=True, exist_ok=True)
+    current = project / name
+    expected = root / name
+    if current.exists():
+        shutil.copy2(current, rescue / name)
+    shutil.copy2(expected, current)
+    print(json.dumps({"ok": True, "restoredFrom": str(expected)}))
+    raise SystemExit(0)
+
+print(json.dumps({"ok": False, "error": "unknown snapshot command"}))
+raise SystemExit(2)
+''',
+    )
+
+    write_executable(
+        tools / "apply_plan",
+        '''#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+mode = os.environ.get("APPLY_PLAN_TEST_MODE", "regression")
+project = Path(sys.argv[sys.argv.index("--plan") + 1]).parent.parent / "project"
+project_file = project / "demo.eprj3"
+
+if mode == "failure":
+    print(json.dumps({"ok": False, "error": "forced apply failure"}))
+    raise SystemExit(3)
+
+project_file.write_text('{"name":"demo","revision":2}\\n', encoding="utf-8")
+print(json.dumps({
+    "ok": True,
+    "beforeDrc": [],
+    "afterDrc": [{
+        "rule": "INTRODUCED_RULE",
+        "message": "introduced by integration test",
+        "net": "SIG",
+        "primitives": [{"primitiveId": "primitive-2", "sheet": "P1"}],
+    }],
+    "applyResult": {
+        "propertyStates": {
+            "issue-1": {"value": "10k"}
+        }
+    },
+}))
+''',
+    )
+
+    write_executable(
+        tools / "fake-eda-cli",
+        '''#!/usr/bin/env python3
+import json
+print(json.dumps({"ok": True}))
+''',
+    )
+
+    (project / project_file_name).write_text(baseline_text, encoding="utf-8")
+    (snapshot_root / project_file_name).write_text(baseline_text, encoding="utf-8")
+
+    action = {
+        "issueId": "issue-1",
+        "code": "MISSING_VALUE",
+        "selectedAction": "set_property",
+        "fingerprint": "fingerprint-1",
+        "targetNet": "",
+        "property": "Value",
+        "propertyValue": "10k",
+        "status": "approved",
+    }
+    plan_path = run_dir / "plan.json"
+    plan_path.write_text(
+        json.dumps({"ok": True, "actions": [action]}),
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["APPLY_PLAN_TEST_MODE"] = mode
+    result = subprocess.run(
+        [
+            str(safe_run),
+            "--plan", str(plan_path),
+            "--session", "test-session",
+            "--project-id", "test-project",
+            "--schematic", "Schematic1",
+            "--page", "P1",
+            "--project-path", str(project),
+            "--snapshot-root", str(snapshot_root),
+            "--rescue", str(rescue),
+            "--apply",
+            "--cli", str(tools / "fake-eda-cli"),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+        timeout=30,
+    )
+
+    assert result.returncode == 1, (
+        f"{mode}: unexpected return code {result.returncode}\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "rolled_back", payload
+    assert payload["recoveryVerified"] is True, payload
+    assert payload["rollbackArtifact"] == "rollback.json", payload
+    assert (
+        project / project_file_name
+    ).read_text(encoding="utf-8") == baseline_text
+
+    expected_stage = "drc_regression" if mode == "regression" else "apply_plan"
+    assert payload["failure"]["stage"] == expected_stage, payload
+
+    state = json.loads((run_dir / "run-state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "rolled_back", state
+    assert state["recoveryVerified"] is True, state
+    assert state["rollbackArtifact"] == "rollback.json", state
+
+    rollback = json.loads((run_dir / "rollback.json").read_text(encoding="utf-8"))
+    assert rollback["status"] == "rolled_back", rollback
+    assert rollback["recoveryVerified"] is True, rollback
+    assert rollback["failure"]["stage"] == expected_stage, rollback
+    if mode == "regression":
+        assert rollback["failure"]["introduced"], rollback
+
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    run_case(root, "regression")
+    run_case(root, "failure")
+
+print("safe-run rollback integration tests passed")

@@ -377,10 +377,37 @@ int recover(const Arguments& args, const json& failure) {
         return fail("Recovery completed but verification failed");
     }
 
+    if (compare.exit_code != 0 || !compare.value.is_object() ||
+        !compare.value.value("identical", false)) {
+        std::cerr << compare.raw << '\n';
+        return fail("Recovery completed but verification failed");
+    }
+
+    const json rollback_record = {
+        {"status", "rolled_back"},
+        {"recoveryVerified", true},
+        {"rolledBackAtUnix", unix_now()},
+        {"failure", failure},
+        {"restore", restore.value},
+        {"compare", compare.value},
+    };
+    const fs::path rollback_path =
+        fs::path(args.plan).parent_path() / "rollback.json";
+    write_json_object(rollback_path, rollback_record);
+
+    json state = read_json_object(run_state_path(args));
+    state["status"] = "rolled_back";
+    state["recoveryVerified"] = true;
+    state["rolledBackAtUnix"] = unix_now();
+    state["rollbackArtifact"] = "rollback.json";
+    state["rollbackFailure"] = failure;
+    write_json_object(run_state_path(args), state);
+
     std::cout << json({
                      {"ok", false},
                      {"status", "rolled_back"},
                      {"recoveryVerified", true},
+                     {"rollbackArtifact", "rollback.json"},
                      {"failure", failure},
                      {"restore", restore.value},
                      {"compare", compare.value},
