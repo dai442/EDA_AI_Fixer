@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,155 @@ def run_json(command, timeout=300):
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return payload
+
+
+def _parse_log_records(text):
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or "||" not in line:
+            continue
+        outer_text, inner_text = line.split("||", 1)
+        inner_text = inner_text.rstrip("|")
+        try:
+            outer = json.loads(outer_text)
+            inner = json.loads(inner_text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(outer, dict) and isinstance(inner, dict):
+            yield outer, inner
+
+
+def _load_project_log_records(project_path):
+    project = Path(project_path)
+    records = []
+    max_size = 128 * 1024 * 1024
+
+    if project.is_file() and zipfile.is_zipfile(project):
+        with zipfile.ZipFile(project) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or info.file_size <= 0 or info.file_size > max_size:
+                    continue
+                try:
+                    data = archive.read(info.filename).decode("utf-8")
+                except (UnicodeDecodeError, OSError):
+                    continue
+                records.extend(_parse_log_records(data))
+        return records
+
+    if project.is_dir():
+        for file_path in project.rglob("*"):
+            if not file_path.is_file() or file_path.stat().st_size > max_size:
+                continue
+            try:
+                data = file_path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            records.extend(_parse_log_records(data))
+    return records
+
+
+def load_project_component_metadata(project_path):
+    records = _load_project_log_records(project_path)
+    component_ids = set()
+    attributes = []
+    device_attributes = {}
+    current_doc_type = ""
+    current_doc_uuid = ""
+
+    for outer, inner in records:
+        record_type = str(outer.get("type", ""))
+        if record_type == "DOCHEAD":
+            current_doc_type = str(inner.get("docType", ""))
+            current_doc_uuid = str(inner.get("uuid", ""))
+            continue
+        if record_type == "COMPONENT":
+            component_id = str(outer.get("id", ""))
+            if component_id:
+                component_ids.add(component_id)
+        elif record_type == "ATTR":
+            attributes.append(inner)
+        elif current_doc_type == "DEVICE" and record_type == "META":
+            attrs = inner.get("attributes")
+            if current_doc_uuid and isinstance(attrs, dict):
+                device_attributes[current_doc_uuid] = attrs
+
+    designators = {}
+    devices = {}
+    for attr in attributes:
+        parent_id = str(attr.get("parentId", ""))
+        if parent_id not in component_ids:
+            continue
+        key = str(attr.get("key", ""))
+        value = attr.get("value")
+        if key == "Designator" and isinstance(value, str):
+            designators[parent_id] = value
+        elif key == "Device" and isinstance(value, str):
+            devices[parent_id] = value
+
+    metadata = {}
+    for component_id, designator in designators.items():
+        device_uuid = devices.get(component_id, "")
+        attrs = device_attributes.get(device_uuid, {})
+        if not isinstance(attrs, dict):
+            attrs = {}
+        value = attrs.get("Value", "")
+        name = attrs.get("Name", "")
+        device_name = attrs.get("DeviceName", "")
+        manufacturer_part = attrs.get("Manufacturer Part", "")
+        if value or name or device_name or manufacturer_part:
+            metadata[designator] = {
+                "Value": value,
+                "Name": name,
+                "DeviceName": device_name,
+                "Device": attrs.get("Device", ""),
+                "manufacturerPart": manufacturer_part,
+            }
+    return metadata
+
+
+def enrich_pcb_orphan_metadata(result, project_path):
+    metadata = load_project_component_metadata(project_path)
+    if not metadata:
+        return result
+    placeholder = re.compile(r"^=\{[^}]+\}$")
+    for issue in result.get("issues", []):
+        if issue.get("code") != "PCB_ORPHAN_COMPONENT":
+            continue
+        designator = str(issue.get("designator", ""))
+        info = metadata.get(designator)
+        if not info:
+            continue
+        evidence = issue.setdefault("evidence", {})
+        current_name = str(evidence.get("componentName", "")).strip()
+        resolved_name = first_nonempty(
+            info.get("Value"),
+            info.get("Name"),
+            info.get("DeviceName"),
+            info.get("manufacturerPart"),
+        )
+        if resolved_name and (not current_name or placeholder.match(current_name)):
+            evidence["componentName"] = resolved_name
+        info["resolvedDisplayName"] = resolved_name
+        evidence["pcbProperties"] = info
+        evidence["resolvedFromProjectArchive"] = True
+
+        intent_evidence = issue.get("intentEvidence")
+        if isinstance(intent_evidence, dict) and resolved_name:
+            intent_name = str(intent_evidence.get("componentName", "")).strip()
+            if not intent_name or placeholder.match(intent_name):
+                intent_evidence["componentName"] = resolved_name
+    return result
+
+
+def first_nonempty(*values):
+    placeholder = re.compile(r"^=\{[^}]+\}$")
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if text and not placeholder.match(text):
+            return text
+    return ""
 
 
 def merge_detections(results):
@@ -175,8 +326,10 @@ def main():
 
     print("[detect-all] 正在合并检测结果...", file=sys.stderr, flush=True)
 
+    merged = merge_detections(results)
+    merged = enrich_pcb_orphan_metadata(merged, args.project)
     print(json.dumps(
-        merge_detections(results),
+        merged,
         ensure_ascii=False,
         indent=2,
     ))

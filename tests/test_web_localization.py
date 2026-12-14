@@ -32,10 +32,22 @@ required = [
     "高频本地去耦",
     "储能或瞬态支撑去耦",
     "电源入口缺少去耦或储能",
+    "USB 差分接口",
+    "工程元件属性",
+    "CAN 总线差分接口",
+    "差分时钟接口",
+    "建议审查重点",
 ]
 
 for value in required:
     assert value in text, f"missing localization marker: {value}"
+
+
+category_decl = text.find("const categoryLabels = {")
+category_assign = text.find("Object.assign(categoryLabels")
+assert category_decl >= 0, "categoryLabels declaration missing"
+assert category_assign < 0 or category_decl < category_assign, \
+    "categoryLabels used before declaration"
 
 evidence_decl = text.index("const evidenceLabels = {")
 evidence_assign = text.index("Object.assign(evidenceLabels")

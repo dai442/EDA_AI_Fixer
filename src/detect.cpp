@@ -17,6 +17,7 @@
 #include "policy.hpp"
 #include "rules_config.hpp"
 #include "device_semantics.hpp"
+#include "diff_pair_semantics.hpp"
 
 namespace {
 
@@ -2678,8 +2679,39 @@ int main(int argc, char** argv) {
         "        const designator = component.getState_Designator "
         "          ? component.getState_Designator() : ''; "
         "        if (!designator) continue; "
-        "        const componentName = component.getState_Name "
+        "        let componentName = component.getState_Name "
         "          ? component.getState_Name() : ''; "
+        "        let pcbProperties = {}; "
+        "        if (!schematicDesignatorSet.has(designator) && "
+        "            typeof eda.pcb_PrimitiveComponent.get === 'function') { "
+        "          try { "
+        "            const componentId = "
+        "              typeof component.getState_PrimitiveId === 'function' "
+        "                ? component.getState_PrimitiveId() "
+        "                : component.primitiveId; "
+        "            const detail = await eda.pcb_PrimitiveComponent.get( "
+        "              Object.assign({}, identity, "
+        "                { primitiveId: componentId })); "
+        "            const detailValue = "
+        "              detail && detail.value !== undefined "
+        "                ? detail.value : detail; "
+        "            if (detailValue && "
+        "                detailValue.properties && "
+        "                typeof detailValue.properties === 'object') { "
+        "              pcbProperties = detailValue.properties; "
+        "            } "
+        "            const candidateValues = [ "
+        "              pcbProperties.Value, pcbProperties.value, "
+        "              pcbProperties.Name, pcbProperties.DeviceName, "
+        "              pcbProperties.Device, "
+        "              pcbProperties['Manufacturer Part'] "
+        "            ]; "
+        "            const resolvedName = candidateValues.find(value => "
+        "              typeof value === 'string' && value.trim() && "
+        "              !/^=\\{.*\\}$/.test(value.trim())); "
+        "            if (resolvedName) componentName = resolvedName.trim(); "
+        "          } catch (error) {} "
+        "        } "
         "        const componentX = component.getState_X(); "
         "        const componentY = component.getState_Y(); "
         "        const componentPads = "
@@ -2695,7 +2727,15 @@ int main(int argc, char** argv) {
         "            yMm: componentY * 0.0254, "
         "            padCount: componentPads.length, "
         "            netCount: componentNets.length, "
-        "            nets: componentNets "
+        "            nets: componentNets, "
+        "            pcbProperties: { "
+        "              Value: pcbProperties.Value || '', "
+        "              Name: pcbProperties.Name || '', "
+        "              Device: pcbProperties.Device || '', "
+        "              DeviceName: pcbProperties.DeviceName || '', "
+        "              manufacturerPart: "
+        "                pcbProperties['Manufacturer Part'] || '' "
+        "            } "
         "          }); "
         "        } "
         "        const pads = componentPads.map(pad => { "
@@ -3285,6 +3325,28 @@ int main(int argc, char** argv) {
             annotate_via_in_pad_intent(item, finding);
         } else if (kind == "PcbDecouplingTooFar") {
             annotate_decoupling_placement_intent(item, finding);
+        } else if (kind == "DiffPairLengthMismatch") {
+            const auto intent =
+                eda_fixer::infer_diff_pair_intent(
+                    semantic_string(finding, "netA"),
+                    semantic_string(finding, "netB"));
+            item["category"] = "signal-integrity";
+            item["interfaceType"] = intent.interface_type;
+            item["interfaceConfidence"] = intent.confidence;
+            item["reviewFocus"] = intent.review_focus;
+            item["alternativeInterfaces"] = intent.alternatives;
+            item["inferredIntent"] = intent.inferred_intent;
+            item["intentConfidence"] = intent.confidence;
+            item["intentEvidence"] = {
+                {"netA", semantic_string(finding, "netA")},
+                {"netB", semantic_string(finding, "netB")},
+                {"skewMil", finding.value("skewMil", 0.0)},
+                {"requiredSkewMil",
+                 finding.value("requiredSkewMil", 0.0)},
+                {"measurementQuality",
+                 semantic_string(finding, "measurementQuality")},
+            };
+            item["manualReviewRequired"] = true;
         }
         item["costImpact"] = "requires_quote";
         item["recommendation"] =

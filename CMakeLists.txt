@@ -49,6 +49,7 @@ add_executable(
   src/policy.cpp
   src/rules_config.cpp
   src/device_semantics.cpp
+  src/diff_pair_semantics.cpp
 )
 
 add_executable(
@@ -175,6 +176,13 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )
 
+add_test(
+  NAME project_component_metadata
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project_component_metadata.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
+)
+
 
 add_executable(test_rules_config tests/test_rules_config.cpp src/rules_config.cpp)
 target_include_directories(test_rules_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -184,3 +192,15 @@ add_test(NAME rules_config COMMAND test_rules_config)
 add_executable(test_device_semantics tests/test_device_semantics.cpp src/device_semantics.cpp)
 target_include_directories(test_device_semantics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME device_semantics COMMAND test_device_semantics)
+
+
+add_executable(
+  test_diff_pair_semantics
+  tests/test_diff_pair_semantics.cpp
+  src/diff_pair_semantics.cpp
+)
+target_include_directories(
+  test_diff_pair_semantics
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME diff_pair_semantics COMMAND test_diff_pair_semantics)

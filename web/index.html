@@ -650,6 +650,23 @@ Object.assign(intentRecommendations, {
     "检查电源入口是否缺少输入滤波、储能和瞬态支撑电容。",
 });
 
+Object.assign(intentRecommendations, {
+  usb_differential_interface:
+    "按 USB 差分对检查长度匹配、差分阻抗、参考平面连续性，以及过孔和残桩对信号完整性的影响。",
+  can_bus_differential_interface:
+    "按 CAN 总线检查长度匹配、终端匹配、分支长度、总线拓扑和共模抗扰。",
+  rs485_differential_interface:
+    "按 RS-485/RS-422 总线检查终端匹配、分支长度、总线拓扑和共模噪声。",
+  clock_differential_interface:
+    "按差分时钟检查低偏斜、参考平面连续性、串扰和终端匹配。",
+  lvds_differential_interface:
+    "按 LVDS 检查差分阻抗、长度匹配、终端和参考平面连续性。",
+  ethernet_differential_interface:
+    "按以太网差分对检查阻抗、长度匹配、参考平面、变压器和终端匹配。",
+  generic_differential_interface:
+    "接口类型未确定；先保证长度匹配、参考平面连续和路由连续，再结合网络来源确认协议要求。",
+});
+
 function labelOf(map, value) {
   return map[value] || "操作";
 }
@@ -697,6 +714,23 @@ Object.assign(valueLabels, {
 
 Object.assign(evidenceLabels, {
   componentClass: "父器件类别",
+  pcbProperties: "工程元件属性",
+  Value: "参数值",
+  Name: "工程名称",
+  Device: "器件标识",
+  resolvedDisplayName: "恢复后的显示名称",
+  resolvedFromProjectArchive: "是否从工程归档恢复",
+  manufacturerPart: "厂家料号",
+  DeviceName: "器件名称",
+  interfaceType: "接口类型",
+  interfaceConfidence: "接口置信度",
+  reviewFocus: "建议审查重点",
+  alternativeInterfaces: "其他可能接口",
+  netA: "差分网络 A",
+  netB: "差分网络 B",
+  skewMil: "长度差（密耳）",
+  requiredSkewMil: "允许长度差（密耳）",
+  measurementQuality: "测量方式",
   nearestCapacitorValue: "最近电容值",
   nearestCapacitanceUf: "最近电容容值（uF）",
   distanceMm: "实际距离（毫米）",
@@ -795,6 +829,30 @@ Object.assign(intentLabels, {
   shared_input_capacitor_elsewhere: "其他位置已有输入电容",
 });
 
+Object.assign(intentLabels, {
+  usb_differential_interface: "USB 差分接口",
+  can_bus_differential_interface: "CAN 总线差分接口",
+  rs485_differential_interface: "RS-485 差分接口",
+  clock_differential_interface: "差分时钟接口",
+  lvds_differential_interface: "LVDS 差分接口",
+  ethernet_differential_interface: "以太网差分接口",
+  generic_differential_interface: "通用差分接口",
+  generic_d_interface: "通用 D 类接口",
+  custom_serial_differential: "自定义串行差分",
+  generic_dp_dm_interface: "通用 DP/DM 接口",
+  custom_high_speed_differential: "自定义高速差分",
+  can_fd: "CAN FD",
+  generic_industrial_bus: "通用工业总线",
+  rs422: "RS-422",
+  generic_differential_clock: "通用差分时钟",
+  custom_clock_pair: "自定义时钟差分对",
+  generic_low_voltage_differential: "通用低压差分",
+  generic_tx_rx_differential: "通用 TX/RX 差分",
+  custom_high_speed_interface: "自定义高速接口",
+  unknown_high_speed_interface: "未知高速接口",
+  custom_differential_protocol: "自定义差分协议",
+});
+
 const confidenceLabels = {
   high: "高",
   medium: "中",
@@ -804,6 +862,7 @@ const confidenceLabels = {
 const categoryLabels = {
   "process-risk": "工艺风险",
   "design-consistency": "设计一致性",
+  "signal-integrity": "信号完整性",
 };
 
 Object.assign(evidenceLabels, {
@@ -844,6 +903,9 @@ function displayValue(value) {
     return Object.entries(value)
       .map(([key, item]) => `${localizedKey(key)}：${displayValue(item)}`)
       .join("；");
+  }
+  if (typeof value === "string" && /^=\{.*\}$/.test(value.trim())) {
+    return `未解析占位符（${value.trim()}）`;
   }
   return valueLabels[value] || String(value);
 }
@@ -907,6 +969,18 @@ function appendEvidence(card, issue) {
     addEvidenceRow(box, "其他可能意图",
       issue.alternativeIntents
         .map(value => intentLabels[value] || value)
+        .join("、"));
+  }
+  if (issue.alternativeInterfaces?.length) {
+    addEvidenceRow(box, "其他可能接口",
+      issue.alternativeInterfaces
+        .map(value => intentLabels[value] || value)
+        .join("、"));
+  }
+  if (issue.reviewFocus?.length) {
+    addEvidenceRow(box, "建议审查重点",
+      issue.reviewFocus
+        .map(value => valueLabels[value] || value)
         .join("、"));
   }
   if (issue.intentEvidence &&
