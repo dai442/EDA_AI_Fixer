@@ -67,6 +67,25 @@ target_include_directories(
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(snapshot PRIVATE OpenSSL::Crypto)
+add_executable(
+  decide
+  src/decide.cpp
+  src/llm_provider.cpp
+  src/decision_validation.cpp
+)
+target_include_directories(
+  decide
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(
+  decide
+  PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT
+)
+target_link_libraries(
+  decide
+  PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto
+)
+
 add_executable(eda-fixer src/cli.cpp)
 add_executable(plan src/plan.cpp src/policy.cpp)
 target_include_directories(
@@ -204,3 +223,23 @@ target_include_directories(
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_test(NAME diff_pair_semantics COMMAND test_diff_pair_semantics)
+
+
+add_executable(
+  test_decision_validation
+  tests/test_decision_validation.cpp
+  src/decision_validation.cpp
+)
+target_include_directories(
+  test_decision_validation
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME decision_validation COMMAND test_decision_validation)
+
+
+add_test(
+  NAME decide_model_list
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_models.py
+          $<TARGET_FILE:decide>
+)
