@@ -92,4 +92,69 @@ with tempfile.TemporaryDirectory() as temporary:
     finally:
         packed_path.unlink(missing_ok=True)
 
+    record_id = server.save_decide_suggestion(
+        detect["issues"][0],
+        {
+            "model": "deepseek-flash",
+            "durationMs": 123,
+            "decision": {
+                "issueCode": "PIN_NO_NET_NO_NC",
+                "recommendedCandidateId": "A",
+                "riskRanking": ["A"],
+                "candidates": [
+                    {
+                        "candidateId": "A",
+                        "action": "manual_review",
+                        "riskLevel": "low",
+                        "confidence": "high",
+                        "reason": "test",
+                        "impact": "test",
+                    }
+                ],
+            },
+        },
+        str(runs_root),
+    )
+    assert record_id
+    suggestions = list(
+        (runs_root / "ai-decisions").glob("*.json")
+    )
+    assert len(suggestions) == 1
+    saved = json.loads(suggestions[0].read_text(encoding="utf-8"))
+    assert saved["status"] == "suggested"
+    assert saved["executionPerformed"] is False
+    assert saved["decision"]["recommendedCandidateId"] == "A"
+
+    plan_result = server.run_agent_plan(
+        {"agentContextToken": token},
+        str(runs_root),
+    )
+    assert plan_result["ok"] is True, plan_result
+    plan = plan_result["data"]
+    assert plan["schemaVersion"] == "agent-plan-v1"
+    assert plan["mode"] == "read-only"
+    assert plan["executionAllowed"] is False
+    assert plan["summary"]["issueCount"] == 2
+    assert plan["summary"]["withAiDecision"] == 1
+    assert plan["summary"]["missingAiDecision"] == 1
+    missing_issues = server.collect_missing_plan_issues(
+        plan, detect
+    )
+    assert len(missing_issues) == 1
+    assert missing_issues[0][0] == "related"
+
+    filtered_plan_result = server.run_agent_plan(
+        {
+            "agentContextToken": token,
+            "issueSelectors": [{"fingerprint": "focus"}],
+        },
+        str(runs_root),
+    )
+    assert filtered_plan_result["ok"] is True, filtered_plan_result
+    filtered_plan = filtered_plan_result["data"]
+    assert filtered_plan["filtered"] is True
+    assert filtered_plan["summary"]["issueCount"] == 1
+    assert filtered_plan["summary"]["withAiDecision"] == 1
+    assert filtered_plan["summary"]["missingAiDecision"] == 0
+
 print("web agent context tests passed")

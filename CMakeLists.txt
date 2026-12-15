@@ -286,3 +286,9 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_agent_context.py
 )
+
+add_test(
+  NAME agent_plan
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_plan.py
+)

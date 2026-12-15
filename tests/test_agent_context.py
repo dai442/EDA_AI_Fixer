@@ -192,6 +192,24 @@ with tempfile.TemporaryDirectory() as temporary:
         ),
         encoding="utf-8",
     )
+    (history_dir / "decision-suggested.json").write_text(
+        json.dumps(
+            {
+                "recordId": "suggested",
+                "createdAtUnix": 3,
+                "issue": {
+                    "code": "PIN_NO_NET_NO_NC",
+                    "designator": "U4",
+                    "fingerprint": "focus-fingerprint",
+                },
+                "selectedCandidate": {"action": "manual_review"},
+                "status": "suggested",
+                "executionPerformed": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     result = subprocess.run(
         [
@@ -231,6 +249,10 @@ with tempfile.TemporaryDirectory() as temporary:
         "designator"
     ] == "R1"
     assert pack["similarHistory"][0]["recordId"] == "exact"
+    assert all(
+        item["recordId"] != "suggested"
+        for item in pack["similarHistory"]
+    )
     related_ids = {item["issueId"] for item in pack["relatedIssues"]}
     assert "issue-9" in related_ids
     assert "issue-10" in related_ids

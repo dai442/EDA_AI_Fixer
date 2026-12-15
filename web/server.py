@@ -31,6 +31,7 @@ PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
+AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
 
 
 def normalize_project_path(value):
@@ -207,6 +208,34 @@ def write_decision_record(runs_root, record):
     return record_id, path
 
 
+def save_decide_suggestion(issue, decide_data, runs_root):
+    decision = decide_data.get("decision")
+    if not isinstance(decision, dict):
+        return None
+    record = {
+        "recordId": None,
+        "createdAtUnix": int(time.time()),
+        "issue": {
+            "code": issue.get("code", ""),
+            "designator": issue.get("designator", ""),
+            "fingerprint": issue.get("fingerprint", ""),
+            "pcbName": issue.get("pcbName", ""),
+        },
+        "decision": decision,
+        "selectedCandidateId": "",
+        "selectedCandidate": None,
+        "parameters": {},
+        "confirmed": False,
+        "status": "suggested",
+        "executionPerformed": False,
+        "model": decide_data.get("model", ""),
+        "durationMs": decide_data.get("durationMs"),
+        "context": decide_data.get("context", {}),
+    }
+    record_id, _ = write_decision_record(runs_root, record)
+    return record_id
+
+
 def resolve_runs_root(runs_root):
     root = Path(runs_root)
     if not root.is_absolute():
@@ -364,6 +393,249 @@ def build_agent_context_file(payload, issue_path, runs_root):
         ),
         "similarHistoryCount": (
             len(history) if isinstance(history, list) else 0
+        ),
+    }
+
+
+def run_agent_plan(payload, runs_root):
+    if not AGENT_PLAN_SCRIPT.is_file():
+        raise RuntimeError("agent_plan.py is missing")
+
+    root = resolve_runs_root(runs_root)
+    command = [
+        sys.executable,
+        str(AGENT_PLAN_SCRIPT),
+        "--decision-dir",
+        str(root / "ai-decisions"),
+    ]
+    source = ""
+    run_id = str(payload.get("runId", "") or "").strip()
+    token = str(payload.get("agentContextToken", "") or "").strip()
+
+    if run_id and re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        run_dir = root / run_id
+        if run_dir.is_dir():
+            command.extend(["--run-dir", str(run_dir)])
+            source = "run"
+
+    if not source and token and re.fullmatch(
+        r"[A-Za-z0-9._-]+", token
+    ):
+        detect_path = (
+            root / ".detect-cache" / f"{token}.detect.json"
+        )
+        if detect_path.is_file():
+            command.extend(["--detect-file", str(detect_path)])
+            source = "detect-only"
+
+    if not source:
+        raise ValueError(
+            "no matching detection context for agent plan"
+        )
+
+    filter_path = None
+    selectors = payload.get("issueSelectors")
+    if isinstance(selectors, list) and selectors:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-agent-plan-filter.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            json.dump(selectors, handle, ensure_ascii=False)
+            filter_path = Path(handle.name)
+        command.extend(["--filter-file", str(filter_path)])
+
+    try:
+        result = run_binary(command, timeout=60)
+    finally:
+        if filter_path is not None:
+            filter_path.unlink(missing_ok=True)
+    if isinstance(result.get("data"), dict):
+        result["data"]["source"] = source
+        result["data"]["filtered"] = filter_path is not None
+    return result
+
+
+def resolve_detect_artifact_for_payload(payload, runs_root):
+    root = resolve_runs_root(runs_root)
+    run_id = str(payload.get("runId", "") or "").strip()
+    token = str(payload.get("agentContextToken", "") or "").strip()
+
+    if run_id and re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        run_dir = root / run_id
+        if run_dir.is_dir():
+            candidates = []
+            for path in run_dir.glob("round-*-detect.json"):
+                middle = path.name.removeprefix("round-").split(
+                    "-", 1
+                )[0]
+                if middle.isdigit():
+                    candidates.append((int(middle), path))
+            if candidates:
+                return max(
+                    candidates, key=lambda item: item[0]
+                )[1]
+
+    if token and re.fullmatch(r"[A-Za-z0-9._-]+", token):
+        detect_path = (
+            root / ".detect-cache" / f"{token}.detect.json"
+        )
+        if detect_path.is_file():
+            return detect_path
+    return None
+
+
+def collect_missing_plan_issues(plan, detect):
+    raw_issues = detect.get("issues")
+    if not isinstance(raw_issues, list):
+        raw_issues = []
+    by_fingerprint = {}
+    by_issue_id = {}
+    for raw in raw_issues:
+        if not isinstance(raw, dict):
+            continue
+        fingerprint = str(raw.get("fingerprint") or "")
+        issue_id = str(raw.get("issueId") or "")
+        if fingerprint:
+            by_fingerprint[fingerprint] = raw
+        if issue_id:
+            by_issue_id[issue_id] = raw
+
+    missing = []
+    seen = set()
+    for group in plan.get("groups", []):
+        if not isinstance(group, dict):
+            continue
+        for issue in group.get("issues", []):
+            if not isinstance(issue, dict) or not issue.get(
+                "missingAiDecision"
+            ):
+                continue
+            fingerprint = str(issue.get("fingerprint") or "")
+            issue_id = str(issue.get("issueId") or "")
+            raw = by_fingerprint.get(
+                fingerprint
+            ) or by_issue_id.get(issue_id)
+            if raw is None:
+                continue
+            key = fingerprint or issue_id
+            if key in seen:
+                continue
+            seen.add(key)
+            missing.append((key, raw))
+    return missing
+
+
+def fill_missing_agent_decisions(payload, runs_root):
+    plan_result = run_agent_plan(payload, runs_root)
+    if not plan_result.get("ok") or not isinstance(
+        plan_result.get("data"), dict
+    ):
+        return plan_result
+
+    detect_path = resolve_detect_artifact_for_payload(
+        payload, runs_root
+    )
+    if detect_path is None:
+        raise ValueError("cannot resolve detection artifact for fill")
+    detect = json.loads(
+        detect_path.read_text(encoding="utf-8-sig")
+    )
+    if not isinstance(detect, dict):
+        raise ValueError("detection artifact must be an object")
+
+    missing = collect_missing_plan_issues(
+        plan_result["data"], detect
+    )
+    try:
+        max_fill = int(payload.get("maxFill", 3))
+    except (TypeError, ValueError):
+        max_fill = 3
+    max_fill = max(1, min(5, max_fill))
+    selected = missing[:max_fill]
+    filled = []
+    failed = []
+    model_name = str(payload.get("model", "") or "").strip()
+
+    for key, issue in selected:
+        issue_path = None
+        context_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                suffix="-fill-issue.json",
+                encoding="utf-8",
+                delete=False,
+            ) as handle:
+                json.dump(issue, handle, ensure_ascii=False)
+                issue_path = Path(handle.name)
+            context_path, _ = build_agent_context_file(
+                payload,
+                issue_path,
+                runs_root,
+            )
+            command = [
+                str(DECIDE_BIN),
+                "--issue-file",
+                str(issue_path),
+            ]
+            if context_path is not None:
+                command.extend(
+                    ["--context-file", str(context_path)]
+                )
+            if model_name:
+                command.extend(["--model", model_name])
+            result = run_binary(command, timeout=180)
+            data = result.get("data")
+            if (
+                not result.get("ok")
+                or not isinstance(data, dict)
+                or not isinstance(data.get("decision"), dict)
+            ):
+                detail = (
+                    result.get("stderr")
+                    or result.get("stdout")
+                    or "decision generation failed"
+                )
+                failed.append(
+                    {"key": key, "error": str(detail)[:500]}
+                )
+                continue
+            record_id = save_decide_suggestion(
+                issue, data, runs_root
+            )
+            filled.append(
+                {
+                    "key": key,
+                    "recordId": record_id,
+                    "model": data.get("model", ""),
+                }
+            )
+        except Exception as error:
+            failed.append({"key": key, "error": str(error)[:500]})
+        finally:
+            if issue_path is not None:
+                issue_path.unlink(missing_ok=True)
+            if context_path is not None:
+                context_path.unlink(missing_ok=True)
+
+    refreshed = run_agent_plan(payload, runs_root)
+    refreshed_data = (
+        refreshed.get("data")
+        if isinstance(refreshed.get("data"), dict)
+        else plan_result.get("data", {})
+    )
+    return {
+        "ok": True,
+        "data": refreshed_data,
+        "attempted": len(selected),
+        "filled": filled,
+        "failed": failed,
+        "remainingMissing": (
+            refreshed_data.get("summary", {}).get(
+                "missingAiDecision", 0
+            )
         ),
     }
 
@@ -575,8 +847,38 @@ class Handler(BaseHTTPRequestHandler):
 
                 if isinstance(result.get("data"), dict):
                     result["data"]["agentContextBuild"] = context_meta
+                    if result.get("ok") and isinstance(
+                        result["data"].get("decision"), dict
+                    ):
+                        record_id = save_decide_suggestion(
+                            issue,
+                            result["data"],
+                            runs_root,
+                        )
+                        if record_id:
+                            result["data"]["decisionRecordId"] = record_id
 
                 self.send_json(result)
+                return
+
+            if parsed.path == "/api/agent-plan":
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
+                self.send_json(
+                    run_agent_plan(payload, runs_root)
+                )
+                return
+
+            if parsed.path == "/api/agent-plan-fill":
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
+                self.send_json(
+                    fill_missing_agent_decisions(
+                        payload, runs_root
+                    )
+                )
                 return
 
             if parsed.path == "/api/detect":

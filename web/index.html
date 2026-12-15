@@ -332,6 +332,7 @@
     .issue-search-row {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
       margin: 0 0 12px;
     }
@@ -343,6 +344,23 @@
       color: var(--muted);
       font-size: 13px;
       white-space: nowrap;
+    }
+    .agent-plan-result {
+      margin: 0 0 14px;
+      padding: 12px;
+      border: 1px solid #e4e7ec;
+      border-radius: 10px;
+      background: #f9fafb;
+      font-size: 13px;
+    }
+    .agent-plan-group {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed #d0d5dd;
+    }
+    .agent-plan-warning {
+      color: #b42318;
+      font-weight: 600;
     }
     .empty { color: var(--muted); padding: 10px 0; }
     .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -397,7 +415,14 @@
       <input id="issueSearch" type="search"
         placeholder="搜索位号、网络、问题类型、规则、证据或意图">
       <span id="issueSearchStatus"></span>
+      <button id="agentPlanButton" type="button" class="secondary">
+        生成只读 Agent 计划
+      </button>
+      <button id="fillAgentDecisionsButton" type="button" class="secondary">
+        补齐缺失 AI 决策（最多 5 项）
+      </button>
     </div>
+    <div id="agentPlanResult" class="empty">尚未生成只读 Agent 计划。</div>
     <div id="issues" class="empty">先点击“开始检查”。</div>
   </section>
 
@@ -441,6 +466,7 @@ let currentRunsRoot = "runs";
 let busy = false;
 let latestPlanResult = null;
 let currentAgentContextToken = "";
+let currentFilteredIssues = [];
 
 const codeLabels = {
   FLOATING_PIN: "悬空引脚",
@@ -1394,9 +1420,122 @@ function invalidateIssues(message) {
   const host = $("issues");
   host.className = "empty";
   host.textContent = message;
+  const planHost = $("agentPlanResult");
+  if (planHost) {
+    planHost.className = "empty";
+    planHost.textContent = "尚未生成只读 Agent 计划。";
+  }
   currentRunId = "";
   currentAgentContextToken = "";
+  currentFilteredIssues = [];
   latestPlanResult = null;
+}
+
+function renderAgentPlan(host, plan) {
+  host.className = "agent-plan-result";
+  host.innerHTML = "";
+  const summary = plan.summary || {};
+  const summaryLine = document.createElement("div");
+  summaryLine.textContent =
+    `${plan.filtered ? "当前筛选的只读计划" : "只读计划"}：` +
+    `${summary.issueCount ?? 0} 个问题，` +
+    `${summary.groupCount ?? 0} 个分组，` +
+    `AI 已决策 ${summary.withAiDecision ?? 0}，` +
+    `缺失决策 ${summary.missingAiDecision ?? 0}，` +
+    `可执行建议 ${summary.executableRecommendations ?? 0}，` +
+    `冲突 ${summary.conflictCount ?? 0}。`;
+  host.appendChild(summaryLine);
+
+  const note = document.createElement("div");
+  note.className = "decision-line";
+  note.textContent =
+    "只读计划，不会修改工程；所有动作仍需策略校验和人工审批。";
+  host.appendChild(note);
+
+  for (const conflict of (plan.conflicts || []).slice(0, 10)) {
+    const warning = document.createElement("div");
+    warning.className = "decision-line agent-plan-warning";
+    const uses = (conflict.uses || [])
+      .map(item => `${item.issueId}:${decisionActionLabels[item.action] || item.action}`)
+      .join("；");
+    warning.textContent =
+      `目标冲突：${conflict.primitiveId || "-"} · ${uses}`;
+    host.appendChild(warning);
+  }
+
+  const groups = [...(plan.groups || [])].sort((left, right) => {
+    const leftWeight =
+      (left.executableRecommendations?.length || 0) * 100 +
+      (left.missingDecisionIssueIds?.length || 0);
+    const rightWeight =
+      (right.executableRecommendations?.length || 0) * 100 +
+      (right.missingDecisionIssueIds?.length || 0);
+    return rightWeight - leftWeight;
+  });
+  const shown = groups.slice(0, 12);
+  for (const group of shown) {
+    const box = document.createElement("div");
+    box.className = "agent-plan-group";
+    const title = document.createElement("strong");
+    const name =
+      group.designator || group.net || group.groupId || "未分组";
+    title.textContent = `${name}（${group.issueCount || 0} 项）`;
+    box.appendChild(title);
+
+    const lines = [];
+    for (const recommendation of (
+      group.recommendations ||
+      group.executableRecommendations ||
+      []
+    )) {
+      const actionLabel =
+        decisionActionLabels[recommendation.action] ||
+        recommendation.action;
+      const riskLabel =
+        confidenceLabels[recommendation.riskLevel] ||
+        recommendation.riskLevel ||
+        "-";
+      const issueLabel =
+        recommendation.issueId ||
+        [
+          recommendation.code,
+          recommendation.designator,
+          recommendation.net,
+        ].filter(Boolean).join(" / ") ||
+        "当前问题";
+      lines.push(
+        `${recommendation.executable ? "可执行候选" : "AI 建议（不可自动执行）"}：` +
+        `${issueLabel} · ${actionLabel}` +
+        `（${recommendation.candidateId}）· 风险${riskLabel}` +
+        (recommendation.executable
+          ? (recommendation.requiresParameters
+              ? " · 需要人工补充参数"
+              : " · 参数已具备")
+          : "")
+      );
+    }
+    if ((group.missingDecisionIssueIds || []).length) {
+      lines.push(
+        `缺少 AI 决策：${group.missingDecisionIssueIds.length} 项`
+      );
+    }
+    if (!lines.length) {
+      lines.push("当前没有可自动执行的 AI 建议");
+    }
+    for (const text of lines) {
+      const line = document.createElement("div");
+      line.className = "decision-line";
+      line.textContent = text;
+      box.appendChild(line);
+    }
+    host.appendChild(box);
+  }
+  if (groups.length > shown.length) {
+    const more = document.createElement("div");
+    more.className = "decision-line";
+    more.textContent = `其余 ${groups.length - shown.length} 个分组已省略`;
+    host.appendChild(more);
+  }
 }
 
 function appendSafetyPanel(host, title, lines, accent) {
@@ -1559,6 +1698,19 @@ function renderAiDecision(
   summary.className = "decision-summary";
   summary.textContent = decision.decisionSummary || "没有决策摘要";
   output.appendChild(summary);
+
+  function appendDecisionList(title, items) {
+    if (!Array.isArray(items) || !items.length) return;
+    const line = document.createElement("div");
+    line.className = "decision-line";
+    const label = document.createElement("strong");
+    label.textContent = `${title}：`;
+    line.append(label, document.createTextNode(items.join("；")));
+    output.appendChild(line);
+  }
+
+  appendDecisionList("AI 使用的上下文证据", decision.evidenceUsed);
+  appendDecisionList("仍缺少的上下文", decision.contextGaps);
 
   const radioName = "decision-" + issueKey.replace(/[^a-zA-Z0-9_-]/g, "_");
   const cards = new Map();
@@ -1899,6 +2051,7 @@ function renderIssues(result) {
   }
   currentRunId = data.runId || "";
   currentAgentContextToken = data.agentContextToken || "";
+  currentFilteredIssues = pending;
   host.className = "";
   host.innerHTML = "";
   appendSafetyPanels(host, data, allPending);
@@ -2384,6 +2537,78 @@ $("drcOnly").addEventListener("change", () => {
 $("issueSearch").addEventListener("input", () => {
   if (latestPlanResult) {
     renderIssues(latestPlanResult);
+  }
+});
+
+$("agentPlanButton").addEventListener("click", async () => {
+  const host = $("agentPlanResult");
+  const button = $("agentPlanButton");
+  button.disabled = true;
+  host.className = "empty";
+  host.textContent = "正在生成只读 Agent 计划……";
+  try {
+    const response = await request("/api/agent-plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runId: currentRunId,
+        agentContextToken: currentAgentContextToken,
+        runsRoot: currentRunsRoot,
+        issueSelectors: currentFilteredIssues.map(issue => ({
+          fingerprint: issue.fingerprint || "",
+          issueId: issue.issueId || "",
+        })),
+      }),
+    });
+    renderAgentPlan(host, response.data || {});
+    notice("只读 Agent 计划已生成。", "ok");
+  } catch (error) {
+    host.className = "empty";
+    host.textContent = String(error.message || error);
+    notice("Agent 计划生成失败。", "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("fillAgentDecisionsButton").addEventListener("click", async () => {
+  const host = $("agentPlanResult");
+  const button = $("fillAgentDecisionsButton");
+  button.disabled = true;
+  host.className = "empty";
+  host.textContent =
+    "正在为当前筛选的问题补齐 AI 决策，最多处理 5 项……";
+  try {
+    const response = await request("/api/agent-plan-fill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runId: currentRunId,
+        agentContextToken: currentAgentContextToken,
+        runsRoot: currentRunsRoot,
+        maxFill: 5,
+        issueSelectors: currentFilteredIssues.map(issue => ({
+          fingerprint: issue.fingerprint || "",
+          issueId: issue.issueId || "",
+        })),
+      }),
+    });
+    renderAgentPlan(host, response.data || {});
+    const filled = (response.filled || []).length;
+    const failed = (response.failed || []).length;
+    if (!response.attempted) {
+      notice("当前筛选结果没有需要补齐的 AI 决策。", "ok");
+    } else if (failed) {
+      notice(`已补齐 ${filled} 项 AI 决策，${failed} 项失败。`, "error");
+    } else {
+      notice(`已补齐 ${filled} 项 AI 决策。`, "ok");
+    }
+  } catch (error) {
+    host.className = "empty";
+    host.textContent = String(error.message || error);
+    notice("补齐 AI 决策失败。", "error");
+  } finally {
+    button.disabled = false;
   }
 });
 

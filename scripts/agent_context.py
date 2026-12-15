@@ -467,6 +467,8 @@ def similar_history(
         if not isinstance(record, dict):
             continue
         normalized = normalize_history_record(record, path.name)
+        if normalized["status"] == "suggested":
+            continue
         score = 0
         if focus_fingerprint and (
             normalized["fingerprint"] == focus_fingerprint
