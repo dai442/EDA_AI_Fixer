@@ -1545,8 +1545,11 @@ function renderAiDecision(
   aiDecisionState.set(issueKey, candidatesState);
 
   output.innerHTML = "";
+  const contextNet = result.context?.net
+    ? `，网络 ${result.context.net}（${result.context.netMemberCount || 0} 个连接）`
+    : "";
   const contextSummary = result.context?.used
-    ? `；已加载上下文（关联问题 ${result.context.relatedIssueCount || 0}，历史 ${result.context.similarHistoryCount || 0}）`
+    ? `；已加载上下文${contextNet}（关联问题 ${result.context.relatedIssueCount || 0}，历史 ${result.context.similarHistoryCount || 0}）`
     : "";
   status.textContent =
     `模型 ${result.model || "-"} 已完成决策，耗时 ${result.durationMs ?? "-"} ms；` +

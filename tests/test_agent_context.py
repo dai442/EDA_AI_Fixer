@@ -23,6 +23,26 @@ with tempfile.TemporaryDirectory() as temporary:
             "drcIssues": 2,
             "designDiagnostics": 2,
         },
+        "design": {
+            "powerNets": ["3V3"],
+            "groundNets": ["GND"],
+            "netMembers": {
+                "SDA": [
+                    {
+                        "designator": "U4",
+                        "componentName": "esp32 pico d4",
+                        "pinNumber": "15",
+                        "pinType": "in",
+                    },
+                    {
+                        "designator": "R1",
+                        "componentName": "10k",
+                        "pinNumber": "1",
+                        "pinType": "in",
+                    },
+                ]
+            },
+        },
         "components": [
             {
                 "designator": "U4",
@@ -114,14 +134,14 @@ with tempfile.TemporaryDirectory() as temporary:
         "issueId": "issue-8",
         "code": "PIN_NO_NET_NO_NC",
         "designator": "U4",
-        "net": "SDA",
+        "net": "",
         "fingerprint": "focus-fingerprint",
         "primitiveIds": ["e12560-e139"],
         "evidence": {
             "designator": "U4",
             "pinNumber": "15",
             "pinType": "IN",
-            "net": "SDA",
+            "net": "",
         },
     }
 
@@ -197,6 +217,19 @@ with tempfile.TemporaryDirectory() as temporary:
     assert pack["componentContext"]["designator"] == "U4"
     assert "availableComponents" not in pack["componentContext"]
     assert pack["componentContext"]["pinCount"] == 2
+    target_pin = next(
+        pin
+        for pin in pack["componentContext"]["pins"]
+        if pin["pinNumber"] == "15"
+    )
+    assert target_pin["connectedNets"] == ["SDA"]
+    assert pack["netContext"]["net"] == "SDA"
+    assert pack["netContext"]["source"] == "netlist"
+    assert pack["netContext"]["memberCount"] == 2
+    assert pack["netContext"]["focusPin"]["connectedNets"] == ["SDA"]
+    assert pack["netContext"]["neighborComponents"][0][
+        "designator"
+    ] == "R1"
     assert pack["similarHistory"][0]["recordId"] == "exact"
     related_ids = {item["issueId"] for item in pack["relatedIssues"]}
     assert "issue-9" in related_ids

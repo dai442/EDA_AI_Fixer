@@ -172,7 +172,36 @@ def find_component(
     return by_id or exact
 
 
-def compact_component(component: dict[str, Any]) -> dict[str, Any]:
+def pin_net_key(designator: str, pin_number: str) -> str:
+    return f"{designator}|{pin_number}"
+
+
+def build_pin_net_map(design: dict[str, Any]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    net_members = design.get("netMembers")
+    if not isinstance(net_members, dict):
+        return result
+    for net, members in net_members.items():
+        if not isinstance(net, str) or not isinstance(members, list):
+            continue
+        for member in members:
+            if not isinstance(member, dict):
+                continue
+            designator = str(member.get("designator") or "")
+            pin_number = str(member.get("pinNumber") or "")
+            if not designator or not pin_number:
+                continue
+            key = pin_net_key(designator, pin_number)
+            nets = result.setdefault(key, [])
+            if net not in nets:
+                nets.append(net)
+    return result
+
+
+def compact_component(
+    component: dict[str, Any],
+    pin_net_map: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
     properties = component.get("properties")
     selected_properties: dict[str, Any] = {}
     if isinstance(properties, dict):
@@ -186,12 +215,22 @@ def compact_component(component: dict[str, Any]) -> dict[str, Any]:
         for pin in pins[:128]:
             if not isinstance(pin, dict):
                 continue
+            pin_number = str(pin.get("pinNumber") or "")
+            connected_nets = []
+            if pin_net_map and component.get("designator") and pin_number:
+                connected_nets = pin_net_map.get(
+                    pin_net_key(
+                        str(component["designator"]), pin_number
+                    ),
+                    [],
+                )
             compact_pins.append(
                 {
-                    "pinNumber": pin.get("pinNumber", ""),
+                    "pinNumber": pin_number,
                     "pinId": pin.get("pinId", ""),
                     "pinType": pin.get("pinType", ""),
                     "noConnected": bool(pin.get("noConnected", False)),
+                    "connectedNets": connected_nets[:8],
                     "x": pin.get("x"),
                     "y": pin.get("y"),
                 }
@@ -213,9 +252,10 @@ def related_issues(
     issues: list[Any],
     focus: dict[str, Any],
     limit: int,
+    focus_net_override: str = "",
 ) -> list[dict[str, Any]]:
     focus_designator = issue_designator(focus)
-    focus_net = issue_net(focus)
+    focus_net = focus_net_override or issue_net(focus)
     focus_component_ids = issue_component_ids(focus)
     focus_fingerprint = issue_fingerprint(focus)
     focus_id = issue_id(focus)
@@ -249,6 +289,128 @@ def related_issues(
 
     matches.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     return [entry[2] for entry in matches[:limit]]
+
+
+def focus_pin_number(
+    focus: dict[str, Any],
+    component: dict[str, Any] | None,
+) -> str:
+    evidence = issue_evidence(focus)
+    pin_number = first_nonempty(
+        evidence.get("pinNumber"),
+        evidence.get("pin"),
+    )
+    if pin_number:
+        return str(pin_number)
+    if not component:
+        return ""
+    primitive_ids = focus.get("primitiveIds")
+    if not isinstance(primitive_ids, list):
+        return ""
+    pins = component.get("pins")
+    if not isinstance(pins, list):
+        return ""
+    wanted = {value for value in primitive_ids if isinstance(value, str)}
+    for pin in pins:
+        if isinstance(pin, dict) and pin.get("pinId") in wanted:
+            return str(pin.get("pinNumber") or "")
+    return ""
+
+
+def resolve_focus_net(
+    focus: dict[str, Any],
+    designator: str,
+    pin_number: str,
+    pin_net_map: dict[str, list[str]],
+) -> tuple[str, str, list[str]]:
+    explicit = issue_net(focus)
+    if explicit:
+        return explicit, "issue", pin_net_map.get(
+            pin_net_key(designator, pin_number), []
+        )
+    if designator and pin_number:
+        nets = pin_net_map.get(
+            pin_net_key(designator, pin_number), []
+        )
+        if len(nets) == 1:
+            return nets[0], "netlist", nets
+        return "", "none", nets
+    return "", "none", []
+
+
+def build_net_context(
+    design: dict[str, Any],
+    net: str,
+    source: str,
+    focus_designator: str,
+    focus_pin_number: str,
+    connected_nets: list[str],
+    max_members: int = 32,
+    max_neighbors: int = 16,
+) -> dict[str, Any]:
+    net_members = design.get("netMembers")
+    raw_members = (
+        net_members.get(net)
+        if isinstance(net_members, dict) and net
+        else None
+    )
+    if not isinstance(raw_members, list):
+        raw_members = []
+
+    members: list[dict[str, Any]] = []
+    neighbor_map: dict[str, dict[str, Any]] = {}
+    for member in raw_members:
+        if not isinstance(member, dict):
+            continue
+        designator = str(member.get("designator") or "")
+        pin_number = str(member.get("pinNumber") or "")
+        compact = {
+            "designator": designator,
+            "componentName": str(
+                member.get("componentName") or ""
+            ),
+            "pinNumber": pin_number,
+            "pinType": str(member.get("pinType") or ""),
+        }
+        if len(members) < max_members:
+            members.append(compact)
+        if not designator or designator == focus_designator:
+            continue
+        neighbor = neighbor_map.setdefault(
+            designator,
+            {
+                "designator": designator,
+                "componentName": compact["componentName"],
+                "pinNumbers": [],
+            },
+        )
+        if (
+            pin_number
+            and pin_number not in neighbor["pinNumbers"]
+            and len(neighbor["pinNumbers"]) < 12
+        ):
+            neighbor["pinNumbers"].append(pin_number)
+
+    power_nets = design.get("powerNets")
+    ground_nets = design.get("groundNets")
+    is_power = isinstance(power_nets, list) and net in power_nets
+    is_ground = isinstance(ground_nets, list) and net in ground_nets
+    return {
+        "net": net,
+        "source": source,
+        "isPowerNet": is_power,
+        "isGroundNet": is_ground,
+        "memberCount": len(raw_members),
+        "members": members,
+        "membersTruncated": len(raw_members) > max_members,
+        "neighborComponentCount": len(neighbor_map),
+        "neighborComponents": list(neighbor_map.values())[:max_neighbors],
+        "focusPin": {
+            "designator": focus_designator,
+            "pinNumber": focus_pin_number,
+            "connectedNets": connected_nets,
+        },
+    }
 
 
 def normalize_history_record(
@@ -349,7 +511,24 @@ def build_context_pack(
         components = []
 
     component = find_component(components, focus_issue)
-    related = related_issues(issues, focus_issue, max_related)
+    design = detect.get("design")
+    if not isinstance(design, dict):
+        design = {}
+    pin_net_map = build_pin_net_map(design)
+    focus_designator = issue_designator(focus_issue)
+    focus_pin = focus_pin_number(focus_issue, component)
+    focus_net, focus_net_source, connected_nets = resolve_focus_net(
+        focus_issue,
+        focus_designator,
+        focus_pin,
+        pin_net_map,
+    )
+    related = related_issues(
+        issues,
+        focus_issue,
+        max_related,
+        focus_net_override=focus_net,
+    )
     history = similar_history(history_dir, focus_issue, max_history)
 
     summary = detect.get("summary")
@@ -386,10 +565,19 @@ def build_context_pack(
         },
         "focusIssue": focus_issue,
         "componentContext": (
-            compact_component(component) if component else None
+            compact_component(component, pin_net_map)
+            if component
+            else None
         ),
         "netContext": {
-            "net": issue_net(focus_issue),
+            **build_net_context(
+                design,
+                focus_net,
+                focus_net_source,
+                focus_designator,
+                focus_pin,
+                connected_nets,
+            ),
             "relatedIssueCount": len(related),
         },
         "relatedIssues": related,

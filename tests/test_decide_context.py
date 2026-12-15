@@ -25,6 +25,11 @@ context_pack = {
         "componentName": "ESP32",
         "pins": [{"pinNumber": "15"}],
     },
+    "netContext": {
+        "net": "SDA",
+        "memberCount": 2,
+        "neighborComponentCount": 1,
+    },
     "relatedIssues": [{"issueId": "issue-2", "code": "FLOATING_PIN"}],
     "similarHistory": [
         {
@@ -86,6 +91,9 @@ with tempfile.TemporaryDirectory() as temporary:
     assert payload["context"]["used"] is True
     assert payload["context"]["relatedIssueCount"] == 1
     assert payload["context"]["similarHistoryCount"] == 1
+    assert payload["context"]["net"] == "SDA"
+    assert payload["context"]["netMemberCount"] == 2
+    assert payload["context"]["neighborComponentCount"] == 1
 
     request = payload["request"]
     assert request["model"] == "mock-model"
