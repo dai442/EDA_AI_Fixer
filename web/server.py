@@ -8,6 +8,7 @@ not implement a second repair engine and it never edits project files.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -29,6 +30,7 @@ CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"
 PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
+VISUAL_CAPTURE_BIN = REPO_ROOT / "build" / "visual_capture"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
 AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
@@ -733,6 +735,133 @@ def run_agent_reflection(payload, runs_root):
     }
 
 
+def run_visual_review(payload, runs_root):
+    project = normalize_project_path(payload.get("project", ""))
+    issue = payload.get("issue")
+    if not project:
+        raise ValueError("project is required for visual review")
+    if not isinstance(issue, dict):
+        raise ValueError("issue object is required for visual review")
+    if not VISUAL_CAPTURE_BIN.is_file():
+        raise RuntimeError("visual_capture binary is missing")
+
+    schematic = str(payload.get("schematic", "")).strip()
+    page = str(payload.get("page", "")).strip()
+    context_command = [
+        str(CONTEXT_BIN),
+        "--project",
+        project,
+    ]
+    if schematic:
+        context_command.extend(["--schematic", schematic])
+    if page:
+        context_command.extend(["--page", page])
+    context_result = run_binary(context_command, timeout=180)
+    context_data = context_result.get("data")
+    if not context_result.get("ok") or not isinstance(
+        context_data, dict
+    ):
+        detail = (
+            context_result.get("stderr")
+            or context_result.get("stdout")
+            or "EDA context failed"
+        )
+        raise RuntimeError(
+            "failed to read EDA context for visual capture: "
+            + str(detail)[:500]
+        )
+
+    issue_path = None
+    output_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-visual-issue.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            json.dump(issue, handle, ensure_ascii=False)
+            issue_path = Path(handle.name)
+
+        root = resolve_runs_root(
+            str(payload.get("runsRoot", "runs"))
+        )
+        visual_dir = root / "ai-visual"
+        visual_dir.mkdir(parents=True, exist_ok=True)
+        output_path = (
+            visual_dir
+            / f"visual-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+        )
+        capture_command = [
+            str(VISUAL_CAPTURE_BIN),
+            "--session",
+            str(context_data.get("sessionId", "")),
+            "--project-id",
+            str(context_data.get("projectId", "")),
+            "--schematic",
+            str(context_data.get("schematicName", "")),
+            "--page",
+            str(context_data.get("pageName", "")),
+            "--issue-file",
+            str(issue_path),
+            "--output",
+            str(output_path),
+        ]
+        pcb_name = str(
+            payload.get("pcbName")
+            or issue.get("pcbName")
+            or ""
+        ).strip()
+        if pcb_name:
+            capture_command.extend(["--pcb-name", pcb_name])
+        capture_result = run_binary(capture_command, timeout=120)
+        if not capture_result.get("ok") or not output_path.is_file():
+            detail = (
+                capture_result.get("stderr")
+                or capture_result.get("stdout")
+                or "visual capture failed"
+            )
+            raise RuntimeError(str(detail)[:700])
+
+        decide_command = [
+            str(DECIDE_BIN),
+            "--issue-file",
+            str(issue_path),
+            "--image-file",
+            str(output_path),
+            "--visual-review",
+        ]
+        model_name = str(payload.get("model", "") or "").strip()
+        if model_name:
+            decide_command.extend(["--model", model_name])
+        decide_result = run_binary(decide_command, timeout=180)
+        if not decide_result.get("ok") or not isinstance(
+            decide_result.get("data"), dict
+        ):
+            detail = (
+                decide_result.get("stderr")
+                or decide_result.get("stdout")
+                or "visual review failed"
+            )
+            raise RuntimeError(str(detail)[:700])
+
+        image_bytes = output_path.read_bytes()
+        data_url = (
+            "data:image/png;base64,"
+            + base64.b64encode(image_bytes).decode("ascii")
+        )
+        return {
+            "ok": True,
+            "imagePath": str(output_path),
+            "imageDataUrl": data_url,
+            "capture": capture_result.get("data", {}),
+            "data": decide_result.get("data", {}),
+        }
+    finally:
+        if issue_path is not None:
+            issue_path.unlink(missing_ok=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EDAFixerWeb/0.1"
 
@@ -980,6 +1109,15 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self.send_json(
                     run_agent_reflection(payload, runs_root)
+                )
+                return
+
+            if parsed.path == "/api/visual-review":
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
+                self.send_json(
+                    run_visual_review(payload, runs_root)
                 )
                 return
 

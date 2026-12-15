@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,9 +25,11 @@ struct Arguments {
     std::string candidate_id;
     std::string context_file;
     std::string reflection_file;
+    std::string image_file;
     bool list_models = false;
     bool compare_all = false;
     bool dry_run_request = false;
+    bool visual_review = false;
 };
 
 void usage() {
@@ -37,6 +41,8 @@ void usage() {
         << "         [--request TEXT] [--model NAME] [--compare-all]\n"
         << "  decide --reflection-file FILE [--model NAME] \\\n"
         << "         [--dry-run-request]\n"
+        << "  decide --issue-file FILE --image-file FILE \\\n"
+        << "         --visual-review [--model NAME] [--dry-run-request]\n"
         << "  decide --list-models\n";
 }
 
@@ -62,6 +68,64 @@ json read_json_file(const std::string& path) {
     json document;
     input >> document;
     return document;
+}
+
+std::string read_binary_file(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("cannot open binary file: " + path);
+    }
+    return std::string(
+        std::istreambuf_iterator<char>(input),
+        std::istreambuf_iterator<char>());
+}
+
+std::string base64_encode(const std::string& input) {
+    static constexpr char table[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string output;
+    output.reserve(((input.size() + 2) / 3) * 4);
+    for (std::size_t index = 0; index < input.size(); index += 3) {
+        const unsigned char first =
+            static_cast<unsigned char>(input[index]);
+        const unsigned char second =
+            index + 1 < input.size()
+                ? static_cast<unsigned char>(input[index + 1])
+                : 0;
+        const unsigned char third =
+            index + 2 < input.size()
+                ? static_cast<unsigned char>(input[index + 2])
+                : 0;
+        const unsigned int value =
+            (static_cast<unsigned int>(first) << 16) |
+            (static_cast<unsigned int>(second) << 8) |
+            static_cast<unsigned int>(third);
+        output.push_back(table[(value >> 18) & 0x3F]);
+        output.push_back(table[(value >> 12) & 0x3F]);
+        output.push_back(
+            index + 1 < input.size() ? table[(value >> 6) & 0x3F] : '=');
+        output.push_back(
+            index + 2 < input.size() ? table[value & 0x3F] : '=');
+    }
+    return output;
+}
+
+std::string image_mime_type(const std::string& path) {
+    std::string lower = path;
+    std::transform(
+        lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    if (lower.size() >= 4 &&
+        lower.compare(lower.size() - 4, 4, ".jpg") == 0) {
+        return "image/jpeg";
+    }
+    if (lower.size() >= 5 &&
+        lower.compare(lower.size() - 5, 5, ".jpeg") == 0) {
+        return "image/jpeg";
+    }
+    return "image/png";
 }
 
 json select_issue(const json& document, const std::string& issue_id) {
@@ -421,6 +485,198 @@ json clip_string_list(
     return result;
 }
 
+json visual_tool() {
+    return {
+        {"type", "function"},
+        {"function",
+         {
+             {"name", "review_visual_evidence"},
+             {"description",
+              "Review a local schematic or PCB image for one "
+              "deterministically detected issue. This is advisory "
+              "visual evidence only and never authorizes an edit."},
+             {"parameters",
+              {
+                  {"type", "object"},
+                  {"additionalProperties", false},
+                  {"properties",
+                   {
+                       {"verdict",
+                        {{"type", "string"},
+                         {"enum",
+                          json::array({
+                              "supports", "contradicts",
+                              "uncertain"})}}},
+                       {"observations",
+                        {{"type", "array"},
+                         {"minItems", 1},
+                         {"maxItems", 5},
+                         {"items",
+                          {{"type", "string"},
+                           {"maxLength", 120}}}}},
+                       {"concerns",
+                        {{"type", "array"},
+                         {"maxItems", 4},
+                         {"items",
+                          {{"type", "string"},
+                           {"maxLength", 120}}}}},
+                       {"confidence",
+                        {{"type", "string"},
+                         {"enum",
+                          json::array({
+                              "low", "medium", "high"})}}},
+                   }},
+                  {"required",
+                   json::array({
+                       "verdict", "observations", "confidence"})},
+              }},
+         }},
+    };
+}
+
+json visual_request_body(
+    const eda_fixer::LlmModelConfig& model,
+    const json& issue,
+    const std::string& image_data_url,
+    const std::string& request) {
+    const json text_payload = {
+        {"userRequest", request},
+        {"issue", issue},
+        {"policy",
+         {
+             {"readOnly", true},
+             {"visualOnly", true},
+             {"requiresHumanApproval", true},
+             {"doNotInventTargets", true},
+             {"doNotInventRepairs", true},
+         }},
+    };
+    return {
+        {"model", model.model},
+        {"temperature", 0},
+        {"messages",
+         json::array({
+             {{"role", "system"},
+              {"content",
+               "你是 EDA 视觉复核助手。只判断给定局部截图是否支持"
+               "确定性检测给出的问题，不能发明网络、位号、元件参数"
+               "或修复命令。必须返回一次 review_visual_evidence "
+               "工具调用。verdict 只能是 supports、contradicts 或 "
+               "uncertain；observations 写 1-5 条简短中文观察，每条"
+               "不超过 60 字；concerns 可写最多 3 条；confidence "
+               "只能是 low、medium、high。图片不清或缺少定位信息时"
+               "必须返回 uncertain。禁止声称已修改工程。"}},
+             {{"role", "user"},
+              {"content",
+               json::array({
+                   {{"type", "text"},
+                    {"text", text_payload.dump()}},
+                   {{"type", "image_url"},
+                    {"image_url", {{"url", image_data_url}}}},
+               })}},
+         })},
+        {"tools", json::array({visual_tool()})},
+        {"tool_choice",
+         {{"type", "function"},
+          {"function",
+           {{"name", "review_visual_evidence"}}}}},
+    };
+}
+
+json validate_visual_review(const json& raw) {
+    if (!raw.is_object()) {
+        throw std::runtime_error(
+            "visual review result must be an object");
+    }
+    if (!raw.contains("verdict") || !raw["verdict"].is_string()) {
+        throw std::runtime_error(
+            "visual review verdict is required");
+    }
+    const std::string verdict = raw["verdict"].get<std::string>();
+    if (verdict != "supports" && verdict != "contradicts" &&
+        verdict != "uncertain") {
+        throw std::runtime_error(
+            "visual review verdict is invalid");
+    }
+    if (!raw.contains("observations") ||
+        !raw["observations"].is_array() ||
+        raw["observations"].empty()) {
+        throw std::runtime_error(
+            "visual review observations are required");
+    }
+    for (const json& item : raw["observations"]) {
+        if (!item.is_string()) {
+            throw std::runtime_error(
+                "visual review observations must be strings");
+        }
+    }
+    if (raw.contains("concerns")) {
+        if (!raw["concerns"].is_array()) {
+            throw std::runtime_error(
+                "visual review concerns must be an array");
+        }
+        for (const json& item : raw["concerns"]) {
+            if (!item.is_string()) {
+                throw std::runtime_error(
+                    "visual review concerns must be strings");
+            }
+        }
+    }
+    if (!raw.contains("confidence") ||
+        !raw["confidence"].is_string()) {
+        throw std::runtime_error(
+            "visual review confidence is required");
+    }
+    const std::string confidence =
+        raw["confidence"].get<std::string>();
+    if (confidence != "low" && confidence != "medium" &&
+        confidence != "high") {
+        throw std::runtime_error(
+            "visual review confidence is invalid");
+    }
+
+    json result = raw;
+    result["observations"] =
+        clip_string_list(raw["observations"], 5, 100);
+    if (raw.contains("concerns")) {
+        result["concerns"] =
+            clip_string_list(raw["concerns"], 4, 100);
+    }
+    result["requiresManualReview"] = true;
+    result["executionAllowed"] = false;
+    result["automaticExecutionAllowed"] = false;
+    result["readOnly"] = true;
+    return result;
+}
+
+VerifiedDecision request_verified_visual(
+    const eda_fixer::LlmModelConfig& model,
+    const json& request,
+    int max_attempts = 2) {
+    VerifiedDecision output;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        const auto result =
+            eda_fixer::post_chat_completion(model, request);
+        output.duration_ms += result.duration_ms;
+        output.raw = result.raw;
+        if (!result.ok) {
+            output.error = result.error;
+            return output;
+        }
+        try {
+            output.decision = validate_visual_review(
+                extract_tool_call(
+                    result.body, "review_visual_evidence"));
+            output.ok = true;
+            output.error.clear();
+            return output;
+        } catch (const std::exception& error) {
+            output.error = error.what();
+        }
+    }
+    return output;
+}
+
 json validate_reflection(const json& raw) {
     if (!raw.is_object()) {
         throw std::runtime_error(
@@ -727,6 +983,10 @@ int main(int argc, char** argv) {
             args.dry_run_request = true;
             continue;
         }
+        if (option == "--visual-review") {
+            args.visual_review = true;
+            continue;
+        }
 
         bool parsed = true;
         if (option == "--issue-file") {
@@ -746,6 +1006,9 @@ int main(int argc, char** argv) {
         } else if (option == "--reflection-file") {
             parsed = read_argument(
                 argc, argv, i, args.reflection_file);
+        } else if (option == "--image-file") {
+            parsed = read_argument(
+                argc, argv, i, args.image_file);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -850,6 +1113,68 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         return fail(std::string("Issue loading failed: ") +
                     error.what());
+    }
+
+    if (!args.image_file.empty() && !args.visual_review) {
+        return fail("--image-file requires --visual-review");
+    }
+    if (args.visual_review) {
+        if (args.image_file.empty()) {
+            return fail("--visual-review requires --image-file");
+        }
+        std::string image_bytes;
+        try {
+            image_bytes = read_binary_file(args.image_file);
+            if (image_bytes.size() < 8) {
+                throw std::runtime_error("image file is empty");
+            }
+            if (image_bytes.size() > 8 * 1024 * 1024) {
+                throw std::runtime_error(
+                    "image file exceeds 8 MiB");
+            }
+        } catch (const std::exception& error) {
+            return fail(std::string("Image loading failed: ") +
+                        error.what());
+        }
+        const std::string data_url =
+            "data:" + image_mime_type(args.image_file) +
+            ";base64," + base64_encode(image_bytes);
+        const json request = visual_request_body(
+            selected_model, issue, data_url, args.request);
+        if (args.dry_run_request) {
+            std::cout << json({
+                             {"ok", true},
+                             {"mode", "visual-review-dry-run"},
+                             {"model", selected_model.name},
+                             {"modelId", selected_model.model},
+                             {"issue", issue_summary(issue)},
+                             {"imageBytes", image_bytes.size()},
+                             {"request", request},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        }
+        const auto result =
+            request_verified_visual(selected_model, request);
+        if (!result.ok) {
+            if (!result.raw.empty()) {
+                std::cerr << result.raw << '\n';
+            }
+            return fail(selected_model.name +
+                        " visual review failed: " +
+                        result.error);
+        }
+        std::cout << json({
+                         {"ok", true},
+                         {"mode", "visual-review"},
+                         {"model", selected_model.name},
+                         {"durationMs", result.duration_ms},
+                         {"issue", issue_summary(issue)},
+                         {"imageBytes", image_bytes.size()},
+                         {"visualReview", result.decision},
+                     }).dump(2)
+                  << '\n';
+        return 0;
     }
 
     if (!args.decision_file.empty()) {

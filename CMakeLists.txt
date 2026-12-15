@@ -126,6 +126,16 @@ target_include_directories(
   context
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+
+add_executable(
+  visual_capture
+  src/visual_capture.cpp
+  src/eda_api.cpp
+)
+target_include_directories(
+  visual_capture
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
 add_executable(run src/run.cpp)
 target_include_directories(
   run
@@ -303,5 +313,12 @@ add_test(
   NAME decide_reflection
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_reflection.py
+          $<TARGET_FILE:decide>
+)
+
+add_test(
+  NAME decide_visual
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_visual.py
           $<TARGET_FILE:decide>
 )

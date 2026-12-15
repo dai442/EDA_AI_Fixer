@@ -149,8 +149,51 @@
       background: #6848b7;
       color: white;
     }
+    .ai-decision-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .ai-decision button.secondary {
+      background: #eef2f6;
+      color: #344054;
+      border: 1px solid #d0d5dd;
+    }
     .ai-decision-status { color: #667085; font-size: 13px; }
     .ai-decision-output { margin-top: 10px; }
+    .visual-review-output {
+      display: none;
+      margin-top: 10px;
+      padding: 10px;
+      border: 1px solid #e4e7ec;
+      border-radius: 8px;
+      background: #fff;
+    }
+    .visual-review-output.has-result { display: block; }
+    .visual-review-image {
+      display: block;
+      width: 100%;
+      max-height: 420px;
+      object-fit: contain;
+      margin-bottom: 10px;
+      border: 1px solid #d0d5dd;
+      border-radius: 6px;
+      background: #fff;
+    }
+    .visual-verdict {
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .visual-verdict.supports { color: #027a48; }
+    .visual-verdict.contradicts { color: #b42318; }
+    .visual-verdict.uncertain { color: #b54708; }
+    .visual-list {
+      margin: 6px 0 0;
+      padding-left: 20px;
+      line-height: 1.65;
+    }
     .decision-summary {
       padding: 9px 10px;
       margin-bottom: 10px;
@@ -2020,15 +2063,24 @@ function appendAiDecision(card, issue) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = "生成 AI 决策";
-  head.append(title, button);
+  const visualButton = document.createElement("button");
+  visualButton.type = "button";
+  visualButton.className = "secondary";
+  visualButton.textContent = "视觉复核";
+  const headActions = document.createElement("div");
+  headActions.className = "ai-decision-actions";
+  headActions.append(visualButton, button);
+  head.append(title, headActions);
 
   const status = document.createElement("div");
   status.className = "ai-decision-status";
   status.textContent = "仅生成候选方案和风险排序，不会自动修改工程。";
 
+  const visualOutput = document.createElement("div");
+  visualOutput.className = "visual-review-output";
   const output = document.createElement("div");
   output.className = "ai-decision-output";
-  panel.append(head, status, output);
+  panel.append(head, status, visualOutput, output);
   card.appendChild(panel);
 
   const saved = aiDecisionState.get(issueKey);
@@ -2066,6 +2118,89 @@ function appendAiDecision(card, issue) {
       button.disabled = false;
     }
   });
+
+  visualButton.addEventListener("click", async () => {
+    visualButton.disabled = true;
+    visualOutput.classList.add("has-result");
+    visualOutput.textContent =
+      "正在截取局部图并进行视觉复核……";
+    try {
+      const context = planArgs();
+      const response = await request("/api/visual-review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project: context.project,
+          schematic: context.schematic,
+          page: context.page,
+          issue,
+          runsRoot: currentRunsRoot,
+          runId: currentRunId,
+          agentContextToken: currentAgentContextToken,
+        }),
+      });
+      renderVisualReview(visualOutput, response);
+    } catch (error) {
+      visualOutput.textContent =
+        `视觉复核失败：${String(error.message || error)}`;
+    } finally {
+      visualButton.disabled = false;
+    }
+  });
+}
+
+function renderVisualReview(host, response) {
+  host.innerHTML = "";
+  const image = document.createElement("img");
+  image.className = "visual-review-image";
+  image.alt = "局部视觉证据";
+  image.src = response.imageDataUrl || "";
+  if (response.imageDataUrl) {
+    host.appendChild(image);
+  }
+
+  const result = response.data || {};
+  const review = result.visualReview || {};
+  const verdictLabels = {
+    supports: "支持检测结论",
+    contradicts: "与检测结论矛盾",
+    uncertain: "无法从图片判断",
+  };
+  const confidenceLabelsZh = {
+    low: "低",
+    medium: "中",
+    high: "高",
+  };
+  const verdict = review.verdict || "uncertain";
+  const verdictLine = document.createElement("div");
+  verdictLine.className = `visual-verdict ${verdict}`;
+  verdictLine.textContent =
+    `视觉结论：${verdictLabels[verdict] || verdict} · ` +
+    `置信度${confidenceLabelsZh[review.confidence] || review.confidence || "未知"}`;
+  host.appendChild(verdictLine);
+
+  const note = document.createElement("div");
+  note.className = "decision-line";
+  note.textContent =
+    "视觉模型仅作为第二证据，不会自动执行或修改工程。";
+  host.appendChild(note);
+
+  const appendItems = (title, items) => {
+    if (!Array.isArray(items) || !items.length) return;
+    const heading = document.createElement("strong");
+    heading.textContent = title;
+    host.appendChild(heading);
+    const list = document.createElement("ul");
+    list.className = "visual-list";
+    for (const item of items) {
+      const node = document.createElement("li");
+      node.textContent = String(item);
+      list.appendChild(node);
+    }
+    host.appendChild(list);
+  };
+  appendItems("视觉观察", review.observations);
+  appendItems("视觉疑点", review.concerns);
 }
 
 function renderIssues(result) {
