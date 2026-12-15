@@ -259,3 +259,11 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_group_reduction.py
           $<TARGET_FILE:safe_run>
 )
+
+
+add_test(
+  NAME apply_plan_source_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apply_plan_source_contract.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/src/apply_plan.cpp
+)

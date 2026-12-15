@@ -12,7 +12,7 @@ int main() {
 
     // 2. 组装发给大模型的 JSON 请求体
     json request_body = {
-        {"model", "deepseek-chat"},
+        {"model", "deepseek-flash"},
         {"messages", json::array({
             {{"role", "system"}, {"content", "你是一个EDA专家。"}},
             {{"role", "user"}, {"content", "我有个电阻的值是999K，我想改成10K，请直接告诉我改完后的那一小段JSON代码。"}}

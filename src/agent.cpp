@@ -17,7 +17,7 @@ std::string exec_cmd(const char* cmd) {
     char buffer[128];
     std::string result = "";
     // 注意：这里使用的是 popen（在 WSL/Linux 环境下）
-    FILE* pipe = popen(cmd, "r"); 
+    FILE* pipe = popen(cmd, "r");
     if (!pipe) throw std::runtime_error("popen() failed!");
     while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
         result += buffer;
@@ -32,14 +32,14 @@ int main() {
     std::string linux_path = "/mnt/d/jialichuang/lixiangongcheng/test_fix/sch/Schematic1/P1.esch2";
     // Windows 路径（给官方 CLI 校验器用）
     std::string windows_path = "D:\\jialichuang\\lixiangongcheng\\test_fix\\sch\\Schematic1\\P1.esch2";
-    
+
     //std::string api_key = "API密钥";
     const char* api_key_env = std::getenv("DEEPSEEK_API_KEY");
     if (api_key_env == nullptr || *api_key_env == '\0') {
         std::cerr << "未设置环境变量 DEEPSEEK_API_KEY" << std::endl;
         return 1;
     }
-    std::string api_key = api_key_env; 
+    std::string api_key = api_key_env;
 
     // 2. 读取 EDA 底层文件
     std::ifstream file(linux_path);
@@ -54,11 +54,11 @@ int main() {
     std::string prompt = "这是一个嘉立创 EDA 的原理图 JSON 片段。\n"
                          "其中 'value':'999K' 是错误的，请帮我直接输出修改为 '10K' 后的完整 JSON 行。\n"
                          "原文本片段如下：\n"
-                         "{\"key\":\"Value\",\"value\":\"999K\"}"; 
+                         "{\"key\":\"Value\",\"value\":\"999K\"}";
 
     httplib::Client cli("https://api.deepseek.com");
     json request_body = {
-        {"model", "deepseek-chat"},
+        {"model", "deepseek-flash"},
         {"messages", json::array({
             {{"role", "system"}, {"content", "你是一个EDA硬件专家，严格输出JSON格式代码，不要说废话。"}},
             {{"role", "user"}, {"content", prompt}}
@@ -84,7 +84,7 @@ int main() {
     if (pos != std::string::npos) {
         content.replace(pos, 4, "10K"); // 替换 4 个字符
         std::cout << "✍️ 正在将修改写回硬件图纸文件..." << std::endl;
-        
+
         std::ofstream out_file(linux_path);
         out_file << content;
         out_file.close();
@@ -113,9 +113,9 @@ int main() {
     // std::cout << "🔍 正在调用嘉立创官方 CLI 进行校验..." << std::endl;
     // // 关键：通过 powershell.exe 桥接调用 Windows 的 exe
     // std::string cli_cmd = "powershell.exe -Command \"& 'D:\\Users\\23012\\AppData\\Local\\Programs\\lceda-pro\\lceda-pro.exe' format validate --file '" + windows_path + "'\"";
-    
+
     // std::string validate_result = exec_cmd(cli_cmd.c_str());
-    
+
     // 7. 判断校验结果
     if (validate_result.find("\"ok\":true") != std::string::npos) {
         std::cout << "🎉 校验通过！文件完美无瑕，Agent 修复成功！" << std::endl;

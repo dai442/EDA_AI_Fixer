@@ -1,9 +1,15 @@
 {
   "models": [
     {
-      "name": "deepseek",
+      "name": "deepseek-flash",
       "baseUrl": "https://api.deepseek.com",
-      "model": "deepseek-chat",
+      "model": "deepseek-flash",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    {
+      "name": "deepseek-v4-pro",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-v4-pro",
       "apiKeyEnv": "DEEPSEEK_API_KEY"
     },
     {

@@ -21,7 +21,7 @@ LlmModelConfig default_model() {
     model.name = env_value("EDA_LLM_NAME", "deepseek");
     model.base_url = env_value(
         "EDA_LLM_BASE_URL", "https://api.deepseek.com");
-    model.model = env_value("EDA_LLM_MODEL", "deepseek-chat");
+    model.model = env_value("EDA_LLM_MODEL", "deepseek-flash");
     model.api_key_env = env_value(
         "EDA_LLM_API_KEY_ENV", "DEEPSEEK_API_KEY");
     model.api_key_override = env_value("EDA_LLM_API_KEY");
