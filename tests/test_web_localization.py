@@ -45,6 +45,7 @@ required = [
     "确认并执行所选方案",
     "记录人工决定",
     "当前选择：",
+    "已加载上下文",
 ]
 
 for value in required:

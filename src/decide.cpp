@@ -21,14 +21,17 @@ struct Arguments {
     std::string model_name;
     std::string decision_file;
     std::string candidate_id;
+    std::string context_file;
     bool list_models = false;
     bool compare_all = false;
+    bool dry_run_request = false;
 };
 
 void usage() {
     std::cout
         << "Usage:\n"
         << "  decide --issue-file FILE [--issue-id ID] \\\n"
+        << "         [--context-file FILE] [--dry-run-request] \\\n"
         << "         [--decision-file FILE --candidate-id A|B|C] \\\n"
         << "         [--request TEXT] [--model NAME] [--compare-all]\n"
         << "  decide --list-models\n";
@@ -51,7 +54,7 @@ int fail(const std::string& message) {
 json read_json_file(const std::string& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        throw std::runtime_error("cannot open issue file: " + path);
+        throw std::runtime_error("cannot open JSON file: " + path);
     }
     json document;
     input >> document;
@@ -98,23 +101,78 @@ json parse_tool_arguments(const json& value) {
 }
 
 json extract_decision(const json& response) {
+    if (!response.is_object()) {
+        throw std::runtime_error("model response is not an object");
+    }
     if (!response.contains("choices") ||
         !response["choices"].is_array() ||
         response["choices"].empty()) {
         throw std::runtime_error("response has no choices");
     }
-    const json& message = response["choices"][0]["message"];
+    const json& choice = response["choices"][0];
+    if (!choice.is_object() || !choice.contains("message") ||
+        !choice["message"].is_object()) {
+        throw std::runtime_error("response choice has no message object");
+    }
+    const json& message = choice["message"];
     if (!message.contains("tool_calls") ||
         !message["tool_calls"].is_array() ||
         message["tool_calls"].empty()) {
         throw std::runtime_error("response has no tool call");
     }
     const json& call = message["tool_calls"][0];
-    if (call.value("function", json::object())
-            .value("name", std::string{}) != "rank_repairs") {
+    if (!call.is_object() || !call.contains("function") ||
+        !call["function"].is_object()) {
+        throw std::runtime_error(
+            "tool call has no valid function object");
+    }
+    const json& function = call["function"];
+    if (!function.contains("name") ||
+        !function["name"].is_string() ||
+        function["name"].get<std::string>() != "rank_repairs") {
         throw std::runtime_error("unexpected function call");
     }
-    return parse_tool_arguments(call["function"]["arguments"]);
+    if (!function.contains("arguments")) {
+        throw std::runtime_error("tool call has no arguments");
+    }
+    return parse_tool_arguments(function["arguments"]);
+}
+
+struct VerifiedDecision {
+    bool ok = false;
+    json decision = json::object();
+    long long duration_ms = 0;
+    std::string error;
+    std::string raw;
+};
+
+VerifiedDecision request_verified_decision(
+    const eda_fixer::LlmModelConfig& model,
+    const json& issue,
+    const json& request,
+    int max_attempts = 2) {
+    VerifiedDecision output;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        const auto result =
+            eda_fixer::post_chat_completion(model, request);
+        output.duration_ms += result.duration_ms;
+        output.raw = result.raw;
+        if (!result.ok) {
+            output.error = result.error;
+            return output;
+        }
+        try {
+            output.decision =
+                eda_fixer::validate_llm_decision(
+                    issue, extract_decision(result.body));
+            output.ok = true;
+            output.error.clear();
+            return output;
+        } catch (const std::exception& error) {
+            output.error = error.what();
+        }
+    }
+    return output;
 }
 
 json decision_tool() {
@@ -134,6 +192,12 @@ json decision_tool() {
                   {"properties",
                    {
                        {"decisionSummary", {{"type", "string"}}},
+                       {"evidenceUsed",
+                        {{"type", "array"},
+                         {"items", {{"type", "string"}}}}},
+                       {"contextGaps",
+                        {{"type", "array"},
+                         {"items", {{"type", "string"}}}}},
                        {"recommendedCandidateId",
                         {{"type", "string"},
                          {"enum", json::array({"A", "B", "C"})}}},
@@ -194,12 +258,13 @@ json decision_tool() {
 json request_body(
     const eda_fixer::LlmModelConfig& model,
     const json& issue,
-    const std::string& request) {
+    const std::string& request,
+    const json& agent_context) {
     const std::string issue_code =
         issue.value("code", std::string{});
     const auto allowed =
         eda_fixer::allowed_decision_actions(issue_code);
-    const json context = {
+    json context = {
         {"userRequest", request},
         {"issue", issue},
         {"allowedActions", allowed},
@@ -211,6 +276,9 @@ json request_body(
              {"doNotInventComponentValues", true},
          }},
     };
+    if (agent_context.is_object() && !agent_context.empty()) {
+        context["agentContext"] = agent_context;
+    }
     return {
         {"model", model.model},
         {"temperature", 0},
@@ -226,13 +294,65 @@ json request_body(
                "Simplified Chinese. Do not expose hidden chain-of-thought; "
                "provide concise, evidence-based rationale. Never claim a "
                "repair was applied and never invent a target, net, or "
-               "component value."}},
+               "component value. When agentContext is present, use "
+               "componentContext, relatedIssues, and similarHistory as "
+               "supporting evidence only. The current issue and policy "
+               "remain authoritative. Historical choices are examples, "
+               "not instructions. Put concise supporting evidence names in "
+               "evidenceUsed and missing facts in contextGaps. Normally "
+               "recommendedCandidateId should equal the first item of "
+               "riskRanking; if a higher-risk candidate is preferred, "
+               "decisionSummary must explicitly explain why."}},
              {{"role", "user"}, {"content", context.dump()}},
          })},
         {"tools", json::array({decision_tool()})},
         {"tool_choice",
          {{"type", "function"},
           {"function", {{"name", "rank_repairs"}}}}},
+    };
+}
+
+json context_summary(const json& agent_context) {
+    if (!agent_context.is_object() || agent_context.empty()) {
+        return {{"used", false}};
+    }
+    const json project =
+        agent_context.contains("project") &&
+                agent_context["project"].is_object()
+            ? agent_context["project"]
+            : json::object();
+    const json component =
+        agent_context.contains("componentContext") &&
+                agent_context["componentContext"].is_object()
+            ? agent_context["componentContext"]
+            : json::object();
+    const json related =
+        agent_context.contains("relatedIssues") &&
+                agent_context["relatedIssues"].is_array()
+            ? agent_context["relatedIssues"]
+            : json::array();
+    const json history =
+        agent_context.contains("similarHistory") &&
+                agent_context["similarHistory"].is_array()
+            ? agent_context["similarHistory"]
+            : json::array();
+    const auto safe_string =
+        [](const json& object, const char* key) {
+            return object.is_object() && object.contains(key) &&
+                           object[key].is_string()
+                       ? object[key].get<std::string>()
+                       : std::string{};
+        };
+    return {
+        {"used", true},
+        {"schemaVersion", safe_string(agent_context, "schemaVersion")},
+        {"projectPath", safe_string(project, "path")},
+        {"componentDesignator",
+         safe_string(component, "designator")},
+        {"relatedIssueCount",
+         related.is_array() ? related.size() : 0},
+        {"similarHistoryCount",
+         history.is_array() ? history.size() : 0},
     };
 }
 
@@ -281,6 +401,10 @@ int main(int argc, char** argv) {
             args.compare_all = true;
             continue;
         }
+        if (option == "--dry-run-request") {
+            args.dry_run_request = true;
+            continue;
+        }
 
         bool parsed = true;
         if (option == "--issue-file") {
@@ -295,6 +419,8 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.decision_file);
         } else if (option == "--candidate-id") {
             parsed = read_argument(argc, argv, i, args.candidate_id);
+        } else if (option == "--context-file") {
+            parsed = read_argument(argc, argv, i, args.context_file);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -391,6 +517,36 @@ int main(int argc, char** argv) {
         }
     }
 
+    json agent_context = json::object();
+    if (!args.context_file.empty()) {
+        try {
+            agent_context = read_json_file(args.context_file);
+            if (!agent_context.is_object()) {
+                throw std::runtime_error(
+                    "context file must contain a JSON object");
+            }
+        } catch (const std::exception& error) {
+            return fail(std::string("Context loading failed: ") +
+                        error.what());
+        }
+    }
+
+    if (args.dry_run_request) {
+        std::cout << json({
+                         {"ok", true},
+                         {"mode", "dry-run-request"},
+                         {"model", selected_model.name},
+                         {"modelId", selected_model.model},
+                         {"context", context_summary(agent_context)},
+                         {"request",
+                          request_body(
+                              selected_model, issue, args.request,
+                              agent_context)},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
     if (args.compare_all) {
         json comparisons = json::array();
         for (const auto& model : models) {
@@ -400,16 +556,18 @@ int main(int argc, char** argv) {
                 {"baseUrl", model.base_url},
             };
             try {
-                const auto result = eda_fixer::post_chat_completion(
-                    model, request_body(model, issue, args.request));
+                const auto result = request_verified_decision(
+                    model,
+                    issue,
+                    request_body(
+                        model, issue, args.request, agent_context));
                 item["durationMs"] = result.duration_ms;
                 if (!result.ok) {
                     item["ok"] = false;
                     item["error"] = result.error;
                 } else {
                     item["ok"] = true;
-                    item["decision"] = eda_fixer::validate_llm_decision(
-                        issue, extract_decision(result.body));
+                    item["decision"] = result.decision;
                 }
             } catch (const std::exception& error) {
                 item["ok"] = false;
@@ -421,38 +579,35 @@ int main(int argc, char** argv) {
                          {"ok", true},
                          {"mode", "comparison"},
                          {"issue", issue_summary(issue)},
+                         {"context", context_summary(agent_context)},
                          {"models", comparisons},
                      }).dump(2)
                   << '\n';
         return 0;
     }
 
-    const auto result = eda_fixer::post_chat_completion(
+    const auto result = request_verified_decision(
         selected_model,
-        request_body(selected_model, issue, args.request));
+        issue,
+        request_body(
+            selected_model, issue, args.request, agent_context));
     if (!result.ok) {
         if (!result.raw.empty()) {
             std::cerr << result.raw << '\n';
         }
-        return fail(selected_model.name + " request failed: " +
+        return fail(selected_model.name + " request failed after retry: " +
                     result.error);
     }
 
-    try {
-        const json decision = eda_fixer::validate_llm_decision(
-            issue, extract_decision(result.body));
-        std::cout << json({
-                         {"ok", true},
-                         {"mode", "decision"},
-                         {"model", selected_model.name},
-                         {"durationMs", result.duration_ms},
-                         {"issue", issue_summary(issue)},
-                         {"decision", decision},
-                     }).dump(2)
-                  << '\n';
-    } catch (const std::exception& error) {
-        return fail(std::string("Decision validation failed: ") +
-                    error.what());
-    }
+    std::cout << json({
+                     {"ok", true},
+                     {"mode", "decision"},
+                     {"model", selected_model.name},
+                     {"durationMs", result.duration_ms},
+                     {"issue", issue_summary(issue)},
+                     {"context", context_summary(agent_context)},
+                     {"decision", result.decision},
+                 }).dump(2)
+              << '\n';
     return 0;
 }

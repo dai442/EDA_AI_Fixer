@@ -267,3 +267,22 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apply_plan_source_contract.py
           ${CMAKE_CURRENT_SOURCE_DIR}/src/apply_plan.cpp
 )
+
+add_test(
+  NAME agent_context
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_context.py
+)
+
+add_test(
+  NAME decide_context
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_context.py
+          $<TARGET_FILE:decide>
+)
+
+add_test(
+  NAME web_agent_context
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_agent_context.py
+)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ DETECT_BIN = REPO_ROOT / "build" / "detect"
 PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
+AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
 
 
 def normalize_project_path(value):
@@ -205,6 +207,167 @@ def write_decision_record(runs_root, record):
     return record_id, path
 
 
+def resolve_runs_root(runs_root):
+    root = Path(runs_root)
+    if not root.is_absolute():
+        root = REPO_ROOT / root
+    return root.resolve()
+
+
+def cleanup_detect_cache(cache_dir, keep=20):
+    groups = {}
+    for path in cache_dir.glob("*.json"):
+        token = path.name.split(".", 1)[0]
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        item = groups.setdefault(token, {"mtime": 0.0, "paths": []})
+        item["mtime"] = max(item["mtime"], mtime)
+        item["paths"].append(path)
+    ordered = sorted(
+        groups.values(),
+        key=lambda item: item["mtime"],
+        reverse=True,
+    )
+    for item in ordered[keep:]:
+        for path in item["paths"]:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def cache_detect_context(
+    detect_data,
+    project,
+    schematic,
+    page,
+    runs_root,
+):
+    root = resolve_runs_root(runs_root)
+    cache_dir = root / ".detect-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    token = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
+
+    cached_detect = {
+        key: value
+        for key, value in detect_data.items()
+        if key != "planActions"
+    }
+    context_info = {
+        "projectPath": project,
+        "schematicName": schematic,
+        "pageName": page,
+        "available": detect_data.get("available", []),
+    }
+    (cache_dir / f"{token}.detect.json").write_text(
+        json.dumps(cached_detect, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (cache_dir / f"{token}.context.json").write_text(
+        json.dumps(context_info, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    cleanup_detect_cache(cache_dir)
+    return token
+
+
+def build_agent_context_file(payload, issue_path, runs_root):
+    if not AGENT_CONTEXT_SCRIPT.is_file():
+        return None, {
+            "used": False,
+            "reason": "agent_context.py is missing",
+        }
+
+    root = resolve_runs_root(runs_root)
+    command = [
+        sys.executable,
+        str(AGENT_CONTEXT_SCRIPT),
+        "--issue-file",
+        str(issue_path),
+    ]
+    source = ""
+    run_id = str(payload.get("runId", "") or "").strip()
+    token = str(payload.get("agentContextToken", "") or "").strip()
+
+    if run_id and re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        run_dir = root / run_id
+        if run_dir.is_dir():
+            command.extend(["--run-dir", str(run_dir)])
+            source = "run"
+
+    if not source and token and re.fullmatch(
+        r"[A-Za-z0-9._-]+", token
+    ):
+        cache_dir = root / ".detect-cache"
+        detect_path = cache_dir / f"{token}.detect.json"
+        context_path = cache_dir / f"{token}.context.json"
+        if detect_path.is_file() and context_path.is_file():
+            command.extend(
+                [
+                    "--detect-file",
+                    str(detect_path),
+                    "--context-file",
+                    str(context_path),
+                ]
+            )
+            source = "detect-only"
+
+    if not source:
+        return None, {
+            "used": False,
+            "reason": "no matching detection context",
+        }
+
+    command.extend(
+        [
+            "--history-dir",
+            str(root / "ai-decisions"),
+            "--max-related",
+            "12",
+            "--max-history",
+            "5",
+        ]
+    )
+    result = run_binary(command, timeout=60)
+    context_data = result.get("data")
+    if not result.get("ok") or not isinstance(context_data, dict):
+        detail = (
+            result.get("stderr")
+            or result.get("stdout")
+            or "context generation failed"
+        )
+        return None, {
+            "used": False,
+            "source": source,
+            "error": str(detail)[:500],
+        }
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix="-agent-context.json",
+        encoding="utf-8",
+        delete=False,
+    ) as handle:
+        json.dump(context_data, handle, ensure_ascii=False)
+        output_path = Path(handle.name)
+
+    related = context_data.get("relatedIssues")
+    history = context_data.get("similarHistory")
+    return output_path, {
+        "used": True,
+        "source": source,
+        "schemaVersion": context_data.get("schemaVersion", ""),
+        "relatedIssueCount": (
+            len(related) if isinstance(related, list) else 0
+        ),
+        "similarHistoryCount": (
+            len(history) if isinstance(history, list) else 0
+        ),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EDAFixerWeb/0.1"
 
@@ -369,6 +532,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("issue.code is required")
                 request_text = str(payload.get("request", "")).strip()
                 model_name = str(payload.get("model", "")).strip()
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
                 with tempfile.NamedTemporaryFile(
                     mode="w",
                     suffix=".json",
@@ -378,12 +544,25 @@ class Handler(BaseHTTPRequestHandler):
                     json.dump(issue, handle, ensure_ascii=False)
                     issue_path = Path(handle.name)
 
+                context_path = None
+                context_meta = {"used": False}
                 try:
+                    context_path, context_meta = (
+                        build_agent_context_file(
+                            payload,
+                            issue_path,
+                            runs_root,
+                        )
+                    )
                     command = [
                         str(DECIDE_BIN),
                         "--issue-file",
                         str(issue_path),
                     ]
+                    if context_path is not None:
+                        command.extend(
+                            ["--context-file", str(context_path)]
+                        )
                     if request_text:
                         command.extend(["--request", request_text])
                     if model_name:
@@ -391,6 +570,11 @@ class Handler(BaseHTTPRequestHandler):
                     result = run_binary(command, timeout=180)
                 finally:
                     issue_path.unlink(missing_ok=True)
+                    if context_path is not None:
+                        context_path.unlink(missing_ok=True)
+
+                if isinstance(result.get("data"), dict):
+                    result["data"]["agentContextBuild"] = context_meta
 
                 self.send_json(result)
                 return
@@ -443,6 +627,20 @@ class Handler(BaseHTTPRequestHandler):
 
                 detect_data["planActions"] = actions
                 detect_data["detectOnly"] = True
+                try:
+                    detect_data["agentContextToken"] = (
+                        cache_detect_context(
+                            detect_data,
+                            project,
+                            schematic,
+                            page,
+                            str(payload.get(
+                                "runsRoot", self.runs_root
+                            )),
+                        )
+                    )
+                except OSError as error:
+                    detect_data["agentContextError"] = str(error)
                 detect_result["data"] = detect_data
                 detect_result["ok"] = bool(detect_data.get("ok"))
                 self.send_json(detect_result)

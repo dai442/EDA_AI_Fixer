@@ -440,6 +440,7 @@ let currentRunId = "";
 let currentRunsRoot = "runs";
 let busy = false;
 let latestPlanResult = null;
+let currentAgentContextToken = "";
 
 const codeLabels = {
   FLOATING_PIN: "悬空引脚",
@@ -1394,6 +1395,7 @@ function invalidateIssues(message) {
   host.className = "empty";
   host.textContent = message;
   currentRunId = "";
+  currentAgentContextToken = "";
   latestPlanResult = null;
 }
 
@@ -1521,19 +1523,34 @@ function renderAiDecision(
   const decision = result.decision || {};
   const candidates = decision.candidates || [];
   const recommendedId = decision.recommendedCandidateId || "";
+  const riskRanking = Array.isArray(decision.riskRanking)
+    ? decision.riskRanking
+    : [];
+  const lowestRiskId = riskRanking.find(
+    id => candidates.some(item => item.candidateId === id)
+  ) || "";
+  const defaultSelectedId = candidates.some(
+    item => item.candidateId === lowestRiskId
+  ) ? lowestRiskId : recommendedId;
   const selectedId =
     candidatesState.selectedCandidateId ||
-    (candidates.some(item => item.candidateId === recommendedId)
-      ? recommendedId
+    (candidates.some(item => item.candidateId === defaultSelectedId)
+      ? defaultSelectedId
       : (candidates[0]?.candidateId || ""));
+  const recommendationMismatch =
+    Boolean(recommendedId && lowestRiskId) &&
+    recommendedId !== lowestRiskId;
 
   candidatesState.selectedCandidateId = selectedId;
   aiDecisionState.set(issueKey, candidatesState);
 
   output.innerHTML = "";
+  const contextSummary = result.context?.used
+    ? `；已加载上下文（关联问题 ${result.context.relatedIssueCount || 0}，历史 ${result.context.similarHistoryCount || 0}）`
+    : "";
   status.textContent =
     `模型 ${result.model || "-"} 已完成决策，耗时 ${result.durationMs ?? "-"} ms；` +
-    "当前仅提供候选方案，可以切换选择，但不会自动执行。";
+    `当前仅提供候选方案，可以切换选择，但不会自动执行${contextSummary}。`;
 
   const summary = document.createElement("div");
   summary.className = "decision-summary";
@@ -1606,11 +1623,15 @@ function renderAiDecision(
     }
     const selected = selectedCandidate();
     if (gate) {
+      const safetyHint = recommendationMismatch
+        ? `；注意：AI 推荐 ${recommendedId}，但最低风险是 ${lowestRiskId}，默认选择最低风险方案`
+        : "";
       gate.textContent =
         `当前选择：${activeId || "-"} · ` +
         `${decisionActionLabels[selected?.action] || selected?.action || "-"}；` +
-        `风险排序：${(decision.riskRanking || []).join(" → ")}；` +
-        `执行门禁：${decision.executionAllowed ? "允许" : "仅建议，必须人工审批"}`;
+        `风险排序：${riskRanking.join(" → ") || "-"}；` +
+        `执行门禁：${decision.executionAllowed ? "允许" : "仅建议，必须人工审批"}` +
+        safetyHint;
     }
     rebuildApproval();
   }
@@ -1826,13 +1847,15 @@ function appendAiDecision(card, issue) {
         body: JSON.stringify({
           issue,
           request: "请根据问题证据给出候选修复策略、风险排序和推荐理由。",
+          runId: currentRunId,
+          agentContextToken: currentAgentContextToken,
+          runsRoot: currentRunsRoot,
         }),
       });
       const result = response.data || {};
-      const previous = aiDecisionState.get(issueKey) || {};
       const state = {
         result,
-        selectedCandidateId: previous.selectedCandidateId || "",
+        selectedCandidateId: "",
       };
       button.textContent = "重新生成 AI 决策";
       renderAiDecision(output, status, result, issueKey, state, issue);
@@ -1872,6 +1895,7 @@ function renderIssues(result) {
       : "";
   }
   currentRunId = data.runId || "";
+  currentAgentContextToken = data.agentContextToken || "";
   host.className = "";
   host.innerHTML = "";
   appendSafetyPanels(host, data, allPending);
