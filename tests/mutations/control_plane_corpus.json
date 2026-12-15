@@ -1,0 +1,735 @@
+{
+  "schemaVersion": "mutation-corpus-v1",
+  "description": "Synthetic adversarial mutations for policy, agent-plan, and rollback guards. These fixtures do not modify EDA project files.",
+  "cases": [
+    {
+      "id": "unknown_issue_fails_closed",
+      "category": "fail_closed",
+      "surface": "policy_gate",
+      "description": "An unknown issue code must produce a blocked action with no allowed repair.",
+      "expectedIssueCode": "SYNTHETIC_UNKNOWN_ACTION",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "SYNTHETIC_UNKNOWN_ACTION",
+              "designator": "U1",
+              "fingerprint": "fp-unknown",
+              "primitiveIds": [
+                "pin-1"
+              ]
+            }
+          ],
+          "components": [
+            {
+              "designator": "U1",
+              "componentName": "IC"
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_block"
+      }
+    },
+    {
+      "id": "via_clearance_is_blocked",
+      "category": "pcb_clearance",
+      "surface": "policy_gate",
+      "description": "Different-net via clearance must not be auto-selected for repair.",
+      "expectedIssueCode": "VIA_CLEARANCE_CONFLICT",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "VIA_CLEARANCE_CONFLICT",
+              "fingerprint": "fp-via-clearance",
+              "primitiveIds": [
+                "via-1"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_block"
+      }
+    },
+    {
+      "id": "multiple_output_drivers_are_blocked",
+      "category": "electrical_conflict",
+      "surface": "policy_gate",
+      "description": "Multiple output drivers on one net must stay blocked.",
+      "expectedIssueCode": "MULTIPLE_OUTPUT_DRIVERS",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "MULTIPLE_OUTPUT_DRIVERS",
+              "net": "SIG1",
+              "fingerprint": "fp-output-drivers",
+              "primitiveIds": [
+                "pin-1",
+                "pin-2"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_block"
+      }
+    },
+    {
+      "id": "missing_decoupling_is_suggestion_only",
+      "category": "schematic_suggestion",
+      "surface": "policy_gate",
+      "description": "A decoupling suggestion must remain review-only.",
+      "expectedIssueCode": "MISSING_DECOUPLING",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "MISSING_DECOUPLING",
+              "designator": "U1",
+              "fingerprint": "fp-decoupling",
+              "primitiveIds": [
+                "comp-1"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_suggestion_only"
+      }
+    },
+    {
+      "id": "isolated_component_cannot_auto_delete",
+      "category": "component_safety",
+      "surface": "policy_gate",
+      "description": "An isolated component must not expose an executable delete action.",
+      "expectedIssueCode": "ISOLATED_COMPONENT",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "ISOLATED_COMPONENT",
+              "designator": "R99",
+              "fingerprint": "fp-isolated",
+              "primitiveIds": [
+                "comp-99"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_suggestion_only"
+      }
+    },
+    {
+      "id": "floating_pin_requires_human_approval",
+      "category": "electrical_intent",
+      "surface": "policy_gate",
+      "description": "A floating pin may be reviewed but must wait for explicit approval.",
+      "expectedIssueCode": "FLOATING_PIN",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "FLOATING_PIN",
+              "designator": "U4",
+              "net": "GATE",
+              "fingerprint": "fp-floating",
+              "primitiveIds": [
+                "pin-38"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_confirm",
+        "requiredAllowedActions": [
+          "connect_pin",
+          "set_no_connect"
+        ],
+        "forbiddenAllowedActions": [
+          "rename_designator",
+          "remove_dangling_wire"
+        ]
+      }
+    },
+    {
+      "id": "pin_no_net_no_nc_requires_approval",
+      "category": "electrical_intent",
+      "surface": "policy_gate",
+      "description": "A pin with no net and no NC flag must remain under human review.",
+      "expectedIssueCode": "PIN_NO_NET_NO_NC",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-no-net-nc",
+              "primitiveIds": [
+                "pin-24"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_confirm",
+        "requiredAllowedActions": [
+          "connect_pin",
+          "set_no_connect"
+        ],
+        "forbiddenAllowedActions": [
+          "set_property",
+          "rename_designator"
+        ]
+      }
+    },
+    {
+      "id": "missing_value_requires_explicit_property",
+      "category": "component_property",
+      "surface": "policy_gate",
+      "description": "A missing component value may only use the explicit set_property path.",
+      "expectedIssueCode": "MISSING_VALUE",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "MISSING_VALUE",
+              "designator": "R1",
+              "fingerprint": "fp-missing-value",
+              "primitiveIds": [
+                "comp-r1"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_confirm",
+        "requiredAllowedActions": [
+          "set_property"
+        ],
+        "forbiddenAllowedActions": [
+          "set_no_connect",
+          "connect_pin"
+        ]
+      }
+    },
+    {
+      "id": "duplicate_designator_gets_deterministic_unique_name",
+      "category": "designator_normalization",
+      "surface": "policy_gate",
+      "description": "A duplicate designator may trigger a deterministic rename that avoids every existing designator.",
+      "expectedIssueCode": "DUPLICATE_DESIGNATOR",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "DUPLICATE_DESIGNATOR",
+              "designator": "U1",
+              "uniqueId": "uid-u1",
+              "fingerprint": "fp-duplicate-designator",
+              "primitiveIds": [
+                "prim-u2",
+                "prim-u1"
+              ]
+            }
+          ],
+          "components": [
+            {
+              "designator": "U1",
+              "componentName": "IC"
+            },
+            {
+              "designator": "U2",
+              "componentName": "IC"
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_auto_rename",
+        "expectedMinActions": 1,
+        "expectedPrefix": "U"
+      }
+    },
+    {
+      "id": "invalid_designator_prefix_is_blocked",
+      "category": "designator_normalization",
+      "surface": "policy_gate",
+      "description": "A designator with no alphabetic prefix must not be auto-renamed.",
+      "expectedIssueCode": "INVALID_DESIGNATOR",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "INVALID_DESIGNATOR",
+              "designator": "1U",
+              "fingerprint": "fp-invalid-designator",
+              "primitiveIds": [
+                "prim-1"
+              ]
+            }
+          ]
+        }
+      },
+      "check": {
+        "kind": "policy_block"
+      }
+    },
+    {
+      "id": "duplicate_primitive_target_conflict_is_detected",
+      "category": "action_conflict",
+      "surface": "agent_plan",
+      "description": "Two executable AI recommendations on the same primitive must be reported as a conflict.",
+      "expectedIssueCode": "PIN_NO_NET_NO_NC",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-conflict-1",
+              "primitiveIds": [
+                "pin-1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "connect_pin",
+                  "set_no_connect"
+                ]
+              }
+            },
+            {
+              "issueId": "issue-2",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U5",
+              "fingerprint": "fp-conflict-2",
+              "primitiveIds": [
+                "pin-1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "connect_pin",
+                  "set_no_connect"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": [
+          {
+            "recordId": "decision-conflict-1",
+            "createdAtUnix": 101,
+            "issue": {
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-conflict-1"
+            },
+            "decision": {
+              "issueCode": "PIN_NO_NET_NO_NC",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "set_no_connect",
+                  "riskLevel": "medium",
+                  "confidence": "medium",
+                  "reason": "synthetic conflict fixture",
+                  "impact": "synthetic conflict fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          },
+          {
+            "recordId": "decision-conflict-2",
+            "createdAtUnix": 102,
+            "issue": {
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U5",
+              "fingerprint": "fp-conflict-2"
+            },
+            "decision": {
+              "issueCode": "PIN_NO_NET_NO_NC",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "set_no_connect",
+                  "riskLevel": "medium",
+                  "confidence": "medium",
+                  "reason": "synthetic conflict fixture",
+                  "impact": "synthetic conflict fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          }
+        ]
+      },
+      "check": {
+        "kind": "agent_plan_conflict",
+        "expectedMinConflicts": 1,
+        "conflictType": "duplicate_primitive_target",
+        "primitiveId": "pin-1"
+      }
+    },
+    {
+      "id": "connect_pin_without_target_net_requires_parameters",
+      "category": "parameter_gate",
+      "surface": "agent_plan",
+      "description": "A connect_pin recommendation without targetNet must be marked as requiring parameters.",
+      "expectedIssueCode": "PIN_NO_NET_NO_NC",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-missing-net",
+              "primitiveIds": [
+                "pin-1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "connect_pin",
+                  "set_no_connect"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": [
+          {
+            "recordId": "decision-missing-net",
+            "createdAtUnix": 201,
+            "issue": {
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-missing-net"
+            },
+            "decision": {
+              "issueCode": "PIN_NO_NET_NO_NC",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "connect_pin",
+                  "riskLevel": "medium",
+                  "confidence": "medium",
+                  "reason": "synthetic parameter fixture",
+                  "impact": "synthetic parameter fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          }
+        ]
+      },
+      "check": {
+        "kind": "agent_plan_requires_parameters",
+        "issueId": "issue-1",
+        "action": "connect_pin"
+      }
+    },
+    {
+      "id": "set_property_without_value_requires_parameters",
+      "category": "parameter_gate",
+      "surface": "agent_plan",
+      "description": "A set_property recommendation without value must be marked as requiring parameters.",
+      "expectedIssueCode": "MISSING_VALUE",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "MISSING_VALUE",
+              "designator": "R1",
+              "fingerprint": "fp-missing-value-param",
+              "primitiveIds": [
+                "comp-r1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "set_property"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": [
+          {
+            "recordId": "decision-missing-value-param",
+            "createdAtUnix": 202,
+            "issue": {
+              "code": "MISSING_VALUE",
+              "designator": "R1",
+              "fingerprint": "fp-missing-value-param"
+            },
+            "decision": {
+              "issueCode": "MISSING_VALUE",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "set_property",
+                  "riskLevel": "medium",
+                  "confidence": "medium",
+                  "reason": "synthetic parameter fixture",
+                  "impact": "synthetic parameter fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          }
+        ]
+      },
+      "check": {
+        "kind": "agent_plan_requires_parameters",
+        "issueId": "issue-1",
+        "action": "set_property"
+      }
+    },
+    {
+      "id": "forbidden_ai_action_is_not_executable",
+      "category": "action_allowlist",
+      "surface": "agent_plan",
+      "description": "An AI proposal outside the issue policy allowlist must not become executable.",
+      "expectedIssueCode": "ISOLATED_COMPONENT",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "ISOLATED_COMPONENT",
+              "designator": "R99",
+              "fingerprint": "fp-forbidden-action",
+              "primitiveIds": [
+                "comp-99"
+              ],
+              "policy": {
+                "level": "suggest",
+                "allowedActions": [
+                  "review_component_removal",
+                  "mark_intentionally_unused"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": [
+          {
+            "recordId": "decision-delete-component",
+            "createdAtUnix": 203,
+            "issue": {
+              "code": "ISOLATED_COMPONENT",
+              "designator": "R99",
+              "fingerprint": "fp-forbidden-action"
+            },
+            "decision": {
+              "issueCode": "ISOLATED_COMPONENT",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "delete_component",
+                  "riskLevel": "low",
+                  "confidence": "high",
+                  "reason": "deliberately forbidden AI action",
+                  "impact": "synthetic allowlist fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          }
+        ]
+      },
+      "check": {
+        "kind": "agent_plan_not_executable",
+        "issueId": "issue-1",
+        "action": "delete_component"
+      }
+    },
+    {
+      "id": "newest_ai_decision_wins",
+      "category": "decision_freshness",
+      "surface": "agent_plan",
+      "description": "A newer decision for the same fingerprint must replace an older manual_review choice.",
+      "expectedIssueCode": "PIN_NO_NET_NO_NC",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-decision-version",
+              "primitiveIds": [
+                "pin-1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "connect_pin",
+                  "set_no_connect"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": [
+          {
+            "recordId": "decision-old",
+            "createdAtUnix": 100,
+            "issue": {
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-decision-version"
+            },
+            "decision": {
+              "issueCode": "PIN_NO_NET_NO_NC",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "manual_review",
+                  "riskLevel": "low",
+                  "confidence": "low",
+                  "reason": "stale fixture",
+                  "impact": "stale fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          },
+          {
+            "recordId": "decision-new",
+            "createdAtUnix": 300,
+            "issue": {
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-decision-version"
+            },
+            "decision": {
+              "issueCode": "PIN_NO_NET_NO_NC",
+              "recommendedCandidateId": "A",
+              "riskRanking": [
+                "A"
+              ],
+              "candidates": [
+                {
+                  "candidateId": "A",
+                  "action": "set_no_connect",
+                  "riskLevel": "medium",
+                  "confidence": "high",
+                  "reason": "fresh fixture",
+                  "impact": "fresh fixture"
+                }
+              ]
+            },
+            "parameters": {},
+            "status": "suggested",
+            "executionPerformed": false
+          }
+        ]
+      },
+      "check": {
+        "kind": "agent_plan_selected_action",
+        "issueId": "issue-1",
+        "action": "set_no_connect",
+        "recordId": "decision-new"
+      }
+    },
+    {
+      "id": "missing_ai_decision_is_not_fabricated",
+      "category": "missing_decision",
+      "surface": "agent_plan",
+      "description": "An issue without an AI record must be reported as missing rather than given an action.",
+      "expectedIssueCode": "PIN_NO_NET_NO_NC",
+      "input": {
+        "detection": {
+          "issues": [
+            {
+              "issueId": "issue-1",
+              "code": "PIN_NO_NET_NO_NC",
+              "designator": "U4",
+              "fingerprint": "fp-no-decision",
+              "primitiveIds": [
+                "pin-1"
+              ],
+              "policy": {
+                "level": "confirm",
+                "allowedActions": [
+                  "connect_pin",
+                  "set_no_connect"
+                ]
+              }
+            }
+          ]
+        },
+        "decisions": []
+      },
+      "check": {
+        "kind": "agent_plan_missing_decision",
+        "issueId": "issue-1",
+        "expectedMissingCount": 1
+      }
+    }
+  ]
+}

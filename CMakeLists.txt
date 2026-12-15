@@ -322,3 +322,11 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_visual.py
           $<TARGET_FILE:decide>
 )
+
+add_test(
+  NAME mutation_control_plane
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mutation_runner.py
+          $<TARGET_FILE:plan>
+          $<TARGET_FILE:snapshot>
+)

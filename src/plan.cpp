@@ -359,6 +359,8 @@ int main(int argc, char** argv) {
                             issue, "issue-" + std::to_string(index), policy);
                         blocked["status"] = "blocked";
                         blocked["riskLevel"] = "refuse";
+                        blocked["allowedActions"] = json::array();
+                        blocked["autoRepairable"] = false;
                         blocked["reason"] =
                             "No redundant component could be selected";
                         actions.push_back(std::move(blocked));
@@ -374,6 +376,8 @@ int main(int argc, char** argv) {
                             issue, "issue-" + std::to_string(index), policy);
                         blocked["status"] = "blocked";
                         blocked["riskLevel"] = "refuse";
+                        blocked["allowedActions"] = json::array();
+                        blocked["autoRepairable"] = false;
                         blocked["reason"] =
                             "Cannot infer a safe designator prefix";
                         actions.push_back(std::move(blocked));
