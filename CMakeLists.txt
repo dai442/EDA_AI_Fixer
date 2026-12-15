@@ -330,3 +330,9 @@ add_test(
           $<TARGET_FILE:plan>
           $<TARGET_FILE:snapshot>
 )
+
+add_test(
+  NAME mutation_eprj3_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eprj3_mutation_runner.py
+)
