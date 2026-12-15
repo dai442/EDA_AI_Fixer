@@ -362,6 +362,42 @@
       color: #b42318;
       font-weight: 600;
     }
+    .reflection-meta {
+      color: var(--muted);
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .reflection-grid {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      gap: 8px 14px;
+      margin: 10px 0 14px;
+    }
+    .reflection-label {
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .reflection-value {
+      line-height: 1.75;
+      color: var(--text);
+    }
+    .reflection-section {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px dashed #d0d5dd;
+    }
+    .reflection-section h3 {
+      margin: 0 0 8px;
+      font-size: 14px;
+    }
+    .reflection-list {
+      margin: 0;
+      padding-left: 22px;
+      line-height: 1.75;
+    }
+    .reflection-list li {
+      margin: 4px 0;
+    }
     .empty { color: var(--muted); padding: 10px 0; }
     .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
@@ -399,6 +435,7 @@
       <button id="historyButton" class="secondary">运行历史</button>
       <button id="metricsButton" class="secondary">运行指标</button>
       <button id="reportButton" class="secondary">修复报告</button>
+      <button id="reflectionButton" class="secondary">执行复盘</button>
       <button id="diffButton" class="secondary">快照差异</button>
       <button id="rollbackButton" class="danger">回滚上次运行</button>
       <label class="filter">
@@ -424,6 +461,11 @@
     </div>
     <div id="agentPlanResult" class="empty">尚未生成只读 Agent 计划。</div>
     <div id="issues" class="empty">先点击“开始检查”。</div>
+  </section>
+
+  <section class="panel">
+    <h2>AI 执行复盘</h2>
+    <div id="reflectionResult" class="empty">尚未生成执行复盘。</div>
   </section>
 
   <section class="panel">
@@ -1921,6 +1963,9 @@ function renderAiDecision(
           runsRoot,
         }),
       });
+      if (response.runId) {
+        currentRunId = response.runId;
+      }
 
       if (response.status === "recorded_only") {
         approvalStatus.textContent =
@@ -2566,6 +2611,119 @@ $("agentPlanButton").addEventListener("click", async () => {
     host.className = "empty";
     host.textContent = String(error.message || error);
     notice("Agent 计划生成失败。", "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function humanizeReflectionStage(value) {
+  const text = String(value || "").trim();
+  const labels = {
+    none: "未发现失败阶段（本次执行成功）",
+    apply_plan: "执行修复计划失败",
+    snapshot_compare: "执行后工程快照比较失败",
+    no_persisted_change: "修改没有真正写入工程文件",
+    drc_regression: "执行后 DRC 出现回归",
+    target_not_resolved: "目标问题没有被解决",
+    verification: "执行后验证失败",
+  };
+  const key = Object.keys(labels).find(
+    code => text === code ||
+      text.startsWith(`${code}（`) ||
+      text.startsWith(`${code} `)
+  );
+  return key ? labels[key] : (text || "未知");
+}
+
+function renderExecutionReflection(host, result) {
+  host.className = "agent-plan-result reflection-card";
+  host.innerHTML = "";
+  const diagnosis = result.diagnosis || {};
+  const meta = document.createElement("div");
+  meta.className = "reflection-meta";
+  meta.textContent =
+    `模型 ${result.model || "-"} 已完成执行复盘，` +
+    `耗时 ${result.durationMs ?? "-"} ms。`;
+  host.appendChild(meta);
+
+  const grid = document.createElement("div");
+  grid.className = "reflection-grid";
+  const stageText = humanizeReflectionStage(
+    diagnosis.failureStage ||
+    result.reflection?.failureStage
+  );
+  const succeeded =
+    result.reflection?.outcome === "success" ||
+    stageText.includes("成功");
+  const rows = [
+    ["结论", diagnosis.rootCause || "无"],
+    ["阶段判断", stageText],
+    [
+      "重试判断",
+      succeeded
+        ? "无需重试（本次执行成功）"
+        : diagnosis.retryRecommended
+          ? "可在人工确认后重新生成方案"
+          : "不建议自动重试",
+    ],
+    ["安全策略", "禁止自动重试；所有后续操作必须人工确认"],
+  ];
+  for (const [label, value] of rows) {
+    const labelNode = document.createElement("div");
+    labelNode.className = "reflection-label";
+    labelNode.textContent = label;
+    const valueNode = document.createElement("div");
+    valueNode.className = "reflection-value";
+    valueNode.textContent = String(value);
+    grid.append(labelNode, valueNode);
+  }
+  host.appendChild(grid);
+
+  const appendList = (title, items, ordered = false) => {
+    if (!Array.isArray(items) || !items.length) return;
+    const section = document.createElement("section");
+    section.className = "reflection-section";
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    const list = document.createElement(ordered ? "ol" : "ul");
+    list.className = "reflection-list";
+    for (const item of items) {
+      const node = document.createElement("li");
+      node.textContent = String(item);
+      list.appendChild(node);
+    }
+    section.append(heading, list);
+    host.appendChild(section);
+  };
+  appendList("复盘证据", diagnosis.evidence);
+  appendList("建议下一步", diagnosis.recommendedNextActions, true);
+  appendList("仍需补充的信息", diagnosis.contextGaps);
+}
+
+$("reflectionButton").addEventListener("click", async () => {
+  const host = $("reflectionResult");
+  const button = $("reflectionButton");
+  button.disabled = true;
+  host.className = "empty";
+  host.textContent = "正在读取执行产物并生成复盘……";
+  try {
+    const response = await request("/api/agent-reflection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runId: currentRunId || "latest",
+        runsRoot: currentRunsRoot,
+      }),
+    });
+    renderExecutionReflection(host, response.data || {});
+    notice(
+      `执行复盘已生成，运行 ${response.runId || "-"}。`,
+      "ok"
+    );
+  } catch (error) {
+    host.className = "empty";
+    host.textContent = String(error.message || error);
+    notice("执行复盘生成失败。", "error");
   } finally {
     button.disabled = false;
   }

@@ -22,6 +22,7 @@ struct Arguments {
     std::string decision_file;
     std::string candidate_id;
     std::string context_file;
+    std::string reflection_file;
     bool list_models = false;
     bool compare_all = false;
     bool dry_run_request = false;
@@ -34,6 +35,8 @@ void usage() {
         << "         [--context-file FILE] [--dry-run-request] \\\n"
         << "         [--decision-file FILE --candidate-id A|B|C] \\\n"
         << "         [--request TEXT] [--model NAME] [--compare-all]\n"
+        << "  decide --reflection-file FILE [--model NAME] \\\n"
+        << "         [--dry-run-request]\n"
         << "  decide --list-models\n";
 }
 
@@ -100,7 +103,9 @@ json parse_tool_arguments(const json& value) {
     throw std::runtime_error("tool arguments are not JSON");
 }
 
-json extract_decision(const json& response) {
+json extract_tool_call(
+    const json& response,
+    const std::string& expected_name) {
     if (!response.is_object()) {
         throw std::runtime_error("model response is not an object");
     }
@@ -129,13 +134,17 @@ json extract_decision(const json& response) {
     const json& function = call["function"];
     if (!function.contains("name") ||
         !function["name"].is_string() ||
-        function["name"].get<std::string>() != "rank_repairs") {
+        function["name"].get<std::string>() != expected_name) {
         throw std::runtime_error("unexpected function call");
     }
     if (!function.contains("arguments")) {
         throw std::runtime_error("tool call has no arguments");
     }
     return parse_tool_arguments(function["arguments"]);
+}
+
+json extract_decision(const json& response) {
+    return extract_tool_call(response, "rank_repairs");
 }
 
 struct VerifiedDecision {
@@ -174,6 +183,11 @@ VerifiedDecision request_verified_decision(
     }
     return output;
 }
+
+VerifiedDecision request_verified_reflection(
+    const eda_fixer::LlmModelConfig& model,
+    const json& request,
+    int max_attempts = 2);
 
 json decision_tool() {
     return {
@@ -253,6 +267,259 @@ json decision_tool() {
               }},
          }},
     };
+}
+
+json reflection_tool() {
+    return {
+        {"type", "function"},
+        {"function",
+         {
+             {"name", "diagnose_repair_failure"},
+             {"description",
+              "Diagnose why a deterministic EDA repair transaction "
+              "failed or rolled back. Use only the supplied run "
+              "artifacts. Never claim an automatic retry or repair."},
+             {"parameters",
+              {
+                  {"type", "object"},
+                  {"additionalProperties", false},
+                  {"properties",
+                   {
+                       {"rootCause",
+                        {{"type", "string"},
+                         {"maxLength", 500}}},
+                       {"failureStage",
+                        {{"type", "string"},
+                         {"maxLength", 100}}},
+                       {"evidence",
+                        {{"type", "array"},
+                         {"items",
+                          {{"type", "string"},
+                           {"maxLength", 140}}},
+                         {"maxItems", 6}}},
+                       {"contextGaps",
+                        {{"type", "array"},
+                         {"items",
+                          {{"type", "string"},
+                           {"maxLength", 140}}},
+                         {"maxItems", 4}}},
+                       {"retryRecommended",
+                        {{"type", "boolean"}}},
+                       {"recommendedNextActions",
+                        {{"type", "array"},
+                         {"items",
+                          {{"type", "string"},
+                           {"maxLength", 180}}},
+                         {"maxItems", 5}}},
+                   }},
+                  {"required",
+                   json::array({
+                       "rootCause", "failureStage", "evidence",
+                       "retryRecommended",
+                       "recommendedNextActions"})},
+              }},
+         }},
+    };
+}
+
+json reflection_request_body(
+    const eda_fixer::LlmModelConfig& model,
+    const json& reflection_context,
+    const std::string& request) {
+    return {
+        {"model", model.model},
+        {"temperature", 0},
+        {"messages",
+         json::array({
+             {{"role", "system"},
+              {"content",
+               "你是一个 EDA 修复执行复盘助手。只分析给定的运行产物，"
+               "返回一次 diagnose_repair_failure 工具调用。先读取 "
+               "outcome：如果 outcome=success，这是成功执行的验收复盘，"
+               "不要诊断失败；rootCause 写“本次修复执行成功，无失败根因”，"
+               "failureStage 写“无（本次执行成功）”，retryRecommended=false，"
+               "evidence 总结写盘成功和问题变化，下一步给人工验收建议。"
+               "成功执行后 comparison.identical=false 表示预期修改已发生，"
+               "绝不能当作快照一致性失败。只有 outcome 为 rolled_back 或 "
+               "failed 时才分析失败根因。请使用"
+               "工程师容易理解的简体中文：rootCause 用 80-180 字先给"
+               "结论再解释原因；failureStage 用不超过 30 字的中文短语；"
+               "evidence 给 3-6 条短证据，每条不超过 80 字；"
+               "recommendedNextActions 给 2-5 条人工可执行的下一步；"
+               "contextGaps 最多 3 条。不要复制原始 JSON、整段字段路径、"
+               "长数组或完整哈希。区分内存状态与磁盘写入状态，但用"
+               "自然语言表达。禁止自动重试，也不要声称已经重试或修改。"
+               "所有后续操作必须等待人工确认。"}},
+             {{"role", "user"},
+              {"content",
+               json({
+                   {"userRequest", request},
+                   {"reflectionContext", reflection_context},
+                   {"constraints",
+                    {
+                        {"automaticRetryAllowed", false},
+                        {"requiresHumanApproval", true},
+                        {"readOnly", true},
+                    }},
+               }).dump()}},
+         })},
+        {"tools", json::array({reflection_tool()})},
+        {"tool_choice",
+         {{"type", "function"},
+          {"function",
+           {{"name", "diagnose_repair_failure"}}}}},
+    };
+}
+
+std::string clip_utf8(
+    const std::string& value,
+    std::size_t max_code_points) {
+    std::size_t index = 0;
+    std::size_t count = 0;
+    while (index < value.size() && count < max_code_points) {
+        const unsigned char ch =
+            static_cast<unsigned char>(value[index]);
+        std::size_t width = 1;
+        if ((ch & 0xE0) == 0xC0) {
+            width = 2;
+        } else if ((ch & 0xF0) == 0xE0) {
+            width = 3;
+        } else if ((ch & 0xF8) == 0xF0) {
+            width = 4;
+        }
+        if (index + width > value.size()) {
+            width = 1;
+        }
+        index += width;
+        ++count;
+    }
+    if (index >= value.size()) {
+        return value;
+    }
+    std::string result = value.substr(0, index);
+    while (!result.empty() &&
+           (result.back() == ' ' || result.back() == '\n' ||
+            result.back() == '\t' || result.back() == '\r')) {
+        result.pop_back();
+    }
+    result += "…";
+    return result;
+}
+
+json clip_string_list(
+    const json& values,
+    std::size_t max_items,
+    std::size_t max_code_points) {
+    json result = json::array();
+    for (const json& item : values) {
+        if (result.size() >= max_items) {
+            break;
+        }
+        result.push_back(
+            clip_utf8(item.get<std::string>(), max_code_points));
+    }
+    return result;
+}
+
+json validate_reflection(const json& raw) {
+    if (!raw.is_object()) {
+        throw std::runtime_error(
+            "reflection result must be an object");
+    }
+    const auto require_text =
+        [&](const char* field) {
+            if (!raw.contains(field) || !raw[field].is_string() ||
+                raw[field].get<std::string>().empty()) {
+                throw std::runtime_error(
+                    std::string("reflection field is missing: ") +
+                    field);
+            }
+        };
+    require_text("rootCause");
+    require_text("failureStage");
+    if (!raw.contains("evidence") || !raw["evidence"].is_array()) {
+        throw std::runtime_error(
+            "reflection evidence must be an array");
+    }
+    for (const json& item : raw["evidence"]) {
+        if (!item.is_string()) {
+            throw std::runtime_error(
+                "reflection evidence must contain strings");
+        }
+    }
+    if (!raw.contains("retryRecommended") ||
+        !raw["retryRecommended"].is_boolean()) {
+        throw std::runtime_error(
+            "reflection retryRecommended must be boolean");
+    }
+    if (!raw.contains("recommendedNextActions") ||
+        !raw["recommendedNextActions"].is_array()) {
+        throw std::runtime_error(
+            "reflection recommendedNextActions must be an array");
+    }
+    for (const json& item : raw["recommendedNextActions"]) {
+        if (!item.is_string()) {
+            throw std::runtime_error(
+                "reflection next actions must contain strings");
+        }
+    }
+    if (raw.contains("contextGaps")) {
+        if (!raw["contextGaps"].is_array()) {
+            throw std::runtime_error(
+                "reflection contextGaps must be an array");
+        }
+        for (const json& item : raw["contextGaps"]) {
+            if (!item.is_string()) {
+                throw std::runtime_error(
+                    "reflection contextGaps must contain strings");
+            }
+        }
+    }
+    json result = raw;
+    result["rootCause"] = clip_utf8(
+        raw["rootCause"].get<std::string>(), 260);
+    result["failureStage"] = clip_utf8(
+        raw["failureStage"].get<std::string>(), 80);
+    result["evidence"] =
+        clip_string_list(raw["evidence"], 6, 120);
+    result["recommendedNextActions"] =
+        clip_string_list(
+            raw["recommendedNextActions"], 5, 140);
+    if (raw.contains("contextGaps")) {
+        result["contextGaps"] =
+            clip_string_list(raw["contextGaps"], 4, 120);
+    }
+    result["requiresHumanApproval"] = true;
+    result["automaticRetryAllowed"] = false;
+    return result;
+}
+
+VerifiedDecision request_verified_reflection(
+    const eda_fixer::LlmModelConfig& model,
+    const json& request,
+    int max_attempts) {
+    VerifiedDecision output;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        const auto result =
+            eda_fixer::post_chat_completion(model, request);
+        output.duration_ms += result.duration_ms;
+        output.raw = result.raw;
+        if (!result.ok) {
+            output.error = result.error;
+            return output;
+        }
+        try {
+            output.decision = validate_reflection(
+                extract_tool_call(
+                    result.body, "diagnose_repair_failure"));
+            output.ok = true;
+            output.error.clear();
+            return output;
+        } catch (const std::exception& error) {
+            output.error = error.what();
+        }
+    }
+    return output;
 }
 
 json request_body(
@@ -402,6 +669,42 @@ json issue_summary(const json& issue) {
     };
 }
 
+json reflection_summary(const json& reflection_context) {
+    const json run =
+        reflection_context.is_object() &&
+                reflection_context.contains("run") &&
+                reflection_context["run"].is_object()
+            ? reflection_context["run"]
+            : json::object();
+    const json failure =
+        reflection_context.is_object() &&
+                reflection_context.contains("failure") &&
+                reflection_context["failure"].is_object()
+            ? reflection_context["failure"]
+            : json::object();
+    const auto safe_string =
+        [](const json& object, const char* key) {
+            return object.is_object() && object.contains(key) &&
+                           object[key].is_string()
+                       ? object[key].get<std::string>()
+                       : std::string{};
+        };
+    return {
+        {"runId", safe_string(run, "runId")},
+        {"runStatus", safe_string(run, "status")},
+        {"outcome",
+         safe_string(reflection_context, "outcome")},
+        {"lastExecutionStatus",
+         safe_string(run, "lastExecutionStatus")},
+        {"failureStage", safe_string(failure, "stage")},
+        {"rolledBack",
+         failure.is_object() && failure.contains("rolledBack") &&
+             failure["rolledBack"].is_boolean()
+                 ? failure["rolledBack"].get<bool>()
+                 : false},
+    };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -440,6 +743,9 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.candidate_id);
         } else if (option == "--context-file") {
             parsed = read_argument(argc, argv, i, args.context_file);
+        } else if (option == "--reflection-file") {
+            parsed = read_argument(
+                argc, argv, i, args.reflection_file);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -472,6 +778,61 @@ int main(int argc, char** argv) {
         std::cout << json({
                          {"ok", true},
                          {"models", output},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
+    if (!args.reflection_file.empty()) {
+        if (!args.issue_file.empty()) {
+            return fail(
+                "--reflection-file cannot be combined with --issue-file");
+        }
+        json reflection_context;
+        try {
+            reflection_context =
+                read_json_file(args.reflection_file);
+            if (!reflection_context.is_object()) {
+                throw std::runtime_error(
+                    "reflection file must contain a JSON object");
+            }
+        } catch (const std::exception& error) {
+            return fail(std::string("Reflection loading failed: ") +
+                        error.what());
+        }
+        const json request = reflection_request_body(
+            selected_model, reflection_context, args.request);
+        if (args.dry_run_request) {
+            std::cout << json({
+                             {"ok", true},
+                             {"mode", "reflection-dry-run"},
+                             {"model", selected_model.name},
+                             {"modelId", selected_model.model},
+                             {"reflection",
+                              reflection_summary(reflection_context)},
+                             {"request", request},
+                         }).dump(2)
+                      << '\n';
+            return 0;
+        }
+        const auto result =
+            request_verified_reflection(selected_model, request);
+        if (!result.ok) {
+            if (!result.raw.empty()) {
+                std::cerr << result.raw << '\n';
+            }
+            return fail(selected_model.name +
+                        " reflection request failed: " +
+                        result.error);
+        }
+        std::cout << json({
+                         {"ok", true},
+                         {"mode", "reflection"},
+                         {"model", selected_model.name},
+                         {"durationMs", result.duration_ms},
+                         {"reflection",
+                          reflection_summary(reflection_context)},
+                         {"diagnosis", result.decision},
                      }).dump(2)
                   << '\n';
         return 0;

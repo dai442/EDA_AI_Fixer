@@ -157,4 +157,17 @@ with tempfile.TemporaryDirectory() as temporary:
     assert filtered_plan["summary"]["withAiDecision"] == 1
     assert filtered_plan["summary"]["missingAiDecision"] == 0
 
+    fake_run = runs_root / "12345-fake"
+    fake_run.mkdir()
+    (fake_run / "run-state.json").write_text(
+        json.dumps({"runId": fake_run.name, "status": "rolled_back"}),
+        encoding="utf-8",
+    )
+    assert server.resolve_agent_run_dir(
+        "latest", str(runs_root)
+    ) == fake_run
+    assert server.resolve_agent_run_dir(
+        fake_run.name, str(runs_root)
+    ) == fake_run
+
 print("web agent context tests passed")

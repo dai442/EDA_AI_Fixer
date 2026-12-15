@@ -32,6 +32,9 @@ DECIDE_BIN = REPO_ROOT / "build" / "decide"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
 AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
+AGENT_REFLECTION_SCRIPT = (
+    REPO_ROOT / "scripts" / "agent_reflection.py"
+)
 
 
 def normalize_project_path(value):
@@ -640,6 +643,96 @@ def fill_missing_agent_decisions(payload, runs_root):
     }
 
 
+def resolve_agent_run_dir(run_id, runs_root):
+    root = resolve_runs_root(runs_root)
+    requested = str(run_id or "").strip()
+    if requested and requested != "latest":
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", requested):
+            raise ValueError("invalid run id")
+        candidate = root / requested
+        if candidate.is_dir():
+            return candidate
+        raise ValueError(f"run not found: {requested}")
+
+    candidates = []
+    for path in root.iterdir():
+        if not path.is_dir() or not path.name[:1].isdigit():
+            continue
+        if not (path / "run-state.json").is_file():
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        candidates.append((mtime, path.name, path))
+    if not candidates:
+        raise ValueError("no run is available for reflection")
+    return max(candidates, key=lambda item: item[0])[2]
+
+
+def run_agent_reflection(payload, runs_root):
+    if not AGENT_REFLECTION_SCRIPT.is_file():
+        raise RuntimeError("agent_reflection.py is missing")
+    run_dir = resolve_agent_run_dir(
+        payload.get("runId", "latest"), runs_root
+    )
+    context_result = run_binary(
+        [
+            sys.executable,
+            str(AGENT_REFLECTION_SCRIPT),
+            "--run-dir",
+            str(run_dir),
+        ],
+        timeout=60,
+    )
+    context_data = context_result.get("data")
+    if not context_result.get("ok") or not isinstance(
+        context_data, dict
+    ):
+        raise RuntimeError(
+            "failed to build reflection context: "
+            + str(
+                context_result.get("stderr")
+                or context_result.get("stdout")
+                or ""
+            )[:500]
+        )
+
+    context_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-agent-reflection.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            json.dump(context_data, handle, ensure_ascii=False)
+            context_path = Path(handle.name)
+        command = [
+            str(DECIDE_BIN),
+            "--reflection-file",
+            str(context_path),
+        ]
+        model_name = str(payload.get("model", "") or "").strip()
+        if model_name:
+            command.extend(["--model", model_name])
+        decide_result = run_binary(command, timeout=180)
+    finally:
+        if context_path is not None:
+            context_path.unlink(missing_ok=True)
+
+    return {
+        "ok": bool(decide_result.get("ok")),
+        "runId": run_dir.name,
+        "exitCode": decide_result.get("exitCode"),
+        "command": decide_result.get("command"),
+        "stdout": decide_result.get("stdout", ""),
+        "stderr": decide_result.get("stderr", ""),
+        "data": decide_result.get("data"),
+        "reflectionContext": context_data,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EDAFixerWeb/0.1"
 
@@ -878,6 +971,15 @@ class Handler(BaseHTTPRequestHandler):
                     fill_missing_agent_decisions(
                         payload, runs_root
                     )
+                )
+                return
+
+            if parsed.path == "/api/agent-reflection":
+                runs_root = str(
+                    payload.get("runsRoot", self.runs_root)
+                )
+                self.send_json(
+                    run_agent_reflection(payload, runs_root)
                 )
                 return
 

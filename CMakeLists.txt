@@ -292,3 +292,16 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_plan.py
 )
+
+add_test(
+  NAME agent_reflection
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_reflection.py
+)
+
+add_test(
+  NAME decide_reflection
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decide_reflection.py
+          $<TARGET_FILE:decide>
+)
