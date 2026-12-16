@@ -1102,6 +1102,67 @@ json clearance_object_evidence(
         evidence["strokePointCount"] =
             stroke_point_count;
     }
+    bool has_bounds = false;
+    double min_x = 0.0;
+    double min_y = 0.0;
+    double max_x = 0.0;
+    double max_y = 0.0;
+    const auto include_bounds =
+        [&](double x, double y, double margin) {
+            if (!std::isfinite(x) || !std::isfinite(y) ||
+                !std::isfinite(margin)) {
+                return;
+            }
+            const double left = x - margin;
+            const double right = x + margin;
+            const double bottom = y - margin;
+            const double top = y + margin;
+            if (!has_bounds) {
+                min_x = left;
+                max_x = right;
+                min_y = bottom;
+                max_y = top;
+                has_bounds = true;
+                return;
+            }
+            min_x = std::min(min_x, left);
+            max_x = std::max(max_x, right);
+            min_y = std::min(min_y, bottom);
+            max_y = std::max(max_y, top);
+        };
+    if (object.kind == "Track" || object.kind == "Arc") {
+        const double margin = std::max(0.0, object.width_mil / 2.0);
+        include_bounds(object.x_mil, object.y_mil, margin);
+        include_bounds(object.x2_mil, object.y2_mil, margin);
+    } else if (object.kind == "Via") {
+        include_bounds(
+            object.x_mil, object.y_mil,
+            std::max(0.0, object.width_mil / 2.0));
+    } else if (object.kind == "Pad") {
+        include_bounds(
+            object.x_mil, object.y_mil,
+            std::max(object.width_mil, object.height_mil) / 2.0);
+    }
+    for (const auto& ring : object.pour_rings) {
+        for (const auto& point : ring) {
+            include_bounds(point.x_mil, point.y_mil, 0.0);
+        }
+    }
+    for (const auto& path : object.stroke_paths) {
+        for (const auto& point : path) {
+            include_bounds(
+                point.x_mil, point.y_mil,
+                std::max(0.0, object.stroke_width_mil / 2.0));
+        }
+    }
+    if (has_bounds) {
+        evidence["boundsMil"] = {
+            {"minX", min_x},
+            {"minY", min_y},
+            {"maxX", max_x},
+            {"maxY", max_y},
+        };
+    }
     return evidence;
 }
 

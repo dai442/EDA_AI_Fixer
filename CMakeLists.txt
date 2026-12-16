@@ -411,3 +411,9 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_security_metrics.py
           $<TARGET_FILE:fix>
 )
+
+add_test(
+  NAME visual_capture_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_visual_capture_contract.py
+)

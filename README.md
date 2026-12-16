@@ -41,6 +41,7 @@ tools execute only policy-approved changes and verify the result.
 | 工程读取 | 查询元件、属性、引脚和原理图图页 |
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
 | 强电/弱电安全间距 | 可配置强电/弱电网络规则和 `projected/same-layer` 图层模式，按铜边计算直线走线、铜弧、焊盘、过孔和实际覆铜间距；按网络对聚合报告，低于阈值时返回 `Refuse` 并禁止打样 |
+| 视觉证据 | `visual_capture` 从真实 EDA 渲染区域截图，对强电/弱电和不同网络过孔冲突绘制对象高亮、间距标尺和 `禁止打样` 横幅 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
@@ -229,6 +230,10 @@ export EDA_WEB_TOKEN='请替换为足够长的随机字符串'
 或 `EDA_RUNS_ROOT` 决定，页面和 API 不能指定任意外部路径；如使用主机名访问，
 可通过 `EDA_WEB_ALLOWED_HOSTS` 显式加入允许的 Host。不要把无令牌的服务直接
 暴露到不可信网络。
+
+### 视觉证据截图
+
+`visual_capture` 使用当前 headless 会话打开目标 PCB，按问题证据坐标自动缩放到相关区域，再从 EDA 获取真实渲染图。强电/弱电问题会读取 `highVoltageObject` 和 `lowVoltageObject` 的 `boundsMil`，分别用红色/蓝色框高亮并显示实测间距、要求间距和 `Refuse` 横幅；`VIA_CLEARANCE_CONFLICT` 会对两个过孔做同样的双对象标注。返回结果中的 `annotationMode` 为 `safety-copper-pair` 时表示使用了安全证据叠加层，普通目标仍保持中心十字准星标注。
 
 命令行或 Web 都可以查看运行指标：
 
@@ -855,6 +860,7 @@ ctest --test-dir build --output-on-failure
 - `safety_chain_contract`：验证默认构建不包含旧写入原型，且 `propose`、`set_value`、`rename_designator` 拒绝直接写入；
 - `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `detect_safety_contract`：验证 `pcb_PrimitiveFill`、网格 `Poured`、覆铜板边检查、NGON 回退和规则回显契约，防止检测数据源再次被跳过；
+- `visual_capture_contract`：验证强电/弱电与过孔间距证据的边界回传、双对象高亮、间距标尺和安全截图返回契约；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；
