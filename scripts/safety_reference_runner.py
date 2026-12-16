@@ -213,15 +213,17 @@ const addArc = async (
   return remember(key, item, "ARC");
 }};
 
-const addPour = async (
-  key, net, layer, centerX, centerY, size, name
+const createPour = async (
+  net, layer, centerX, centerY, size, name, flipY
 ) => {{
   let item;
   try {{
     const polygon = eda.pcb_MathPolygon.createPolygon([
       "R",
       centerX - size / 2,
-      -(centerY + size / 2),
+      flipY
+        ? -(centerY + size / 2)
+        : centerY - size / 2,
       size,
       size,
       0,
@@ -231,15 +233,16 @@ const addPour = async (
       throw new Error("createPolygon returned undefined");
     }}
     item = await eda.pcb_PrimitivePour.create(
-      net, layer, polygon, "solid", false, name, 99, 10, false
+      net, layer, polygon, "solid", false, name, 0, 10, false
     );
   }} catch (error) {{
     throw new Error(
-      "create pour " + key + ": " +
+      "create pour " + name + ": " +
       (error && error.message ? error.message : String(error))
     );
   }}
-  return remember(key, item, "POUR");
+  if (!item) throw new Error("create pour returned undefined: " + name);
+  return item;
 }};
 
 // A: same-layer tracks, 1.0mm copper edge gap -> violation.
@@ -375,36 +378,57 @@ await addLine(
   pourCenterX + jLength / 2,
   pourCenterY + pourSize / 2 + halfWidth + gapFail
 );
-await addPour(
-  "j_low_pour", config.pour, 1,
-  pourCenterX, pourCenterY, pourSize,
-  "EDA_REF_POUR_" + config.pour
-);
-try {{
-  const rebuilt = asList(
-    await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1)
-  );
-  const allPoured = asList(
-    await eda.pcb_PrimitivePoured.getAll()
-  );
-  const borderId = created.j_low_pour;
-  const ourPoured = allPoured.find(item =>
-    String(item.getState_PourPrimitiveId()) === String(borderId)
-  ) || rebuilt.find(item =>
-    String(item.getState_PourPrimitiveId()) === String(borderId)
-  );
-  const ourFills = ourPoured ? ourPoured.getState_PourFills() : [];
-  if (!ourPoured || !ourFills || !ourFills.length) {{
-    throw new Error(
-      "rebuilt pour " + borderId + " produced no fills"
+let finalPour = null;
+let usedPourFlipY = null;
+for (const flipY of [true, false]) {{
+  let candidate = null;
+  try {{
+    candidate = await createPour(
+      config.pour, 1, pourCenterX, pourCenterY, pourSize,
+      "EDA_REF_POUR_" + config.pour + "_" + (flipY ? "SVG" : "RAW"),
+      flipY
     );
+    const borderId = String(candidate.getState_PrimitiveId());
+    const rebuilt = asList(
+      await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1)
+    );
+    const allPoured = asList(
+      await eda.pcb_PrimitivePoured.getAll()
+    );
+    const ourPoured = allPoured.find(item =>
+      String(item.getState_PourPrimitiveId()) === borderId
+    ) || rebuilt.find(item =>
+      String(item.getState_PourPrimitiveId()) === borderId
+    );
+    const ourFills = ourPoured
+      ? (ourPoured.getState_PourFills() || []).filter(
+          fill => fill && fill.fill && fill.path
+        )
+      : [];
+    if (ourFills.length > 0) {{
+      finalPour = candidate;
+      usedPourFlipY = flipY;
+      break;
+    }}
+    await eda.pcb_PrimitivePour.delete([borderId]);
+  }} catch (error) {{
+    if (candidate) {{
+      try {{
+        await eda.pcb_PrimitivePour.delete([
+          String(candidate.getState_PrimitiveId())
+        ]);
+      }} catch (cleanupError) {{}}
+    }} else {{
+      throw error;
+    }}
   }}
-}} catch (error) {{
+}}
+if (!finalPour) {{
   throw new Error(
-    "rebuild copper regions: " +
-    (error && error.message ? error.message : String(error))
+    "rebuilt pour produced no fills with either Y convention"
   );
 }}
+remember("j_low_pour", finalPour, "POUR");
 
 return {{
   pcbIndex: 0,
@@ -414,6 +438,7 @@ return {{
   trackWidthMil: width,
   trackLengthMil: length,
   gapsMm: [{FAIL_GAP_MM}, {MID_GAP_MM}, {PASS_GAP_MM}],
+  pourFlipYUsed: usedPourFlipY,
   nets: config,
   created
 }};
