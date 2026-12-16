@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Mutation evaluator for real .eprj3 folder projects.
+"""Mutation evaluator for real .eprj3 folders and .epro2 archives.
 
-The runner never edits the source project. It copies the project into a
-temporary Windows-accessible workspace, assigns each copy a unique project
-name, injects one log-level mutation, runs detect_all.py, and compares the
-result with a clean baseline.
+The runner accepts any project path, or discovers the single project in the
+current directory. It never edits the source project: temporary copies are
+given unique names, injected with one log-level mutation, detected with
+detect_all.py, and compared against a clean baseline.
 
 Mutators use the documented EasyEDA V3 log rules:
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import glob
 import json
 import math
 import os
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,21 +36,20 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DETECT_ALL = ROOT / "scripts" / "detect_all.py"
-DEFAULT_CLI = (
-    "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe"
-)
-SCHEMA_VERSION = "eprj3-mutation-report-v1"
+SCHEMA_VERSION = "project-mutation-report-v1"
 MUTATION_IDS = (
     "duplicate_designator",
     "unassigned_designator",
     "disconnect_connected_pin",
     "inject_dangling_wire",
+    "inject_floating_wire",
 )
-ORDINARY_DESIGNATOR = re.compile(r"^[A-Za-z]+\d+$")
+ORDINARY_DESIGNATOR = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
 @dataclass
 class ProjectLayout:
+    kind: str
     source_root: Path
     index_path: Path
     schematic_name: str
@@ -59,6 +60,12 @@ class ProjectLayout:
     @property
     def source_file(self) -> Path:
         return self.source_root / self.source_relpath
+
+    @property
+    def source_input(self) -> Path:
+        if self.kind == "epro2":
+            return self.index_path
+        return self.source_root
 
 
 @dataclass
@@ -167,12 +174,132 @@ def parse_json_output(text: str) -> dict[str, Any] | None:
     return None
 
 
+def read_epro2_log(archive_path: Path) -> tuple[str, str]:
+    if not zipfile.is_zipfile(archive_path):
+        raise ValueError(f"not a valid .epro2 ZIP archive: {archive_path}")
+    with zipfile.ZipFile(archive_path) as archive:
+        members = [
+            info.filename
+            for info in archive.infolist()
+            if not info.is_dir()
+            and info.filename.lower().endswith(".epru")
+        ]
+        if len(members) != 1:
+            raise ValueError(
+                ".epro2 must contain exactly one .epru log member"
+            )
+        member = members[0]
+        text = archive.read(member).decode("utf-8-sig")
+    return member, text
+
+
+def discover_archive_schematic_choices(
+    log_text: str,
+) -> list[dict[str, str]]:
+    documents: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line_index, raw_line in enumerate(log_text.splitlines()):
+        record = parse_log_line(raw_line, line_index)
+        if record is None:
+            continue
+        record_type = str(record.outer.get("type") or "")
+        if record_type == "DOCHEAD":
+            doc_inner = (
+                record.inner if isinstance(record.inner, dict) else {}
+            )
+            current = {
+                "doc_type": str(doc_inner.get("docType") or ""),
+                "uuid": str(doc_inner.get("uuid") or ""),
+                "meta": None,
+            }
+            documents.append(current)
+        elif (
+            record_type == "META"
+            and current is not None
+            and current["meta"] is None
+            and isinstance(record.inner, dict)
+        ):
+            current["meta"] = record.inner
+
+    schematic_titles = {
+        str(document["uuid"]): str(
+            (document["meta"] or {}).get("title") or ""
+        )
+        for document in documents
+        if document["doc_type"] == "SCH"
+    }
+    choices: list[dict[str, str]] = []
+    for document in documents:
+        if document["doc_type"] != "SCH_PAGE":
+            continue
+        meta = document["meta"] or {}
+        schematic_uuid = str(meta.get("schematic") or "")
+        choices.append(
+            {
+                "schematicUuid": schematic_uuid,
+                "schematicName": schematic_titles.get(
+                    schematic_uuid, schematic_uuid
+                ),
+                "pageName": str(
+                    meta.get("title") or document["uuid"]
+                ),
+                "sheetUuid": str(document["uuid"]),
+            }
+        )
+    return choices
+
+
+def resolve_epro2_layout(
+    archive_path: Path,
+    schematic_name: str,
+    page_name: str,
+) -> ProjectLayout:
+    member, text = read_epro2_log(archive_path)
+    choices = discover_archive_schematic_choices(text)
+    if not choices:
+        raise ValueError(".epro2 archive has no SCH_PAGE document")
+    filtered = list(choices)
+    if schematic_name:
+        filtered = [
+            item
+            for item in filtered
+            if item["schematicName"] == schematic_name
+        ]
+    if page_name:
+        filtered = [
+            item for item in filtered if item["pageName"] == page_name
+        ]
+    if not filtered:
+        available = ", ".join(
+            f"{item['schematicName']}/{item['pageName']}"
+            for item in choices
+        )
+        raise ValueError(
+            "requested schematic/page was not found in .epro2; "
+            f"available: {available}"
+        )
+    selected = filtered[0]
+    return ProjectLayout(
+        kind="epro2",
+        source_root=archive_path.parent,
+        index_path=archive_path,
+        schematic_name=selected["schematicName"],
+        page_name=selected["pageName"],
+        sheet_uuid=selected["sheetUuid"],
+        source_relpath=Path(member),
+    )
+
+
 def resolve_project_layout(
     project_path: str,
     schematic_name: str = "",
     page_name: str = "",
 ) -> ProjectLayout:
     requested = Path(project_path).expanduser().resolve()
+    if requested.is_file() and requested.suffix.lower() == ".epro2":
+        return resolve_epro2_layout(
+            requested, schematic_name, page_name
+        )
     if requested.is_file() and requested.suffix.lower() == ".eprj3":
         source_root = requested.parent
         index_path = requested
@@ -263,6 +390,7 @@ def resolve_project_layout(
         source_relpath = candidates[0].relative_to(source_root)
 
     return ProjectLayout(
+        kind="eprj3",
         source_root=source_root,
         index_path=index_path,
         schematic_name=selected_schematic_name,
@@ -302,6 +430,366 @@ def parse_log_line(
     )
 
 
+def is_ordinary_designator(value: str) -> bool:
+    return bool(ORDINARY_DESIGNATOR.fullmatch(value)) and any(
+        character.isdigit() for character in value
+    )
+
+
+def split_log_documents(log_text: str) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line_index, raw_line in enumerate(log_text.splitlines()):
+        record = parse_log_line(raw_line, line_index)
+        if record is None:
+            continue
+        record_type = str(record.outer.get("type") or "")
+        if record_type == "DOCHEAD":
+            if not isinstance(record.inner, dict):
+                current = None
+                continue
+            current = {
+                "doc_type": str(record.inner.get("docType") or ""),
+                "uuid": str(record.inner.get("uuid") or ""),
+                "head_inner": record.inner,
+                "meta": None,
+                "lines": [raw_line],
+            }
+            blocks.append(current)
+        elif current is not None:
+            current["lines"].append(raw_line)
+            if (
+                record_type == "META"
+                and current["meta"] is None
+                and isinstance(record.inner, dict)
+            ):
+                current["meta"] = record.inner
+    return blocks
+
+
+def safe_path_part(value: str, fallback: str) -> str:
+    cleaned = re.sub(
+        r'[\\/:*?"<>|\x00-\x1f]',
+        "_",
+        str(value or "").strip(),
+    ).strip(" .")
+    return cleaned or fallback
+
+
+def unique_path_part(
+    base: str,
+    used: set[str],
+    seed: str,
+) -> str:
+    candidate = base
+    if candidate.casefold() not in used:
+        used.add(candidate.casefold())
+        return candidate
+    suffix = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:6]
+    candidate = f"{base}_{suffix}"
+    nonce = 1
+    while candidate.casefold() in used:
+        candidate = f"{base}_{suffix}_{nonce}"
+        nonce += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+def convert_epro2_to_eprj3(
+    archive_layout: ProjectLayout,
+    destination_parent: Path,
+    project_name: str,
+) -> ProjectLayout:
+    _, log_text = read_epro2_log(archive_layout.index_path)
+    blocks = split_log_documents(log_text)
+    if not blocks:
+        raise RuntimeError("no DOCHEAD blocks found in .epru log")
+
+    project_root = destination_parent / project_name
+    if project_root.exists():
+        raise FileExistsError(project_root)
+    project_root.mkdir(parents=True)
+
+    owner_uuid = ""
+    for block in blocks:
+        user = block["head_inner"].get("user")
+        if isinstance(user, dict) and user.get("uuid"):
+            owner_uuid = str(user["uuid"])
+            break
+
+    board_blocks = [
+        block for block in blocks if block["doc_type"] == "BOARD"
+    ]
+    schematic_blocks = [
+        block for block in blocks if block["doc_type"] == "SCH"
+    ]
+    page_blocks = [
+        block for block in blocks if block["doc_type"] == "SCH_PAGE"
+    ]
+    pcb_blocks = [
+        block for block in blocks if block["doc_type"] == "PCB"
+    ]
+    panel_blocks = [
+        block for block in blocks if block["doc_type"] == "PANEL"
+    ]
+    config_blocks = [
+        block for block in blocks if block["doc_type"] == "CONFIG"
+    ]
+
+    profile_boards: dict[str, dict[str, Any]] = {}
+    for index, block in enumerate(board_blocks):
+        meta = block["meta"] or {}
+        board_uuid = block["uuid"] or f"board-{index + 1}"
+        profile_boards[board_uuid] = {
+            "uuid": board_uuid,
+            "title": str(meta.get("title") or f"Board{index + 1}"),
+            "zIndex": meta.get("zIndex"),
+        }
+
+    used_schematic_names: set[str] = set()
+    schematic_names: dict[str, str] = {}
+    profile_schematics: dict[str, dict[str, Any]] = {}
+    for index, block in enumerate(schematic_blocks):
+        meta = block["meta"] or {}
+        schematic_uuid = block["uuid"] or f"schematic-{index + 1}"
+        raw_name = str(
+            meta.get("title") or f"Schematic{index + 1}"
+        )
+        schematic_name = unique_path_part(
+            safe_path_part(raw_name, f"Schematic{index + 1}"),
+            used_schematic_names,
+            schematic_uuid,
+        )
+        schematic_names[schematic_uuid] = schematic_name
+        head = block["head_inner"]
+        profile_schematics[schematic_uuid] = {
+            "uuid": schematic_uuid,
+            "name": schematic_name,
+            "board": str(meta.get("board") or ""),
+            "source": "",
+            "version": str(head.get("version") or ""),
+            "updateTime": int(head.get("updateTime") or 0),
+        }
+        config_path = (
+            project_root
+            / "sch"
+            / schematic_name
+            / f"{schematic_name}.ecfg"
+        )
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            "\n".join(block["lines"]) + "\n",
+            encoding="utf-8",
+        )
+
+    profile_sheets: dict[str, dict[str, Any]] = {}
+    sheet_files: dict[str, Path] = {}
+    page_names_by_schematic: dict[str, set[str]] = defaultdict(set)
+    for index, block in enumerate(page_blocks):
+        meta = block["meta"] or {}
+        sheet_uuid = block["uuid"] or f"sheet-{index + 1}"
+        schematic_uuid = str(meta.get("schematic") or "")
+        schematic_name = schematic_names.get(
+            schematic_uuid, "Schematic"
+        )
+        raw_title = str(meta.get("title") or f"Sheet{index + 1}")
+        page_name = unique_path_part(
+            safe_path_part(raw_title, f"Sheet{index + 1}"),
+            page_names_by_schematic[schematic_name],
+            sheet_uuid,
+        )
+        head = block["head_inner"]
+        profile_sheets[sheet_uuid] = {
+            "uuid": sheet_uuid,
+            "title": page_name,
+            "schematic_uuid": schematic_uuid,
+            "zIndex": meta.get("zIndex"),
+            "source": "",
+            "version": str(head.get("version") or ""),
+            "updateTime": int(head.get("updateTime") or 0),
+        }
+        sheet_files[sheet_uuid] = (
+            Path("sch") / schematic_name / f"{page_name}.esch2"
+        )
+
+    used_pcb_names: set[str] = set()
+    profile_pcbs: dict[str, dict[str, Any]] = {}
+    for index, block in enumerate(pcb_blocks):
+        meta = block["meta"] or {}
+        pcb_uuid = block["uuid"] or f"pcb-{index + 1}"
+        pcb_name = unique_path_part(
+            safe_path_part(
+                str(meta.get("title") or f"PCB{index + 1}"),
+                f"PCB{index + 1}",
+            ),
+            used_pcb_names,
+            pcb_uuid,
+        )
+        head = block["head_inner"]
+        profile_pcbs[pcb_uuid] = {
+            "uuid": pcb_uuid,
+            "title": pcb_name,
+            "board": str(meta.get("board") or ""),
+            "parent_uuid": str(meta.get("parent") or ""),
+            "source": "",
+            "version": str(head.get("version") or ""),
+            "updateTime": int(head.get("updateTime") or 0),
+        }
+
+    used_panel_names: set[str] = set()
+    profile_panels: dict[str, dict[str, Any]] = {}
+    for index, block in enumerate(panel_blocks):
+        meta = block["meta"] or {}
+        panel_uuid = block["uuid"] or f"panel-{index + 1}"
+        panel_name = unique_path_part(
+            safe_path_part(
+                str(meta.get("title") or f"Panel{index + 1}"),
+                f"Panel{index + 1}",
+            ),
+            used_panel_names,
+            panel_uuid,
+        )
+        profile_panels[panel_uuid] = {
+            "uuid": panel_uuid,
+            "title": panel_name,
+            "zIndex": meta.get("zIndex"),
+        }
+        panel_path = project_root / "panel" / f"{panel_name}.epan2"
+        panel_path.parent.mkdir(parents=True, exist_ok=True)
+        panel_path.write_text(
+            "\n".join(block["lines"]) + "\n",
+            encoding="utf-8",
+        )
+
+    library_lines_by_type: dict[str, list[str]] = {
+        "SYMBOL": [],
+        "FOOTPRINT": [],
+        "DEVICE": [],
+        "BLOB": [],
+    }
+    for block in blocks:
+        doc_type = block["doc_type"]
+        if doc_type in library_lines_by_type:
+            library_lines_by_type[doc_type].extend(block["lines"])
+    all_library_lines = (
+        library_lines_by_type["SYMBOL"]
+        + library_lines_by_type["FOOTPRINT"]
+        + library_lines_by_type["DEVICE"]
+        + library_lines_by_type["BLOB"]
+    )
+    pcb_library_lines = (
+        library_lines_by_type["FOOTPRINT"]
+        + library_lines_by_type["BLOB"]
+    )
+
+    for block in page_blocks:
+        sheet_uuid = block["uuid"]
+        relative = sheet_files.get(sheet_uuid)
+        if relative is None:
+            continue
+        target = project_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "\n".join(all_library_lines + block["lines"]) + "\n",
+            encoding="utf-8",
+        )
+
+    for block in pcb_blocks:
+        pcb_uuid = block["uuid"]
+        entry = profile_pcbs.get(pcb_uuid)
+        if entry is None:
+            continue
+        target = (
+            project_root / "pcb" / f"{entry['title']}.epcb2"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "\n".join(pcb_library_lines + block["lines"]) + "\n",
+            encoding="utf-8",
+        )
+
+    config_meta: dict[str, Any] = {}
+    if config_blocks and isinstance(
+        config_blocks[0]["meta"], dict
+    ):
+        config_meta = config_blocks[0]["meta"]
+    default_sheet = str(config_meta.get("defaultSheet") or "")
+    if not default_sheet:
+        for block in blocks:
+            if block["doc_type"] != "DEVICE":
+                continue
+            meta = block["meta"] or {}
+            title = str(meta.get("title") or "")
+            if title.startswith("Drawing-Symbol"):
+                default_sheet = block["uuid"]
+                break
+
+    index_document = {
+        "name": project_name,
+        "owner_uuid": owner_uuid,
+        "creator_uuid": owner_uuid,
+        "created_at": "",
+        "updated_at": "",
+        "modifier_uuid": owner_uuid,
+        "content": "",
+        "archive": False,
+        "cbb_project": 0,
+        "thumb": "",
+        "ticket": 1,
+        "g_ticket": 1,
+        "boards": [],
+        "block_symbol_attrs_groups": {},
+        "default_sheet": default_sheet,
+        "branch_uuid": "",
+        "pcb_count": 0,
+        "format": "folder",
+        "profile": {
+            "boards": profile_boards,
+            "schematics": profile_schematics,
+            "sheets": profile_sheets,
+            "pcbs": profile_pcbs,
+            "panels": profile_panels,
+            "blockSymbols": {},
+            "owner": {"uuid": owner_uuid},
+            "simSchematics": {},
+            "simulations": {},
+        },
+        "config": {
+            "defaultSheet": default_sheet,
+            "settings": {},
+        },
+    }
+    index_path = project_root / f"{project_name}.eprj3"
+    write_json(index_path, index_document)
+
+    selected_sheet_uuid = archive_layout.sheet_uuid
+    if selected_sheet_uuid not in profile_sheets:
+        if not profile_sheets:
+            raise RuntimeError(
+                "converted project has no schematic pages"
+            )
+        selected_sheet_uuid = next(iter(profile_sheets))
+    selected_sheet = profile_sheets[selected_sheet_uuid]
+    selected_schematic_uuid = str(
+        selected_sheet.get("schematic_uuid") or ""
+    )
+    selected_schematic_name = schematic_names.get(
+        selected_schematic_uuid,
+        archive_layout.schematic_name,
+    )
+    return ProjectLayout(
+        kind="eprj3",
+        source_root=project_root,
+        index_path=index_path,
+        schematic_name=selected_schematic_name,
+        page_name=str(
+            selected_sheet.get("title") or archive_layout.page_name
+        ),
+        sheet_uuid=selected_sheet_uuid,
+        source_relpath=sheet_files[selected_sheet_uuid],
+    )
+
+
 def component_display_name(
     inner: dict[str, Any],
     attrs: list[EffectiveRecord],
@@ -331,8 +819,10 @@ def component_display_name(
 def analyze_document(
     source_path: Path,
     preferred_uuid: str,
+    text: str | None = None,
 ) -> DocumentView:
-    text = source_path.read_text(encoding="utf-8")
+    if text is None:
+        text = source_path.read_text(encoding="utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
     raw_lines = text.splitlines()
     documents: list[dict[str, Any]] = []
@@ -430,7 +920,7 @@ def analyze_document(
             ("Power-", "Ground-", "Drawing-")
         ):
             continue
-        if not ORDINARY_DESIGNATOR.fullmatch(designator):
+        if not is_ordinary_designator(designator):
             continue
         components.append(
             ComponentInfo(
@@ -545,7 +1035,7 @@ def plan_duplicate_designator(view: DocumentView) -> MutationPlan:
     description = (
         "Rename one placed component to another component's designator."
     )
-    expected = ["DUPLICATE_DESIGNATOR"]
+    expected = ["DUPLICATE_DESIGNATOR", "REPEATREFDES"]
     if len(view.components) < 2:
         return skipped_plan(
             mutation_id,
@@ -600,7 +1090,7 @@ def plan_duplicate_designator(view: DocumentView) -> MutationPlan:
 def plan_unassigned_designator(view: DocumentView) -> MutationPlan:
     mutation_id = "unassigned_designator"
     description = "Clear one placed component's designator."
-    expected = ["UNASSIGNED_DESIGNATOR"]
+    expected = ["UNASSIGNED_DESIGNATOR", "AUTOREFDES"]
     if not view.components:
         return skipped_plan(
             mutation_id,
@@ -682,38 +1172,25 @@ def baseline_unconnected_pins(
     return result
 
 
-def plan_disconnect_connected_pin(
+def connected_pin_candidates(
     view: DocumentView,
     baseline_detect: dict[str, Any] | None,
-) -> MutationPlan:
-    mutation_id = "disconnect_connected_pin"
-    description = (
-        "Delete the schematic wire segment(s) touching a connected pin."
-    )
-    expected = ["PIN_NO_NET_NO_NC", "FLOATING_PIN"]
+) -> list[dict[str, Any]]:
     if not isinstance(baseline_detect, dict):
-        return skipped_plan(
-            mutation_id,
-            description,
-            expected,
-            "baseline detection is required to locate connected pins",
-        )
+        return []
+    y_sign = coordinate_y_sign(view, baseline_detect)
     already_unconnected = baseline_unconnected_pins(baseline_detect)
     components = baseline_detect.get("components")
     if not isinstance(components, list):
         components = []
 
-    ordinary_wires = {
-        wire_id: record
-        for wire_id, record in view.wire_records.items()
-    }
     candidates: list[dict[str, Any]] = []
     for component in components:
         if not isinstance(component, dict):
             continue
         designator = str(component.get("designator") or "")
         component_name = str(component.get("componentName") or "")
-        if not ORDINARY_DESIGNATOR.fullmatch(designator):
+        if not is_ordinary_designator(designator):
             continue
         if component_name.startswith(
             ("Power-", "Ground-", "Drawing-")
@@ -740,9 +1217,11 @@ def plan_disconnect_connected_pin(
                 record
                 for record in view.line_records
                 if str(record.inner.get("lineGroup") or "")
-                in ordinary_wires
+                in view.wire_records
                 and endpoint_distance(
-                    record.inner, float(x), float(y)
+                    record.inner,
+                    float(x),
+                    float(y) * y_sign,
                 )
                 <= 0.6
             ]
@@ -758,6 +1237,36 @@ def plan_disconnect_connected_pin(
                     "touching": touching,
                 }
             )
+    candidates.sort(
+        key=lambda item: (
+            item["designator"],
+            _pin_sort_key(item["pinNumber"]),
+        )
+    )
+    return candidates
+
+
+def plan_disconnect_connected_pin(
+    view: DocumentView,
+    baseline_detect: dict[str, Any] | None,
+) -> MutationPlan:
+    mutation_id = "disconnect_connected_pin"
+    description = (
+        "Delete the schematic wire segment(s) touching a connected pin."
+    )
+    expected = [
+        "PIN_NO_NET_NO_NC",
+        "FLOATING_PIN",
+        "CHECKFLOATPIN",
+    ]
+    if not isinstance(baseline_detect, dict):
+        return skipped_plan(
+            mutation_id,
+            description,
+            expected,
+            "baseline detection is required to locate connected pins",
+        )
+    candidates = connected_pin_candidates(view, baseline_detect)
 
     if not candidates:
         return skipped_plan(
@@ -766,12 +1275,6 @@ def plan_disconnect_connected_pin(
             expected,
             "no connected non-power pin with a touching wire was found",
         )
-    candidates.sort(
-        key=lambda item: (
-            item["designator"],
-            _pin_sort_key(item["pinNumber"]),
-        )
-    )
     selected = candidates[0]
     touching_records: list[EffectiveRecord] = selected["touching"]
     touching_ids = {
@@ -869,7 +1372,12 @@ def point_segment_distance(
     return math.hypot(px - closest_x, py - closest_y)
 
 
-def choose_free_wire_origin(view: DocumentView) -> tuple[int, int]:
+def wire_geometry(
+    view: DocumentView,
+) -> tuple[
+    list[tuple[float, float]],
+    list[tuple[float, float, float, float]],
+]:
     points: list[tuple[float, float]] = []
     segments: list[tuple[float, float, float, float]] = []
     for (record_type, _), record in view.effective.items():
@@ -889,12 +1397,104 @@ def choose_free_wire_origin(view: DocumentView) -> tuple[int, int]:
                 ax, ay, bx, by = (float(value) for value in coords)
                 points.extend([(ax, ay), (bx, by)])
                 segments.append((ax, ay, bx, by))
+    return points, segments
+
+
+def coordinate_y_sign(
+    view: DocumentView,
+    baseline_detect: dict[str, Any] | None,
+) -> int:
+    endpoints = {
+        (
+            round(float(record.inner[key_x]), 3),
+            round(float(record.inner[key_y]), 3),
+        )
+        for record in view.line_records
+        for key_x, key_y in (
+            ("startX", "startY"),
+            ("endX", "endY"),
+        )
+        if isinstance(record.inner.get(key_x), (int, float))
+        and isinstance(record.inner.get(key_y), (int, float))
+    }
+    same = 0
+    opposite = 0
+    if endpoints and isinstance(baseline_detect, dict):
+        components = baseline_detect.get("components")
+        if isinstance(components, list):
+            for component in components:
+                if not isinstance(component, dict):
+                    continue
+                pins = component.get("pins")
+                if not isinstance(pins, list):
+                    continue
+                for pin in pins:
+                    if not isinstance(pin, dict):
+                        continue
+                    x = pin.get("x")
+                    y = pin.get("y")
+                    if not isinstance(x, (int, float)) or not isinstance(
+                        y, (int, float)
+                    ):
+                        continue
+                    point = (round(float(x), 3), round(float(y), 3))
+                    if point in endpoints:
+                        same += 1
+                    if (point[0], -point[1]) in endpoints:
+                        opposite += 1
+    if opposite > same:
+        return -1
+    if same > opposite:
+        return 1
+    directions = {
+        str(record.inner.get("yAxisDirection") or "")
+        for record in view.line_records
+        if str(record.inner.get("yAxisDirection") or "")
+    }
+    if "down" in directions and "up" not in directions:
+        return -1
+    if "up" in directions:
+        return 1
+    return -1 if view.line_records else 1
+
+
+def choose_free_wire_origin(view: DocumentView) -> tuple[int, int]:
+    points, segments = wire_geometry(view)
     if not points:
-        return (1000, 700)
+        return (100, 100)
+    min_x = min(point[0] for point in points)
+    max_x = max(point[0] for point in points)
+    min_y = min(point[1] for point in points)
+    max_y = max(point[1] for point in points)
+    if max_x - min_x < 40:
+        min_x -= 50
+        max_x += 50
+    if max_y - min_y < 40:
+        min_y -= 50
+        max_y += 50
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    search_min_x = min_x + span_x * 0.05
+    search_max_x = max_x - span_x * 0.05
+    search_min_y = min_y + span_y * 0.05
+    search_max_y = max_y - span_y * 0.05
+    step = max(
+        10,
+        int(min(span_x, span_y) / 40 // 10 * 10),
+    )
+    start_x = math.ceil(search_min_x / 10) * 10
+    start_y = math.ceil(search_min_y / 10) * 10
+    stop_x = math.floor(search_max_x / 10) * 10
+    stop_y = math.floor(search_max_y / 10) * 10
+    if start_x > stop_x or start_y > stop_y:
+        start_x = math.ceil(min_x / 10) * 10
+        start_y = math.ceil(min_y / 10) * 10
+        stop_x = math.floor(max_x / 10) * 10
+        stop_y = math.floor(max_y / 10) * 10
 
     best: tuple[float, int, int] | None = None
-    for x in range(60, 1041, 20):
-        for y in range(60, 741, 20):
+    for x in range(start_x, stop_x + 1, step):
+        for y in range(start_y, stop_y + 1, step):
             distance = min(
                 [math.hypot(x - px, y - py) for px, py in points]
                 + [
@@ -906,22 +1506,356 @@ def choose_free_wire_origin(view: DocumentView) -> tuple[int, int]:
             if best is None or candidate > best:
                 best = candidate
     if best is None:
-        return (1000, 700)
+        center_x = int(round(((min_x + max_x) / 2) / 10) * 10)
+        center_y = int(round(((min_y + max_y) / 2) / 10) * 10)
+        return (center_x, center_y)
     return (best[1], best[2])
 
 
-def plan_inject_dangling_wire(view: DocumentView) -> MutationPlan:
+def choose_open_wire_direction(
+    view: DocumentView,
+    x: float,
+    y: float,
+) -> tuple[int, int] | None:
+    points, segments = wire_geometry(view)
+    best: tuple[float, tuple[int, int]] | None = None
+    for dx, dy in ((-30, 0), (30, 0), (0, 30), (0, -30)):
+        clearances: list[float] = []
+        for sample_x, sample_y in (
+            (x + dx / 2, y + dy / 2),
+            (x + dx, y + dy),
+        ):
+            clearances.extend(
+                math.hypot(sample_x - px, sample_y - py)
+                for px, py in points
+                if math.hypot(px - x, py - y) > 0.6
+            )
+            clearances.extend(
+                point_segment_distance(
+                    sample_x, sample_y, ax, ay, bx, by
+                )
+                for ax, ay, bx, by in segments
+            )
+        clearance = min(clearances) if clearances else math.inf
+        candidate = (clearance, (dx, dy))
+        if best is None or candidate > best:
+            best = candidate
+    if best is None or best[0] <= 1.0:
+        return None
+    return best[1]
+
+
+def plan_inject_dangling_wire(
+    view: DocumentView,
+    baseline_detect: dict[str, Any] | None,
+) -> MutationPlan:
     mutation_id = "inject_dangling_wire"
     description = (
-        "Append a short two-segment wire in a free area with open ends."
+        "Replace a pin connection with one named open-ended wire."
     )
-    expected = ["DANGLING_WIRE"]
+    expected = ["DANGLING_WIRE", "SHOWDANDLING"]
+    if not isinstance(baseline_detect, dict):
+        return skipped_plan(
+            mutation_id,
+            description,
+            expected,
+            "baseline detection is required to locate component pins",
+        )
+    y_sign = coordinate_y_sign(view, baseline_detect)
+    candidates = connected_pin_candidates(view, baseline_detect)
+    selected: dict[str, Any] | None = None
+    direction: tuple[int, int] | None = None
+    for candidate in candidates:
+        direction = choose_open_wire_direction(
+            view,
+            float(candidate["x"]),
+            float(candidate["y"]) * y_sign,
+        )
+        if direction is not None:
+            selected = candidate
+            break
+    disconnected = selected is not None
+
+    if selected is None:
+        design = baseline_detect.get("design")
+        net_members = (
+            design.get("netMembers")
+            if isinstance(design, dict)
+            else None
+        )
+        net_by_pin: set[tuple[str, str]] = set()
+        if isinstance(net_members, dict):
+            for members in net_members.values():
+                if not isinstance(members, list):
+                    continue
+                for member in members:
+                    if isinstance(member, dict):
+                        designator = str(
+                            member.get("designator") or ""
+                        )
+                        pin_number = str(
+                            member.get("pinNumber") or ""
+                        )
+                        if designator and pin_number:
+                            net_by_pin.add(
+                                (designator, pin_number)
+                            )
+        unconnected: list[dict[str, Any]] = []
+        components = baseline_detect.get("components")
+        if isinstance(components, list):
+            for component in components:
+                if not isinstance(component, dict):
+                    continue
+                designator = str(
+                    component.get("designator") or ""
+                )
+                component_name = str(
+                    component.get("componentName") or ""
+                )
+                if not is_ordinary_designator(designator):
+                    continue
+                if component_name.startswith(
+                    ("Power-", "Ground-", "Drawing-")
+                ):
+                    continue
+                pins = component.get("pins")
+                if not isinstance(pins, list):
+                    continue
+                for pin in pins:
+                    if not isinstance(pin, dict):
+                        continue
+                    pin_number = str(
+                        pin.get("pinNumber") or ""
+                    )
+                    x = pin.get("x")
+                    y = pin.get("y")
+                    if (
+                        not pin_number
+                        or pin.get("noConnected") is True
+                        or not isinstance(x, (int, float))
+                        or not isinstance(y, (int, float))
+                        or (designator, pin_number) in net_by_pin
+                    ):
+                        continue
+                    unconnected.append(
+                        {
+                            "designator": designator,
+                            "pinNumber": pin_number,
+                            "pinId": str(
+                                pin.get("pinId") or ""
+                            ),
+                            "x": x,
+                            "y": y,
+                            "touching": [],
+                        }
+                    )
+        unconnected.sort(
+            key=lambda item: (
+                item["designator"],
+                _pin_sort_key(item["pinNumber"]),
+            )
+        )
+        for candidate in unconnected:
+            direction = choose_open_wire_direction(
+                view,
+                float(candidate["x"]),
+                float(candidate["y"]) * y_sign,
+            )
+            if direction is not None:
+                selected = candidate
+                break
+
+    if selected is None or direction is None:
+        return skipped_plan(
+            mutation_id,
+            description,
+            expected,
+            "no ordinary pin has room for an open-ended wire",
+        )
+
+    x = int(selected["x"])
+    y = int(selected["y"] * y_sign)
+    dx, dy = direction
+    used_ids = {
+        str(record.outer.get("id") or "")
+        for record in view.effective.values()
+    }
+    seed_prefix = (
+        f"{view.path.name}|{view.doc_uuid}|dangling|"
+        f"{selected['designator']}|{selected['pinNumber']}|{x}|{y}"
+    )
+    wire_id = stable_identifier(seed_prefix + "|wire", used_ids)
+    line_id = stable_identifier(seed_prefix + "|line", used_ids)
+    net_attr_id = stable_identifier(
+        seed_prefix + "|net_attr", used_ids
+    )
+    max_z = 0
+    for record in view.wire_records.values():
+        value = record.inner.get("zIndex")
+        if isinstance(value, (int, float)):
+            max_z = max(max_z, int(value))
+    tickets = TicketAllocator(view.max_ticket)
+    records: list[str] = []
+    deleted_line_ids: list[str] = []
+    removed_wire_groups: list[str] = []
+    if disconnected:
+        touching: list[EffectiveRecord] = selected["touching"]
+        touching_ids = {
+            str(record.outer.get("id") or "")
+            for record in touching
+        }
+        deleted_line_ids = sorted(touching_ids)
+        wire_groups = {
+            str(record.inner.get("lineGroup") or "")
+            for record in touching
+        }
+        to_delete: dict[tuple[str, str], EffectiveRecord] = {}
+        for record in touching:
+            key = (
+                str(record.outer.get("type") or ""),
+                str(record.outer.get("id") or ""),
+            )
+            to_delete[key] = record
+        for wire_group in sorted(wire_groups):
+            remaining = [
+                record
+                for record in view.line_records
+                if record.inner.get("lineGroup") == wire_group
+                and str(record.outer.get("id") or "")
+                not in touching_ids
+            ]
+            if remaining:
+                continue
+            wire_record = view.wire_records.get(wire_group)
+            if wire_record is not None:
+                to_delete[
+                    (
+                        str(wire_record.outer.get("type") or ""),
+                        str(wire_record.outer.get("id") or ""),
+                    )
+                ] = wire_record
+            for attr in view.attrs_by_parent.get(wire_group, []):
+                to_delete[
+                    (
+                        str(attr.outer.get("type") or ""),
+                        str(attr.outer.get("id") or ""),
+                    )
+                ] = attr
+            removed_wire_groups.append(wire_group)
+        for record in sorted(
+            to_delete.values(),
+            key=lambda item: (
+                str(item.outer.get("type") or ""),
+                str(item.outer.get("id") or ""),
+            ),
+        ):
+            records.append(append_delete_line(record, tickets))
+
+    wire_line = append_new_line(
+        "WIRE",
+        wire_id,
+        {
+            "groupId": "",
+            "locked": False,
+            "zIndex": max_z + 1,
+        },
+        tickets,
+    )
+    line_inner = {
+        "lineGroup": wire_id,
+        "startX": x,
+        "startY": y,
+        "endX": x + dx,
+        "endY": y + dy,
+        "strokeColor": None,
+        "strokeStyle": None,
+        "fillColor": "none",
+        "strokeWidth": None,
+        "fillStyle": None,
+    }
+    existing_nets = {
+        str(attr.inner.get("value") or "")
+        for attrs in view.attrs_by_parent.values()
+        for attr in attrs
+        if attr.inner.get("key") == "NET"
+        and str(attr.inner.get("value") or "")
+    }
+    net_name = f"MUT_DANGLING_{wire_id[:6].upper()}"
+    nonce = 1
+    while net_name in existing_nets:
+        net_name = (
+            f"MUT_DANGLING_{wire_id[:6].upper()}_{nonce}"
+        )
+        nonce += 1
+    net_attr_inner = {
+        "groupId": "",
+        "locked": False,
+        "zIndex": max_z + 2,
+        "parentId": wire_id,
+        "key": "NET",
+        "value": net_name,
+        "keyVisible": False,
+        "valueVisible": True,
+        "x": x,
+        "y": y,
+        "rotation": 0,
+        "color": None,
+        "fillColor": None,
+        "fontFamily": None,
+        "fontSize": None,
+        "strikeout": None,
+        "underline": None,
+        "italic": None,
+        "fontWeight": None,
+        "align": None,
+        "version": "2.0",
+    }
+    records.extend([
+        wire_line,
+        append_new_line("LINE", line_id, line_inner, tickets),
+        append_new_line(
+            "ATTR", net_attr_id, net_attr_inner, tickets
+        ),
+    ])
+    return MutationPlan(
+        mutation_id=mutation_id,
+        description=(
+            f"Replace {selected['designator']}."
+            f"{selected['pinNumber']} with single open wire {net_name}."
+        ),
+        expected_codes=expected,
+        lines=records,
+        expected_primitive_ids=[wire_id, line_id, net_attr_id],
+        metadata={
+            "designator": selected["designator"],
+            "pinNumber": selected["pinNumber"],
+            "pinId": selected["pinId"],
+            "wireId": wire_id,
+            "lineIds": [line_id],
+            "netAttrId": net_attr_id,
+            "netName": net_name,
+            "disconnectedExistingConnection": disconnected,
+            "deletedLineIds": deleted_line_ids,
+            "removedWireGroups": removed_wire_groups,
+            "origin": {"x": x, "y": y},
+            "end": {"x": x + dx, "y": y + dy},
+            "sourceYAxisSign": y_sign,
+        },
+    )
+
+
+def plan_inject_floating_wire(view: DocumentView) -> MutationPlan:
+    mutation_id = "inject_floating_wire"
+    description = (
+        "Append an isolated two-segment wire in a free area with open ends."
+    )
+    expected = ["SHOWFLOATING"]
     x, y = choose_free_wire_origin(view)
     used_ids = {
         str(record.outer.get("id") or "")
         for record in view.effective.values()
     }
-    seed_prefix = f"{view.path.name}|{view.doc_uuid}|{x}|{y}"
+    seed_prefix = f"{view.path.name}|{view.doc_uuid}|floating|{x}|{y}"
     wire_id = stable_identifier(seed_prefix + "|wire", used_ids)
     line_1_id = stable_identifier(seed_prefix + "|line1", used_ids)
     line_2_id = stable_identifier(seed_prefix + "|line2", used_ids)
@@ -968,7 +1902,7 @@ def plan_inject_dangling_wire(view: DocumentView) -> MutationPlan:
     return MutationPlan(
         mutation_id=mutation_id,
         description=(
-            f"Append dangling wire at ({x}, {y}) with "
+            f"Append floating wire at ({x}, {y}) with "
             f"two segments of length 30."
         ),
         expected_codes=expected,
@@ -983,6 +1917,7 @@ def plan_inject_dangling_wire(view: DocumentView) -> MutationPlan:
                 {"x": x + 30, "y": y},
                 {"x": x + 30, "y": y + 30},
             ],
+            "nativeDrcRuleObserved": "SHOWFLOATING",
         },
     )
 
@@ -998,7 +1933,10 @@ def build_all_mutation_plans(
         "disconnect_connected_pin": lambda: plan_disconnect_connected_pin(
             view, baseline_detect
         ),
-        "inject_dangling_wire": lambda: plan_inject_dangling_wire(view),
+        "inject_dangling_wire": lambda: plan_inject_dangling_wire(
+            view, baseline_detect
+        ),
+        "inject_floating_wire": lambda: plan_inject_floating_wire(view),
     }
     if not selected:
         selected = set(MUTATION_IDS)
@@ -1023,9 +1961,38 @@ def file_manifest(root: Path) -> dict[str, dict[str, Any]]:
     return manifest
 
 
-def ensure_safe_work_root(work_root: Path, source_root: Path) -> None:
+def source_snapshot(layout: ProjectLayout) -> dict[str, Any]:
+    if layout.kind == "epro2":
+        data = layout.index_path.read_bytes()
+        return {
+            "kind": "epro2-archive",
+            "path": str(layout.index_path),
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+    return {
+        "kind": "eprj3-folder",
+        "path": str(layout.source_root),
+        "files": file_manifest(layout.source_root),
+    }
+
+
+def ensure_safe_work_root(
+    work_root: Path,
+    layout: ProjectLayout,
+) -> None:
     resolved_work = work_root.resolve()
-    resolved_source = source_root.resolve()
+    if layout.kind == "epro2":
+        archive = layout.index_path.resolve()
+        if (
+            resolved_work == archive
+            or resolved_work == archive.parent
+        ):
+            raise ValueError(
+                "work root must not be the source archive or its folder"
+            )
+        return
+    resolved_source = layout.source_root.resolve()
     if (
         resolved_work == resolved_source
         or resolved_source in resolved_work.parents
@@ -1174,6 +2141,44 @@ def default_work_root() -> Path:
     return fallback
 
 
+def replace_epro2_log(
+    source_archive: Path,
+    target_archive: Path,
+    source_member: str,
+    new_log_text: str,
+) -> None:
+    target_archive.parent.mkdir(parents=True, exist_ok=True)
+    replacement = new_log_text.encode("utf-8")
+    with zipfile.ZipFile(source_archive, "r") as source:
+        with zipfile.ZipFile(target_archive, "w") as target:
+            for info in source.infolist():
+                if info.is_dir():
+                    target.writestr(info, b"")
+                    continue
+                data = (
+                    replacement
+                    if info.filename == source_member
+                    else source.read(info.filename)
+                )
+                target.writestr(info, data)
+
+
+def layout_source_text(
+    layout: ProjectLayout,
+    project_path: Path | None = None,
+) -> tuple[Path, str]:
+    if layout.kind == "epro2":
+        archive = project_path or layout.index_path
+        member, text = read_epro2_log(archive)
+        return Path(member), text
+    source_file = (
+        project_path / layout.source_relpath
+        if project_path is not None
+        else layout.source_file
+    )
+    return source_file, source_file.read_text(encoding="utf-8")
+
+
 def prepare_project_copy(
     layout: ProjectLayout,
     destination: Path,
@@ -1182,6 +2187,33 @@ def prepare_project_copy(
 ) -> Path:
     if destination.exists():
         raise FileExistsError(destination)
+    if layout.kind == "epro2":
+        destination.mkdir(parents=True)
+        target_archive = destination / f"{project_name}.epro2"
+        if not insertion_lines:
+            shutil.copy2(layout.index_path, target_archive)
+            return target_archive
+        member, text = read_epro2_log(layout.index_path)
+        view = analyze_document(
+            Path(member),
+            layout.sheet_uuid,
+            text=text,
+        )
+        newline = "\r\n" if "\r\n" in text else "\n"
+        raw_lines = text.splitlines()
+        combined = (
+            raw_lines[: view.insert_line]
+            + list(insertion_lines)
+            + raw_lines[view.insert_line :]
+        )
+        replace_epro2_log(
+            layout.index_path,
+            target_archive,
+            member,
+            newline.join(combined) + newline,
+        )
+        return target_archive
+
     shutil.copytree(
         layout.source_root,
         destination,
@@ -1216,8 +2248,9 @@ def validate_applied_mutation(
     source_file: Path,
     sheet_uuid: str,
     plan: MutationPlan,
+    text: str | None = None,
 ) -> None:
-    view = analyze_document(source_file, sheet_uuid)
+    view = analyze_document(source_file, sheet_uuid, text=text)
     if plan.mutation_id in {
         "duplicate_designator",
         "unassigned_designator",
@@ -1242,7 +2275,10 @@ def validate_applied_mutation(
                 raise RuntimeError(
                     f"{plan.mutation_id}: LINE {line_id} is still active"
                 )
-    elif plan.mutation_id == "inject_dangling_wire":
+    elif plan.mutation_id in {
+        "inject_dangling_wire",
+        "inject_floating_wire",
+    }:
         wire_id = str(plan.metadata.get("wireId") or "")
         if ("WIRE", wire_id) not in view.effective:
             raise RuntimeError(
@@ -1253,6 +2289,24 @@ def validate_applied_mutation(
                 raise RuntimeError(
                     f"{plan.mutation_id}: new LINE {line_id} is not active"
                 )
+        if plan.mutation_id == "inject_dangling_wire":
+            net_attr_id = str(
+                plan.metadata.get("netAttrId") or ""
+            )
+            net_attr = view.effective.get(("ATTR", net_attr_id))
+            if net_attr is None or net_attr.inner.get("key") != "NET":
+                raise RuntimeError(
+                    f"{plan.mutation_id}: NET attribute "
+                    f"{net_attr_id} is not active"
+                )
+            for deleted_line_id in (
+                plan.metadata.get("deletedLineIds") or []
+            ):
+                if ("LINE", str(deleted_line_id)) in view.effective:
+                    raise RuntimeError(
+                        f"{plan.mutation_id}: deleted LINE "
+                        f"{deleted_line_id} is still active"
+                    )
 
 
 def issue_key(issue: dict[str, Any]) -> str:
@@ -1297,8 +2351,11 @@ def issue_matches_plan(
     issue: dict[str, Any],
     plan: MutationPlan,
 ) -> bool:
-    code = str(issue.get("code") or "")
-    if code not in plan.expected_codes:
+    observed_codes = {
+        str(issue.get("code") or ""),
+        str(issue.get("rule") or ""),
+    }
+    if not observed_codes.intersection(plan.expected_codes):
         return False
     primitive_ids = {
         str(value)
@@ -1344,6 +2401,7 @@ def issue_matches_plan(
 def compact_issue(issue: dict[str, Any]) -> dict[str, Any]:
     return {
         "code": issue.get("code"),
+        "rule": issue.get("rule", ""),
         "designator": issue.get("designator", ""),
         "net": issue.get("net", ""),
         "fingerprint": issue.get("fingerprint", ""),
@@ -1359,6 +2417,7 @@ def evaluate_detection(
 ) -> dict[str, Any]:
     baseline = issue_map(baseline_detect)
     mutated = issue_map(mutated_detect)
+    identical_to_baseline = set(baseline) == set(mutated)
     new_issues = [
         issue for key, issue in mutated.items() if key not in baseline
     ]
@@ -1370,12 +2429,24 @@ def evaluate_detection(
     ]
     failures: list[str] = []
     if not matched:
+        new_codes = sorted(
+            {
+                str(issue.get("code") or "UNKNOWN")
+                for issue in new_issues
+            }
+        )
         failures.append(
             "no new issue matched expected codes "
-            f"{plan.expected_codes}"
+            f"{plan.expected_codes}; new codes: {new_codes}"
+            + (
+                "; detection is identical to baseline"
+                if identical_to_baseline
+                else ""
+            )
         )
     return {
         "status": "caught" if matched else "missed",
+        "detectionIdenticalToBaseline": identical_to_baseline,
         "baselineIssueCount": len(baseline),
         "mutatedIssueCount": len(mutated),
         "newIssueCount": len(new_issues),
@@ -1396,9 +2467,12 @@ def run_detect(
     layout: ProjectLayout,
     cli_path: str,
     timeout: int,
+    session_id: str = "",
 ) -> dict[str, Any]:
     env = os.environ.copy()
     env["EDA_CLI"] = cli_path
+    if session_id:
+        env["EDA_FIXER_SESSION_ID"] = session_id
     command = [
         sys.executable,
         str(DETECT_ALL),
@@ -1435,10 +2509,18 @@ def run_managed_detection(
     layout: ProjectLayout,
     cli_path: str,
     timeout: int,
+    headless: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    open_arguments = [
+        "open",
+        "--path",
+        to_windows_path(project_index),
+    ]
+    if headless:
+        open_arguments.append("--headless")
     opened = run_windows_cli(
         cli_path,
-        ["open", "--path", to_windows_path(project_index)],
+        open_arguments,
         timeout=max(60, min(timeout, 180)),
     )
     value = opened.get("value")
@@ -1456,7 +2538,13 @@ def run_managed_detection(
         "error": "",
     }
     try:
-        detect = run_detect(project_index, layout, cli_path, timeout)
+        detect = run_detect(
+            project_index,
+            layout,
+            cli_path,
+            timeout,
+            session_id=session_id,
+        )
         return detect, cleanup
     finally:
         try:
@@ -1534,6 +2622,8 @@ def build_report(
         "mode": mode,
         "generatedAtUnix": int(time.time()),
         "project": {
+            "projectKind": layout.kind,
+            "sourcePath": str(layout.index_path),
             "sourceRoot": str(layout.source_root),
             "indexFile": layout.index_path.name,
             "schematicName": layout.schematic_name,
@@ -1557,7 +2647,9 @@ def build_report(
         },
         "repairSuccess": "not-evaluated",
         "limitations": [
-            "Mutations are injected only into temporary project copies.",
+            "Mutations are injected only into temporary copies of "
+            ".eprj3 folders or .epro2 archives.",
+            "Temporary copies use hidden headless EDA sessions by default.",
             "Source project hashes are checked before and after the run.",
             "This layer verifies deterministic detection, not repair "
             "success or rollback; those remain separate evaluations.",
@@ -1584,10 +2676,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         else f"{summary['catchRate'] * 100:.1f}%"
     )
     lines = [
-        "# EDA AI Fixer 真实 .eprj3 变异报告",
+        "# EDA AI Fixer 真实工程变异报告",
         "",
         f"- 模式：`{report['mode']}`",
         f"- 生成时间：{generated}",
+        f"- 工程格式：`{project['projectKind']}`",
         f"- 原理图：`{project['schematicName']}` / "
         f"`{project['pageName']}`",
         f"- 源工程保持不变：`{summary['sourceUnchanged']}`",
@@ -1653,20 +2746,154 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def discover_project_path(
+    explicit: str,
+    search_root: Path | None = None,
+) -> Path:
+    if explicit.strip():
+        path = Path(explicit).expanduser().resolve()
+        if not path.exists():
+            raise FileNotFoundError(f"project path not found: {path}")
+        return path
+    environment_path = os.environ.get(
+        "EDA_MUTATION_PROJECT", ""
+    ).strip()
+    if environment_path:
+        return discover_project_path(environment_path)
+
+    cwd = (search_root or Path.cwd()).resolve()
+    candidates: list[Path] = []
+    for pattern in ("*.eprj3", "*.epro2"):
+        candidates.extend(
+            item.resolve()
+            for item in cwd.glob(pattern)
+            if item.is_file()
+        )
+    for child in sorted(cwd.iterdir()):
+        if not child.is_dir():
+            continue
+        indexes = [
+            item for item in child.glob("*.eprj3")
+            if item.is_file()
+        ]
+        if len(indexes) == 1:
+            candidates.append(child.resolve())
+    unique = sorted({item for item in candidates})
+    if len(unique) == 1:
+        return unique[0]
+    if not unique:
+        raise FileNotFoundError(
+            "未自动找到 .eprj3/.epro2 工程；请在工程目录运行，"
+            "或显式传入工程路径，或设置 EDA_MUTATION_PROJECT"
+        )
+    listing = "\n".join(f"  - {item}" for item in unique)
+    raise ValueError(
+        "当前目录发现多个工程，请显式指定一个：\n" + listing
+    )
+
+
+def discover_eda_cli(explicit: str) -> str:
+    candidates: list[Path] = []
+    names = (
+        "lceda-pro",
+        "easyeda-pro",
+        "lceda-pro.exe",
+        "easyeda-pro.exe",
+    )
+
+    def add(raw: str) -> None:
+        text = raw.strip()
+        if not text:
+            return
+        if "/" not in text and "\\" not in text:
+            resolved = shutil.which(text)
+            if resolved:
+                candidates.append(Path(resolved))
+        candidates.append(Path(text).expanduser())
+
+    if explicit:
+        add(explicit)
+        if not any(
+            item.is_file() for item in candidates
+        ):
+            raise FileNotFoundError(
+                f"EDA CLI not found at explicit path: {explicit}"
+            )
+        return str(
+            next(item for item in candidates if item.is_file())
+        )
+
+    add(os.environ.get("EDA_CLI", ""))
+    for name in names:
+        resolved = shutil.which(name)
+        if resolved:
+            candidates.append(Path(resolved))
+
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    if local_app_data:
+        for product in ("lceda-pro", "easyeda-pro"):
+            for executable in names[2:]:
+                add(
+                    str(
+                        Path(local_app_data)
+                        / "Programs"
+                        / product
+                        / executable
+                    )
+                )
+
+    patterns = (
+        "/mnt/[a-z]/Users/*/AppData/Local/Programs/"
+        "lceda-pro/lceda-pro.exe",
+        "/mnt/[a-z]/Users/*/AppData/Local/Programs/"
+        "easyeda-pro/easyeda-pro.exe",
+        "/mnt/[a-z]/Program Files/lceda-pro/lceda-pro.exe",
+        "/mnt/[a-z]/Program Files/easyeda-pro/easyeda-pro.exe",
+        "/mnt/[a-z]/Program Files (x86)/lceda-pro/lceda-pro.exe",
+    )
+    for pattern in patterns:
+        for value in glob.glob(pattern):
+            candidates.append(Path(value))
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_file():
+            return str(candidate)
+    raise FileNotFoundError(
+        "无法自动定位嘉立创 EDA CLI；请使用 --cli 指定路径，"
+        "或设置环境变量 EDA_CLI"
+    )
+
+
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run real .eprj3 project mutation checks"
+        description=(
+            "Run real project mutation checks on any .eprj3 or .epro2 "
+            "project"
+        )
+    )
+    parser.add_argument(
+        "project_path",
+        nargs="?",
+        default="",
+        help=".eprj3 folder/index or .epro2 archive",
     )
     parser.add_argument(
         "--project",
-        required=True,
-        help="Path to an .eprj3 folder project or its .eprj3 index file",
+        dest="project_option",
+        default="",
+        help="Optional alternative to the positional project argument",
     )
     parser.add_argument("--schematic", default="")
     parser.add_argument("--page", default="")
     parser.add_argument(
         "--cli",
-        default=os.environ.get("EDA_CLI", DEFAULT_CLI),
+        default="",
+        help="EDA CLI path; otherwise EDA_CLI/PATH/common installs",
     )
     parser.add_argument(
         "--baseline-detect",
@@ -1676,10 +2903,13 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--mutations",
         default="",
-        help="Comma-separated mutation ids; default runs all four",
+        help="Comma-separated mutation ids; default runs all applicable",
     )
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--output-dir", default="")
+    parser.add_argument(
+        "--output-dir",
+        default=str(ROOT / "build" / "project-mutation-report"),
+    )
     parser.add_argument(
         "--work-root",
         default="",
@@ -1687,6 +2917,11 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--keep-workspace", action="store_true")
+    parser.add_argument(
+        "--visible-sessions",
+        action="store_true",
+        help="Show temporary project windows instead of using headless sessions",
+    )
     return parser.parse_args(argv)
 
 
@@ -1706,12 +2941,18 @@ def selected_mutations(raw: str) -> set[str]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    if args.project_path and args.project_option:
+        raise ValueError(
+            "pass the project either positionally or via --project, not both"
+        )
+    project_path = discover_project_path(
+        args.project_option or args.project_path
+    )
     layout = resolve_project_layout(
-        args.project, args.schematic, args.page
+        str(project_path), args.schematic, args.page
     )
     selected = selected_mutations(args.mutations)
-    source_before = file_manifest(layout.source_root)
-    view = analyze_document(layout.source_file, layout.sheet_uuid)
+    source_before = source_snapshot(layout)
 
     baseline_detect: dict[str, Any] | None = None
     if args.baseline_detect:
@@ -1727,11 +2968,14 @@ def main(argv: list[str] | None = None) -> int:
         else default_work_root()
     )
     work_root.mkdir(parents=True, exist_ok=True)
-    ensure_safe_work_root(work_root, layout.source_root)
+    ensure_safe_work_root(work_root, layout)
+    cli_path = ""
+    if not args.dry_run:
+        cli_path = discover_eda_cli(args.cli)
 
     run_root = Path(
         tempfile.mkdtemp(
-            prefix="eda-fixer-eprj3-",
+            prefix="eda-fixer-project-",
             dir=str(work_root),
         )
     )
@@ -1744,6 +2988,23 @@ def main(argv: list[str] | None = None) -> int:
     keep_workspace = bool(args.keep_workspace)
 
     try:
+        if layout.kind == "epro2":
+            execution_layout = convert_epro2_to_eprj3(
+                layout,
+                run_root / "converted-source",
+                f"source_{run_token}",
+            )
+        else:
+            execution_layout = layout
+        view_path, source_text = layout_source_text(
+            execution_layout
+        )
+        view = analyze_document(
+            view_path,
+            execution_layout.sheet_uuid,
+            text=source_text,
+        )
+
         if args.dry_run:
             plans = build_all_mutation_plans(
                 view, baseline_detect, selected
@@ -1751,7 +3012,7 @@ def main(argv: list[str] | None = None) -> int:
             results = [plan.to_dict() for plan in plans]
             mode = "dry-run"
         else:
-            mode = "real-eprj3-copy"
+            mode = "real-project-copy"
             if baseline_detect is None:
                 print(
                     "[eprj3-mutation] 运行基线检测...",
@@ -1760,15 +3021,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 baseline_name = f"baseline_{run_token}"
                 baseline_index = prepare_project_copy(
-                    layout,
+                    execution_layout,
                     run_root / baseline_name,
                     baseline_name,
                 )
                 baseline_detect, session_info = run_managed_detection(
                     baseline_index,
-                    layout,
-                    args.cli,
+                    execution_layout,
+                    cli_path,
                     args.timeout,
+                    headless=not args.visible_sessions,
                 )
                 created_sessions.append(session_info)
                 if not session_info["closed"]:
@@ -1793,16 +3055,19 @@ def main(argv: list[str] | None = None) -> int:
                     f"{plan.mutation_id}_{run_token}"
                 )
                 case_index = prepare_project_copy(
-                    layout,
+                    execution_layout,
                     run_root / case_name,
                     case_name,
                     insertion_lines=plan.lines,
                 )
-                validate_applied_mutation(
+                mutated_view_path = (
                     run_root
                     / case_name
-                    / layout.source_relpath,
-                    layout.sheet_uuid,
+                    / execution_layout.source_relpath
+                )
+                validate_applied_mutation(
+                    mutated_view_path,
+                    execution_layout.sheet_uuid,
                     plan,
                 )
                 case_result = dict(preview)
@@ -1812,9 +3077,10 @@ def main(argv: list[str] | None = None) -> int:
                     mutated_detect, session_info = (
                         run_managed_detection(
                             case_index,
-                            layout,
-                            args.cli,
+                            execution_layout,
+                            cli_path,
                             args.timeout,
+                            headless=not args.visible_sessions,
                         )
                     )
                     created_sessions.append(session_info)
@@ -1833,7 +3099,7 @@ def main(argv: list[str] | None = None) -> int:
                     case_result["failures"] = [str(error)]
                 results.append(case_result)
     finally:
-        source_after = file_manifest(layout.source_root)
+        source_after = source_snapshot(layout)
         source_unchanged = source_after == source_before
         if cleanup_errors:
             keep_workspace = True
@@ -1860,8 +3126,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.output_dir:
         output_dir = Path(args.output_dir).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        write_json(output_dir / "eprj3-mutation-report.json", report)
-        (output_dir / "eprj3-mutation-report.md").write_text(
+        write_json(output_dir / "mutation-report.json", report)
+        (output_dir / "mutation-report.md").write_text(
             render_markdown(report),
             encoding="utf-8",
         )
@@ -1879,5 +3145,19 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if failed else 0
 
 
+def cli_entry() -> int:
+    try:
+        return main()
+    except (
+        FileNotFoundError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        zipfile.BadZipFile,
+    ) as error:
+        print(f"[mutation] 错误: {error}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli_entry())

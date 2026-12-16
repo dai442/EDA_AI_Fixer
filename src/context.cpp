@@ -178,6 +178,14 @@ int main(int argc, char** argv) {
     eda_fixer::EdaCli cli(args.cli, "");
     std::vector<std::string> session_candidates;
     std::vector<json> alive_sessions;
+    std::string session_id;
+    const char* forced_session =
+        std::getenv("EDA_FIXER_SESSION_ID");
+    const bool session_pinned =
+        forced_session != nullptr && *forced_session != '\0';
+    if (session_pinned) {
+        session_id = forced_session;
+    }
     const std::string requested_project =
         normalize_project_path(args.project);
     const std::string requested_stem =
@@ -225,7 +233,13 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::string session_id;
+    if (!session_id.empty()) {
+        // Callers that own a temporary session (for example mutation tests)
+        // pin context to that exact session instead of guessing by path,
+        // title, or project file size.
+        session_candidates.clear();
+    }
+
     eda_fixer::CliResponse info;
     const std::string query_code =
         "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
@@ -348,7 +362,8 @@ int main(int argc, char** argv) {
     }
 
     eda_fixer::EdaCli session(args.cli, session_id);
-    for (int attempt = 0; attempt < 20; ++attempt) {
+    const int context_attempts = session_pinned ? 120 : 20;
+    for (int attempt = 0; attempt < context_attempts; ++attempt) {
         info = session.invoke(
             "const list = await eda.dmt_Schematic.getAllSchematicsInfo(); "
             "return list;");

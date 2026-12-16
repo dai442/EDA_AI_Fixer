@@ -2,9 +2,11 @@
 import hashlib
 import importlib.util
 import json
+import copy
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -67,11 +69,42 @@ def write_fixture(project_dir: Path, baseline_path: Path) -> None:
         {
             "outer": {
                 "type": "DOCHEAD",
+                "ticket": 40,
+            },
+            "inner": {
+                "docType": "SCH",
+                "uuid": "sch-uuid",
+            },
+        },
+        {
+            "outer": {
+                "type": "META",
+                "ticket": 41,
+                "id": "META",
+            },
+            "inner": {
+                "title": "Main",
+            },
+        },
+        {
+            "outer": {
+                "type": "DOCHEAD",
                 "ticket": 50,
             },
             "inner": {
                 "docType": "SCH_PAGE",
                 "uuid": "sheet-uuid",
+            },
+        },
+        {
+            "outer": {
+                "type": "META",
+                "ticket": 51,
+                "id": "META",
+            },
+            "inner": {
+                "title": "P1",
+                "schematic": "sch-uuid",
             },
         },
         {
@@ -309,14 +342,14 @@ with tempfile.TemporaryDirectory() as temp:
     )
 
     report = json.loads(
-        (output_dir / "eprj3-mutation-report.json").read_text(
+        (output_dir / "mutation-report.json").read_text(
             encoding="utf-8"
         )
     )
-    assert report["schemaVersion"] == "eprj3-mutation-report-v1"
+    assert report["schemaVersion"] == "project-mutation-report-v1"
     assert report["mode"] == "dry-run"
-    assert report["summary"]["mutationCount"] == 4
-    assert report["summary"]["planned"] == 4
+    assert report["summary"]["mutationCount"] == 5
+    assert report["summary"]["planned"] == 5
     assert report["summary"]["skipped"] == 0
     assert report["summary"]["sourceUnchanged"] is True
     assert [item["id"] for item in report["cases"]] == list(
@@ -329,9 +362,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert manifest(project_dir) == before
 
     markdown = (
-        output_dir / "eprj3-mutation-report.md"
+        output_dir / "mutation-report.md"
     ).read_text(encoding="utf-8")
-    assert "真实 .eprj3 变异报告" in markdown
+    assert "真实工程变异报告" in markdown
     assert "duplicate_designator" in markdown
 
     no_baseline_output = workspace / "no-baseline"
@@ -355,18 +388,24 @@ with tempfile.TemporaryDirectory() as temp:
     assert no_baseline.returncode == 0, no_baseline.stderr
     no_baseline_report = json.loads(
         (
-            no_baseline_output / "eprj3-mutation-report.json"
+            no_baseline_output / "mutation-report.json"
         ).read_text(encoding="utf-8")
     )
     assert no_baseline_report["summary"]["planned"] == 3
-    assert no_baseline_report["summary"]["skipped"] == 1
-    skipped = next(
-        item
+    assert no_baseline_report["summary"]["skipped"] == 2
+    skipped_cases = {
+        item["id"]: item
         for item in no_baseline_report["cases"]
-        if item["id"] == "disconnect_connected_pin"
+        if item["status"] == "skipped"
+    }
+    assert set(skipped_cases) == {
+        "disconnect_connected_pin",
+        "inject_dangling_wire",
+    }
+    assert all(
+        "baseline" in item["skipReason"]
+        for item in skipped_cases.values()
     )
-    assert skipped["status"] == "skipped"
-    assert "baseline" in skipped["skipReason"]
 
     layout = runner.resolve_project_layout(str(project_dir))
     view = runner.analyze_document(
@@ -381,6 +420,34 @@ with tempfile.TemporaryDirectory() as temp:
         set(runner.MUTATION_IDS),
     )
     plans_by_id = {plan.mutation_id: plan for plan in plans}
+    dangling_net_name = plans_by_id[
+        "inject_dangling_wire"
+    ].metadata["netName"]
+    assert dangling_net_name.startswith("MUT_DANGLING_")
+    assert dangling_net_name != "SIG1"
+
+    connected_baseline = copy.deepcopy(baseline_detect)
+    connected_baseline["design"] = {
+        "netMembers": {
+            "SIG1": [
+                {"designator": "U1", "pinNumber": "1"}
+            ],
+            "SIG2": [
+                {"designator": "U2", "pinNumber": "1"}
+            ],
+        }
+    }
+    fallback_plan = runner.plan_inject_dangling_wire(
+        view, connected_baseline
+    )
+    assert fallback_plan.planned
+    assert (
+        fallback_plan.metadata["disconnectedExistingConnection"]
+        is True
+    )
+    assert fallback_plan.metadata["netName"].startswith(
+        "MUT_DANGLING_"
+    )
 
     for plan in plans:
         assert plan.planned
@@ -428,6 +495,25 @@ with tempfile.TemporaryDirectory() as temp:
             assert ("WIRE", "wire-u1") in mutated_view.effective
             assert ("ATTR", "attr-net-u1") in mutated_view.effective
         elif plan.mutation_id == "inject_dangling_wire":
+            assert (
+                plan.metadata["disconnectedExistingConnection"]
+                is True
+            )
+            assert "line-u1-a" in plan.metadata[
+                "deletedLineIds"
+            ]
+            assert ("LINE", "line-u1-a") not in mutated_view.effective
+            wire_id = plan.metadata["wireId"]
+            assert ("WIRE", wire_id) in mutated_view.effective
+            for line_id in plan.metadata["lineIds"]:
+                assert ("LINE", line_id) in mutated_view.effective
+            net_attr = mutated_view.effective[
+                ("ATTR", plan.metadata["netAttrId"])
+            ]
+            assert net_attr.inner["key"] == "NET"
+            assert net_attr.inner["parentId"] == wire_id
+            assert net_attr.inner["value"] == plan.metadata["netName"]
+        elif plan.mutation_id == "inject_floating_wire":
             wire_id = plan.metadata["wireId"]
             assert ("WIRE", wire_id) in mutated_view.effective
             for line_id in plan.metadata["lineIds"]:
@@ -486,6 +572,273 @@ with tempfile.TemporaryDirectory() as temp:
         },
     )
     assert disconnect_eval["status"] == "caught"
+
+    floating_plan = plans_by_id["inject_floating_wire"]
+    floating_eval = runner.evaluate_detection(
+        floating_plan,
+        baseline_detect,
+        {
+            "issues": [
+                {
+                    "code": "SHOWFLOATING",
+                    "fingerprint": (
+                        "rule=SHOWFLOATING|primitives="
+                        + floating_plan.metadata["wireId"]
+                    ),
+                    "primitiveIds": [
+                        floating_plan.metadata["wireId"]
+                    ],
+                    "source": "native-drc",
+                }
+            ]
+        },
+    )
+    assert floating_eval["status"] == "caught"
+
+    dangling_plan = plans_by_id["inject_dangling_wire"]
+    dangling_eval = runner.evaluate_detection(
+        dangling_plan,
+        baseline_detect,
+        {
+            "issues": [
+                {
+                    "code": "DANGLING_WIRE",
+                    "fingerprint": (
+                        "rule=SHOWDANDLING|primitives="
+                        + dangling_plan.metadata["wireId"]
+                    ),
+                    "primitiveIds": [
+                        dangling_plan.metadata["wireId"]
+                    ],
+                    "source": "native-drc",
+                }
+            ]
+        },
+    )
+    assert dangling_eval["status"] == "caught"
     assert manifest(project_dir) == before
 
-print("eprj3 mutation runner contract tests passed")
+    positional_output = workspace / "positional"
+    positional = subprocess.run(
+        [
+            sys.executable,
+            str(runner_path),
+            str(project_dir),
+            "--baseline-detect",
+            str(baseline_path),
+            "--dry-run",
+            "--output-dir",
+            str(positional_output),
+        ],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert positional.returncode == 0, positional.stderr
+    positional_report = json.loads(
+        (
+            positional_output / "mutation-report.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert positional_report["summary"]["planned"] == 5
+
+    assert (
+        runner.discover_project_path("", search_root=workspace).resolve()
+        == project_dir.resolve()
+    )
+    fake_cli = workspace / "fake-lceda-pro"
+    fake_cli.write_text("stub", encoding="utf-8")
+    assert (
+        Path(runner.discover_eda_cli(str(fake_cli))).resolve()
+        == fake_cli.resolve()
+    )
+    source_code = runner_path.read_text(encoding="utf-8")
+    assert "23012" not in source_code
+    assert "runs/179708" not in source_code
+
+    archive_path = workspace / "demo.epro2"
+    page_text = (
+        project_dir / "sch" / "Main" / "P1.esch2"
+    ).read_text(encoding="utf-8")
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(
+            "project2.json",
+            json.dumps({"title": "demo"}) + "\n",
+        )
+        archive.writestr("demo.epru", page_text)
+    archive_hash = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+
+    archive_layout = runner.resolve_project_layout(str(archive_path))
+    assert archive_layout.kind == "epro2"
+    assert archive_layout.schematic_name == "Main"
+    assert archive_layout.page_name == "P1"
+    assert archive_layout.source_relpath.name == "demo.epru"
+
+    archive_output = workspace / "archive-report"
+    archive_run = subprocess.run(
+        [
+            sys.executable,
+            str(runner_path),
+            str(archive_path),
+            "--baseline-detect",
+            str(baseline_path),
+            "--dry-run",
+            "--output-dir",
+            str(archive_output),
+        ],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert archive_run.returncode == 0, archive_run.stderr
+    archive_report = json.loads(
+        (
+            archive_output / "mutation-report.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert archive_report["project"]["projectKind"] == "epro2"
+    assert archive_report["summary"]["planned"] == 5
+    assert archive_report["summary"]["sourceUnchanged"] is True
+
+    archive_view_path, archive_text = runner.layout_source_text(
+        archive_layout
+    )
+    archive_view = runner.analyze_document(
+        archive_view_path,
+        archive_layout.sheet_uuid,
+        text=archive_text,
+    )
+    archive_plans = runner.build_all_mutation_plans(
+        archive_view,
+        baseline_detect,
+        set(runner.MUTATION_IDS),
+    )
+    archive_copies = workspace / "archive-copies"
+    for plan in archive_plans:
+        case_name = "archive_" + plan.mutation_id
+        copied_archive = runner.prepare_project_copy(
+            archive_layout,
+            archive_copies / case_name,
+            case_name,
+            insertion_lines=plan.lines,
+        )
+        assert copied_archive.suffix == ".epro2"
+        with zipfile.ZipFile(copied_archive) as copied_zip:
+            assert copied_zip.testzip() is None
+            project_document = json.loads(
+                copied_zip.read("project2.json").decode("utf-8")
+            )
+            assert project_document["title"] == "demo"
+        member, mutated_text = runner.read_epro2_log(copied_archive)
+        assert member == "demo.epru"
+        runner.validate_applied_mutation(
+            Path(member),
+            archive_layout.sheet_uuid,
+            plan,
+            text=mutated_text,
+        )
+    baseline_copy = runner.prepare_project_copy(
+        archive_layout,
+        archive_copies / "archive_baseline",
+        "archive_baseline",
+    )
+    baseline_member, baseline_text = runner.read_epro2_log(
+        baseline_copy
+    )
+    assert baseline_member == "demo.epru"
+    assert baseline_text == archive_text
+    assert (
+        hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        == archive_hash
+    )
+
+    context_source = (
+        root / "src" / "context.cpp"
+    ).read_text(encoding="utf-8")
+    assert "EDA_FIXER_SESSION_ID" in context_source
+
+    original_subprocess_run = runner.subprocess.run
+    captured_env = {}
+
+    def fake_subprocess_run(command, **kwargs):
+        if any(
+            str(part).endswith("detect_all.py")
+            for part in command
+        ):
+            captured_env.update(kwargs.get("env", {}))
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout='{"ok": true, "issues": []}\n',
+                stderr="",
+            )
+        return original_subprocess_run(command, **kwargs)
+
+    try:
+        runner.subprocess.run = fake_subprocess_run
+        detected = runner.run_detect(
+            Path("copy.epro2"),
+            archive_layout,
+            "cli",
+            30,
+            session_id="forced-session",
+        )
+    finally:
+        runner.subprocess.run = original_subprocess_run
+    assert detected["ok"] is True
+    assert (
+        captured_env.get("EDA_FIXER_SESSION_ID")
+        == "forced-session"
+    )
+
+    original_cli = runner.run_windows_cli
+    original_detect = runner.run_detect
+    cli_calls = []
+
+    def fake_cli(cli_path, arguments, *, timeout=120):
+        cli_calls.append(list(arguments))
+        if arguments[0] == "open":
+            return {
+                "ok": True,
+                "value": {"sessionId": "headless-session"},
+            }
+        return {"ok": True}
+
+    def fake_detect(
+        index_path,
+        layout,
+        cli_path,
+        timeout,
+        session_id="",
+    ):
+        cli_calls.append(["detect", session_id])
+        return {"ok": True, "issues": []}
+
+    try:
+        runner.run_windows_cli = fake_cli
+        runner.run_detect = fake_detect
+        _, cleanup = runner.run_managed_detection(
+            Path("copy.epro2"),
+            archive_layout,
+            "cli",
+            30,
+            headless=True,
+        )
+    finally:
+        runner.run_windows_cli = original_cli
+        runner.run_detect = original_detect
+    open_call = cli_calls[0]
+    assert open_call[0] == "open"
+    assert "--headless" in open_call
+    assert ["detect", "headless-session"] in cli_calls
+    close_call = cli_calls[-1]
+    assert close_call[:3] == ["session", "close", "--session"]
+    assert cleanup["closed"] is True
+
+print("project mutation runner contract tests passed")

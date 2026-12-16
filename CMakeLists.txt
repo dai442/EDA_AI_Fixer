@@ -332,7 +332,7 @@ add_test(
 )
 
 add_test(
-  NAME mutation_eprj3_contract
+  NAME mutation_project_contract
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eprj3_mutation_runner.py
 )
