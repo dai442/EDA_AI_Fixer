@@ -875,7 +875,9 @@ def run_visual_review(payload, runs_root):
         context_command.extend(["--schematic", schematic])
     if page:
         context_command.extend(["--page", page])
-    context_result = run_binary(context_command, timeout=180)
+    context_result = run_binary(
+        context_command, timeout=web_command_timeout_seconds()
+    )
     context_data = context_result.get("data")
     if not context_result.get("ok") or not isinstance(
         context_data, dict
@@ -1286,7 +1288,10 @@ class Handler(BaseHTTPRequestHandler):
                 if page:
                     context_args.extend(["--page", page])
 
-                context_result = run_binary(context_args, timeout=180)
+                context_result = run_binary(
+                    context_args,
+                    timeout=web_command_timeout_seconds(),
+                )
                 context_data = context_result.get("data")
                 if (
                     not context_result.get("ok")
@@ -1422,7 +1427,10 @@ class Handler(BaseHTTPRequestHandler):
                 if bool(payload.get("skipDrc", False)):
                     detect_args.append("--skip-drc")
 
-                detect_result = run_binary(detect_args, timeout=600)
+                detect_result = run_binary(
+                    detect_args,
+                    timeout=web_command_timeout_seconds(),
+                )
                 detect_data = detect_result.get("data")
                 if not isinstance(detect_data, dict):
                     self.send_json(detect_result, 400)

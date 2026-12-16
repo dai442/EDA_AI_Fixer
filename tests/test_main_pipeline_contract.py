@@ -48,6 +48,9 @@ assert "--page-name" in detect_all_source
 assert "projectDesignators" in detect_all_source
 assert "pcb_fingerprint_scope" in detect_all_source
 assert "baseFingerprint" in detect_all_source
+assert "subprocess_timeout_seconds" in detect_all_source
+assert "timeout=300" not in detect_all_source
+assert "timeout=180" not in detect_all_source
 for source in (plan_source, run_source, resume_source):
     for field in (
         "baseFingerprint",
@@ -87,5 +90,25 @@ expected = (
     else "/mnt/d/foo/bar.eprj3"
 )
 assert module.normalize_project_path("D:/foo/bar.eprj3") == expected
+
+previous_timeout = os.environ.get(
+    "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"
+)
+try:
+    os.environ.pop("EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS", None)
+    assert module.subprocess_timeout_seconds() == 900
+    os.environ["EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"] = "120"
+    assert module.subprocess_timeout_seconds() == 120
+    os.environ["EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"] = "invalid"
+    assert module.subprocess_timeout_seconds() == 900
+finally:
+    if previous_timeout is None:
+        os.environ.pop(
+            "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS", None
+        )
+    else:
+        os.environ[
+            "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"
+        ] = previous_timeout
 
 print("main pipeline multi-PCB contract tests passed")

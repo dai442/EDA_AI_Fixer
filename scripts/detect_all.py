@@ -12,6 +12,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 CONTEXT_BIN = ROOT / "build" / "context"
 DETECT_BIN = ROOT / "build" / "detect"
+DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 900
 
 PCB_SOURCES = {"pcb", "pcb-dfm", "pcb-cross-stage"}
 SUM_FIELDS = {
@@ -63,7 +64,24 @@ def normalize_project_path(value):
     return text
 
 
-def run_json(command, timeout=300, stream_stderr=False):
+def subprocess_timeout_seconds():
+    raw = os.environ.get(
+        "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS", ""
+    ).strip()
+    if not raw:
+        return DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+    if value < 1 or value > 86400:
+        return DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+    return value
+
+
+def run_json(command, timeout=None, stream_stderr=False):
+    if timeout is None:
+        timeout = subprocess_timeout_seconds()
     options = {
         "cwd": str(ROOT),
         "text": True,
@@ -399,7 +417,6 @@ def main():
             context_command += ["--page", args.page]
         context = run_json(
             context_command,
-            timeout=180,
             stream_stderr=args.stream_progress,
         )
 
@@ -418,7 +435,6 @@ def main():
     print("[detect-all] 正在检测第 1 块 PCB...", file=sys.stderr, flush=True)
     first = run_json(
         detect_command + ["--pcb-index", "0"],
-        timeout=300,
         stream_stderr=args.stream_progress,
     )
     total = int(first.get("pcb", {}).get("pcbTotal", 0) or 0)
@@ -436,7 +452,6 @@ def main():
         )
         results.append(run_json(
             detect_command + ["--pcb-index", str(index)],
-            timeout=300,
             stream_stderr=args.stream_progress,
         ))
         print(
