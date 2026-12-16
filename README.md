@@ -201,6 +201,7 @@ Web 控制台只是现有 CLI 的本地操作界面，不复制安全执行逻�
 
 ```text
 http://localhost:8787
+http://localhost:8787/studio
 ```
 
 停止服务：
@@ -216,6 +217,28 @@ http://localhost:8787
 历史、运行指标、安全统计、报告、差异和最新运行回滚。默认只监听
 `127.0.0.1`，不提供远程账号或云端工程上传；服务会校验 Host、Origin，并为
 浏览器请求注入随机会话 CSRF 令牌，修改类请求会串行执行，避免并发改写同一工程。
+
+#### Studio 可视化体检
+
+`/studio` 是面向演示和日常检查的只读入口。输入工程路径后，页面会自动调用
+现有 `/api/detect`，遍历全部 PCB 并展示强电/弱电安全间距、`禁止打样` 结论、
+覆铜/过孔统计、风险排序、最危险对象对和完整证据 JSON。检测由确定性 C++
+与规则引擎执行，不调用云端模型，也不需要先和 AI 对话；源工程不会被修改，
+也不会创建修复快照。
+
+浏览器出于安全限制，不能从拖入的文件对象读取完整本地路径。普通浏览器中请
+粘贴 WSL 可访问的工程完整路径；桌面 Studio 可通过
+`window.studioBridge.getPathForFile(file)` 把真实路径交给页面并自动开始检测。
+完整的控制台也会在工具栏提供“Studio 可视化体检”入口。
+
+演示时可生成一键自动检测链接（工程路径需要做 URL 编码）：
+
+```text
+http://localhost:8787/studio?project=%2Fpath%2Fto%2Fproject.epro2&autostart=1
+```
+
+Studio 首版只负责只读体检和证据展示。任何写入仍必须回到完整控制台或 CLI，
+经过 `plan -> approve -> safe_run -> apply_plan` 人工审批链路。
 
 如果确实需要从 WSL/局域网访问，必须显式指定非回环监听地址和访问令牌：
 
@@ -834,7 +857,10 @@ build/safety-reference-report/safety-evidence-same-layer.png
 
 ### Web 只读检测
 
-Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect`，不创建快照、不修改工程，适用于 `.eprj3`、`.epro2` 等工程检查。
+Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `context` 与
+`detect`（多 PCB 由 `detect_all.py` 逐个检测并合并），不创建快照、不修改
+工程，适用于 `.eprj3`、`.epro2` 等工程检查。Studio 页面只是消费检测结果，
+不在前端复制安全距离、策略分级或指纹业务逻辑。
 
 “开始检查”仍会创建快照并生成审批计划。
 
@@ -865,6 +891,7 @@ ctest --test-dir build --output-on-failure
 - `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `detect_safety_contract`：验证 `pcb_PrimitiveFill`、网格 `Poured`、覆铜板边检查、NGON 回退和规则回显契约，防止检测数据源再次被跳过；
 - `visual_capture_contract`：验证强电/弱电与过孔间距证据的边界回传、双对象高亮、间距标尺和安全截图返回契约；
+- `studio_contract`：验证 Studio 路由、CSRF、只读检测调用、自动启动参数、板卡筛选和禁止直接写入契约；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；

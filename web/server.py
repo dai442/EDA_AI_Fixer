@@ -24,7 +24,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 import uuid
 
 
@@ -1144,7 +1144,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_host():
                 return
 
-            if parsed.path == "/":
+            if parsed.path in {"/", "/studio", "/studio/"}:
+                page_name = (
+                    "studio.html"
+                    if parsed.path.startswith("/studio")
+                    else "index.html"
+                )
                 if self.server.auth_token:  # type: ignore[attr-defined]
                     supplied_token = query.get("token", [""])[0]
                     if supplied_token:
@@ -1159,7 +1164,23 @@ class Handler(BaseHTTPRequestHandler):
                                 + self.server.auth_token  # type: ignore[attr-defined]
                                 + "; HttpOnly; SameSite=Strict; Path=/",
                             )
-                            self.send_header("Location", "/")
+                            preserved_query = urlencode([
+                                (key, value)
+                                for key, value in parse_qsl(
+                                    parsed.query,
+                                    keep_blank_values=True,
+                                )
+                                if key in {
+                                    "project",
+                                    "schematic",
+                                    "page",
+                                    "autostart",
+                                }
+                            ])
+                            redirect_path = parsed.path
+                            if preserved_query:
+                                redirect_path += "?" + preserved_query
+                            self.send_header("Location", redirect_path)
                             self.send_header("Cache-Control", "no-store")
                             self.end_headers()
                             return
@@ -1170,7 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     if not self.require_auth():
                         return
-                html_text = (WEB_DIR / "index.html").read_text(
+                html_text = (WEB_DIR / page_name).read_text(
                     encoding="utf-8"
                 )
                 meta = (

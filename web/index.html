@@ -67,6 +67,16 @@
     button.secondary { background: #e9eef3; color: #26384b; }
     button.danger { background: #fbe9e9; color: var(--danger); }
     button:disabled { opacity: .48; cursor: wait; }
+    a.toolbar-link {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 6px;
+      padding: 9px 13px;
+      background: #dff4ef;
+      color: #126456;
+      font-weight: 750;
+      text-decoration: none;
+    }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
     .filter {
       display: inline-flex;
@@ -475,6 +485,7 @@
     <div class="toolbar">
       <button id="planButton">开始检查</button>
       <button id="detectButton" class="secondary">仅检测（只读）</button>
+      <a href="/studio" class="toolbar-link">Studio 可视化体检</a>
       <button id="statusButton" class="secondary">当前运行</button>
       <button id="historyButton" class="secondary">运行历史</button>
       <button id="metricsButton" class="secondary">运行指标</button>

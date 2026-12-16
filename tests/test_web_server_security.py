@@ -128,6 +128,16 @@ def test_loopback_security():
         status, _, body = request(port, "GET", "/")
         assert status == 200
         assert b'name="eda-csrf-token"' in body
+
+        status, _, body = request(port, "GET", "/studio")
+        assert status == 200
+        assert b'name="eda-csrf-token"' in body
+        assert b"EDA Fixer Studio" in body
+
+        status, _, body = request(port, "GET", "/studio/")
+        assert status == 200
+        assert b"EDA Fixer Studio" in body
+
         csrf = server.csrf_token
         csrf_headers = {"X-EDA-CSRF-Token": csrf}
 
@@ -282,6 +292,9 @@ def test_remote_token_security():
         status, _, _ = request(port, "GET", "/")
         assert status == 401
 
+        status, _, _ = request(port, "GET", "/studio")
+        assert status == 401
+
         status, headers, _ = request(
             port, "GET", "/?token=secret-token"
         )
@@ -289,6 +302,26 @@ def test_remote_token_security():
         assert headers["location"] == "/"
         cookie = headers["set-cookie"].split(";", 1)[0]
         assert cookie == "eda_web_auth=secret-token"
+
+        status, headers, _ = request(
+            port, "GET", "/studio?token=secret-token"
+        )
+        assert status == 302
+        assert headers["location"] == "/studio"
+
+        status, headers, _ = request(
+            port,
+            "GET",
+            (
+                "/studio?token=secret-token"
+                "&project=%2Ftmp%2Fboard.epro2"
+                "&autostart=1"
+            ),
+        )
+        assert status == 302
+        assert headers["location"] == (
+            "/studio?project=%2Ftmp%2Fboard.epro2&autostart=1"
+        )
 
         status, _, _ = request(port, "GET", "/api/health")
         assert status == 200
