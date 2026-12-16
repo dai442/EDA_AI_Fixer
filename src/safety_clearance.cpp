@@ -750,7 +750,7 @@ bool make_shape(const ClearanceCopperObject& object,
         }
         shape->kind = ShapeKind::Pour;
         shape->quality =
-            "conservative-sampled-pour-boundary-step-2mil";
+            "sampled-pour-boundary-step-2mil";
     } else if (kind == "PAD") {
         const std::string pad_shape =
             uppercase_ascii(object.pad_shape);
@@ -1082,6 +1082,9 @@ std::string combined_quality(
     const std::string& b) {
     if (a.find("assumed-") == 0 || b.find("assumed-") == 0) {
         return "partially-assumed-2d-copper-edge";
+    }
+    if (a.find("sampled-") == 0 || b.find("sampled-") == 0) {
+        return "sampled-2d-copper-edge";
     }
     if (a.find("conservative-") == 0 ||
         b.find("conservative-") == 0) {

@@ -221,7 +221,7 @@ const addPour = async (
     const polygon = eda.pcb_MathPolygon.createPolygon([
       "R",
       centerX - size / 2,
-      centerY - size / 2,
+      -(centerY + size / 2),
       size,
       size,
       0,
@@ -342,47 +342,27 @@ await addLine(
   xi + 300, yi - width - gapFail
 );
 
-// J: real rebuilt copper pour inside the board outline.
-const existingOutlines = asList(
-  await eda.pcb_PrimitivePolyline.getAll()
-);
-let outlineMinX = Infinity;
-let outlineMinY = Infinity;
-let outlineMaxX = -Infinity;
-let outlineMaxY = -Infinity;
-for (const outline of existingOutlines) {{
-  if (outline.getState_Layer() !== 11) continue;
-  try {{
-    const polygon = outline.getState_Polygon();
-    const points = polygon && typeof polygon.discretize === "function"
-      ? polygon.discretize({{ step: 20 }})
-      : [];
-    for (const point of points) {{
-      const px = Number(point.x);
-      const py = Number(point.y);
-      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-      outlineMinX = Math.min(outlineMinX, px);
-      outlineMinY = Math.min(outlineMinY, py);
-      outlineMaxX = Math.max(outlineMaxX, px);
-      outlineMaxY = Math.max(outlineMaxY, py);
-    }}
-  }} catch (error) {{}}
+// J: real rebuilt copper pour inside the board, near existing footprint data.
+const median = values => {{
+  if (!values.length) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}};
+const existingPadXs = [];
+const existingPadYs = [];
+for (const pad of existingPads) {{
+  const px = Number(pad.getState_X());
+  const py = Number(pad.getState_Y());
+  if (Number.isFinite(px) && Number.isFinite(py)) {{
+    existingPadXs.push(px);
+    existingPadYs.push(py);
+  }}
 }}
-const boardWidth = outlineMaxX - outlineMinX;
-const boardHeight = outlineMaxY - outlineMinY;
-let pourSize = 400;
-let pourCenterX = baseX;
-let pourCenterY = baseY + 3000;
-if (
-  Number.isFinite(boardWidth) && Number.isFinite(boardHeight) &&
-  boardWidth > 120 && boardHeight > 120
-) {{
-  pourSize = Math.min(
-    400, Math.max(80, Math.min(boardWidth, boardHeight) * 0.2)
-  );
-  pourCenterX = (outlineMinX + outlineMaxX) / 2;
-  pourCenterY = (outlineMinY + outlineMaxY) / 2;
-}}
+const padMedianX = median(existingPadXs);
+const padMedianY = median(existingPadYs);
+const pourSize = 300;
+const pourCenterX = padMedianX !== null ? padMedianX : baseX;
+const pourCenterY = padMedianY !== null ? padMedianY : baseY + 3000;
 const jLength = Math.max(20, Math.min(length, pourSize - 20));
 await addLine(
   "j_anchor_pour_net", config.pour, 1,
@@ -401,7 +381,24 @@ await addPour(
   "EDA_REF_POUR_" + config.pour
 );
 try {{
-  await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1);
+  const rebuilt = asList(
+    await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1)
+  );
+  const allPoured = asList(
+    await eda.pcb_PrimitivePoured.getAll()
+  );
+  const borderId = created.j_low_pour;
+  const ourPoured = allPoured.find(item =>
+    String(item.getState_PourPrimitiveId()) === String(borderId)
+  ) || rebuilt.find(item =>
+    String(item.getState_PourPrimitiveId()) === String(borderId)
+  );
+  const ourFills = ourPoured ? ourPoured.getState_PourFills() : [];
+  if (!ourPoured || !ourFills || !ourFills.length) {{
+    throw new Error(
+      "rebuilt pour " + borderId + " produced no fills"
+    );
+  }}
 }} catch (error) {{
   throw new Error(
     "rebuild copper regions: " +
@@ -602,11 +599,25 @@ def validate_reference_report(
                 "overlappingPairCount",
                 "reportedPairCount",
                 "omittedPairCount",
-                "worstGapMm",
             ):
+                if field in expected_group:
+                    add_check(
+                        f"{key}.{field}",
+                        expected_group[field],
+                        None,
+                        False,
+                    )
+            if "worstGapMm" in expected_group:
                 add_check(
-                    f"{key}.{field}",
-                    expected_group[field],
+                    f"{key}.worstGapMm",
+                    expected_group["worstGapMm"],
+                    None,
+                    False,
+                )
+            if "worstGapLessThanMm" in expected_group:
+                add_check(
+                    f"{key}.worstGapLessThanMm",
+                    expected_group["worstGapLessThanMm"],
                     None,
                     False,
                 )
@@ -1068,6 +1079,8 @@ def main(argv: list[str] | None = None) -> int:
     layout = runner.resolve_project_layout(
         args.project_path, args.schematic, args.page
     )
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:8].upper()
     nets = reference_nets(token)
     if args.dry_run:
@@ -1202,7 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
                 cli_path,
                 session_id,
                 rules_path,
-                run_root / f"{mode}-detect.json",
+                output_dir / f"detection-{mode}.json",
                 args.timeout,
             )
             validation = validate_reference_report(
@@ -1329,8 +1342,6 @@ def main(argv: list[str] | None = None) -> int:
         ],
     }
 
-    output_dir = Path(args.output_dir).expanduser().resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / "safety-reference-report.json"
     md_path = output_dir / "safety-reference-report.md"
     json_path.write_text(

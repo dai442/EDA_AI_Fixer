@@ -474,9 +474,9 @@ int main() {
     if (!nearly_equal(pour_gap.edge_gap_mm, 1.0) ||
         pour_gap.overlap ||
         pour_gap.geometry_quality_a !=
-            "conservative-sampled-pour-boundary-step-2mil" ||
+            "sampled-pour-boundary-step-2mil" ||
         pour_gap.measurement_quality !=
-            "conservative-2d-copper-edge") {
+            "sampled-2d-copper-edge") {
         return fail("pour-to-track clearance mismatch");
     }
     evaluation =
