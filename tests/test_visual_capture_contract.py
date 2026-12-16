@@ -24,7 +24,8 @@ for marker in (
     "context2d.fillRect(x, y, boxWidth, boxHeight);",
     "context2d.setLineDash([12, 8]);",
     "const mapPoint = point => ({",
-    "{viewport: zoomBounds}",
+    "eda.dmt_EditorControl.zoomToRegion(",
+    "{viewport: annotationViewport}",
     "'safety-copper-pair'",
     "blob, targetLabel, snapshotOverlay",
 ):
