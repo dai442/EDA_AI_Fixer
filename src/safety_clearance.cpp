@@ -18,6 +18,7 @@ namespace {
 
 constexpr double kMmPerMil = 0.0254;
 constexpr double kGeometryEpsilon = 1e-9;
+constexpr double kPi = 3.14159265358979323846;
 
 struct Point {
     double x = 0.0;
@@ -35,6 +36,7 @@ enum class ShapeKind {
     Circle,
     Capsule,
     Polygon,
+    CapsuleChain,
 };
 
 struct Shape {
@@ -44,6 +46,7 @@ struct Shape {
     Point center;
     double radius = 0.0;
     std::vector<Point> polygon;
+    std::vector<std::pair<Point, Point>> segments;
     Bounds bounds;
     std::string quality;
 };
@@ -232,6 +235,36 @@ Bounds compute_bounds(const Shape& shape) {
         bounds.max_x = std::max(shape.a.x, shape.b.x) + shape.radius;
         bounds.min_y = std::min(shape.a.y, shape.b.y) - shape.radius;
         bounds.max_y = std::max(shape.a.y, shape.b.y) + shape.radius;
+    } else if (shape.kind == ShapeKind::CapsuleChain &&
+               !shape.segments.empty()) {
+        const Point& first_a = shape.segments.front().first;
+        const Point& first_b = shape.segments.front().second;
+        bounds.min_x =
+            std::min(first_a.x, first_b.x) - shape.radius;
+        bounds.max_x =
+            std::max(first_a.x, first_b.x) + shape.radius;
+        bounds.min_y =
+            std::min(first_a.y, first_b.y) - shape.radius;
+        bounds.max_y =
+            std::max(first_a.y, first_b.y) + shape.radius;
+        for (const auto& segment : shape.segments) {
+            bounds.min_x = std::min(
+                bounds.min_x,
+                std::min(segment.first.x, segment.second.x) -
+                    shape.radius);
+            bounds.max_x = std::max(
+                bounds.max_x,
+                std::max(segment.first.x, segment.second.x) +
+                    shape.radius);
+            bounds.min_y = std::min(
+                bounds.min_y,
+                std::min(segment.first.y, segment.second.y) -
+                    shape.radius);
+            bounds.max_y = std::max(
+                bounds.max_y,
+                std::max(segment.first.y, segment.second.y) +
+                    shape.radius);
+        }
     } else if (shape.kind == ShapeKind::Polygon &&
                !shape.polygon.empty()) {
         bounds.min_x = shape.polygon.front().x;
@@ -283,8 +316,6 @@ void build_rounded_rect_polygon(
     double corner_radius,
     std::vector<Point>* polygon) {
     constexpr int kSegmentsPerCorner = 8;
-    constexpr double kPi =
-        3.14159265358979323846;
     const double half_width = object.width_mil / 2.0;
     const double half_height = object.height_mil / 2.0;
     const double inner_x = half_width - corner_radius;
@@ -369,6 +400,7 @@ bool make_pad_polygon(const ClearanceCopperObject& object,
 bool make_shape(const ClearanceCopperObject& object,
                 Shape* shape) {
     shape->polygon.clear();
+    shape->segments.clear();
     shape->radius = 0.0;
     shape->quality.clear();
     const std::string kind = uppercase_ascii(object.kind);
@@ -394,6 +426,96 @@ bool make_shape(const ClearanceCopperObject& object,
         };
         shape->radius = object.width_mil / 2.0;
         shape->quality = "exact-track-capsule";
+    } else if (kind == "ARC") {
+        if (object.width_mil <= 0.0 ||
+            std::abs(object.arc_angle_deg) <=
+                kGeometryEpsilon ||
+            std::abs(object.arc_angle_deg) >= 360.0 -
+                kGeometryEpsilon) {
+            return false;
+        }
+        const double chord_x =
+            object.x2_mil - object.x_mil;
+        const double chord_y =
+            object.y2_mil - object.y_mil;
+        const double chord_length =
+            std::hypot(chord_x, chord_y);
+        if (chord_length <= kGeometryEpsilon) {
+            return false;
+        }
+        const double theta =
+            object.arc_angle_deg * kPi / 180.0;
+        const double half_theta = std::abs(theta) / 2.0;
+        const double sine_half = std::sin(half_theta);
+        if (sine_half <= kGeometryEpsilon) {
+            return false;
+        }
+        const double radius =
+            chord_length / (2.0 * sine_half);
+        if (!std::isfinite(radius) || radius <= 0.0) {
+            return false;
+        }
+        const Point midpoint{
+            (object.x_mil + object.x2_mil) / 2.0,
+            (object.y_mil + object.y2_mil) / 2.0,
+        };
+        const double direction =
+            theta > 0.0 ? 1.0 : -1.0;
+        const double offset =
+            radius * std::cos(half_theta) * direction;
+        const Point center{
+            midpoint.x -
+                chord_y / chord_length * offset,
+            midpoint.y +
+                chord_x / chord_length * offset,
+        };
+        const double start_angle = std::atan2(
+            object.y_mil - center.y,
+            object.x_mil - center.x);
+        const double max_angle_step =
+            std::min(
+                2.0 * kPi / 180.0,
+                2.0 * std::acos(std::clamp(
+                    1.0 - 0.25 / radius,
+                    -1.0, 1.0)));
+        int segment_count = static_cast<int>(
+            std::ceil(std::abs(theta) /
+                      max_angle_step));
+        segment_count = std::clamp(
+            segment_count, 1, 720);
+        const double step = theta / segment_count;
+        const double sagitta =
+            radius *
+            (1.0 - std::cos(std::abs(step) / 2.0));
+        Point previous{
+            object.x_mil,
+            object.y_mil,
+        };
+        for (int index = 1;
+             index <= segment_count;
+             ++index) {
+            const double angle =
+                start_angle + step * index;
+            Point current{
+                center.x + radius * std::cos(angle),
+                center.y + radius * std::sin(angle),
+            };
+            if (index == segment_count) {
+                current = {
+                    object.x2_mil,
+                    object.y2_mil,
+                };
+            }
+            shape->segments.push_back(
+                {previous, current});
+            previous = current;
+        }
+        shape->kind = ShapeKind::CapsuleChain;
+        shape->center = center;
+        shape->radius =
+            object.width_mil / 2.0 + sagitta;
+        shape->quality =
+            "conservative-arc-capsule-chain";
     } else if (kind == "PAD") {
         const std::string pad_shape =
             uppercase_ascii(object.pad_shape);
@@ -543,6 +665,42 @@ bool make_shape(const ClearanceCopperObject& object,
 }
 
 double raw_shape_distance(const Shape& a, const Shape& b) {
+    if (a.kind == ShapeKind::CapsuleChain) {
+        double best =
+            std::numeric_limits<double>::infinity();
+        for (const auto& segment : a.segments) {
+            Shape child;
+            child.kind = ShapeKind::Capsule;
+            child.a = segment.first;
+            child.b = segment.second;
+            child.center = {
+                (segment.first.x + segment.second.x) / 2.0,
+                (segment.first.y + segment.second.y) / 2.0,
+            };
+            child.radius = a.radius;
+            best = std::min(
+                best, raw_shape_distance(child, b));
+        }
+        return best;
+    }
+    if (b.kind == ShapeKind::CapsuleChain) {
+        double best =
+            std::numeric_limits<double>::infinity();
+        for (const auto& segment : b.segments) {
+            Shape child;
+            child.kind = ShapeKind::Capsule;
+            child.a = segment.first;
+            child.b = segment.second;
+            child.center = {
+                (segment.first.x + segment.second.x) / 2.0,
+                (segment.first.y + segment.second.y) / 2.0,
+            };
+            child.radius = b.radius;
+            best = std::min(
+                best, raw_shape_distance(a, child));
+        }
+        return best;
+    }
     if (a.kind == ShapeKind::Circle &&
         b.kind == ShapeKind::Circle) {
         return distance(a.center, b.center) -

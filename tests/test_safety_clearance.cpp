@@ -54,6 +54,27 @@ ClearanceCopperObject via(
     return object;
 }
 
+ClearanceCopperObject arc(
+    const std::string& id, const std::string& net,
+    double start_x, double start_y,
+    double end_x, double end_y,
+    double angle_deg, double width,
+    const std::string& layer = "1") {
+    ClearanceCopperObject object;
+    object.kind = "Arc";
+    object.primitive_id = id;
+    object.net = net;
+    object.layer = layer;
+    object.x_mil = start_x;
+    object.y_mil = start_y;
+    object.x2_mil = end_x;
+    object.y2_mil = end_y;
+    object.width_mil = width;
+    object.height_mil = width;
+    object.arc_angle_deg = angle_deg;
+    return object;
+}
+
 ClearanceCopperObject pad(
     const std::string& id, const std::string& net,
     const std::string& shape, double x, double y,
@@ -348,6 +369,71 @@ int main() {
         via_gap.geometry_quality_a != "exact-via-circle" ||
         via_gap.geometry_quality_b != "exact-track-capsule") {
         return fail("via-to-track copper edge clearance mismatch");
+    }
+
+    const ClearanceCopperObject high_arc =
+        arc("arc1", "220V",
+            -200.0, 0.0, 0.0, -200.0, 90.0, 10.0);
+    const ClearanceCopperObject low_arc_track =
+        track(
+            "larc", "3V3",
+            -100.0, -200.0 - 10.0 - one_mm_mil,
+            100.0, -200.0 - 10.0 - one_mm_mil,
+            10.0);
+    const auto arc_gap =
+        eda_fixer::measure_copper_clearance(
+            high_arc, low_arc_track);
+    if (!std::isfinite(arc_gap.edge_gap_mm) ||
+        arc_gap.edge_gap_mm > 1.0 + 1e-6 ||
+        arc_gap.edge_gap_mm < 0.99 ||
+        arc_gap.geometry_quality_a !=
+            "conservative-arc-capsule-chain" ||
+        arc_gap.measurement_quality !=
+            "conservative-2d-copper-edge") {
+        return fail("conservative arc clearance mismatch");
+    }
+    const ClearanceCopperObject clockwise_arc =
+        arc("arc2", "220V",
+            -200.0, 0.0, 0.0, 200.0, -90.0, 10.0);
+    const ClearanceCopperObject clockwise_low_track =
+        track(
+            "lcw", "3V3",
+            -100.0, 200.0 + 10.0 + one_mm_mil,
+            100.0, 200.0 + 10.0 + one_mm_mil,
+            10.0);
+    const auto clockwise_arc_gap =
+        eda_fixer::measure_copper_clearance(
+            clockwise_arc, clockwise_low_track);
+    if (!std::isfinite(clockwise_arc_gap.edge_gap_mm) ||
+        clockwise_arc_gap.edge_gap_mm > 1.0 + 1e-6 ||
+        clockwise_arc_gap.edge_gap_mm < 0.99) {
+        return fail("clockwise arc center calculation mismatch");
+    }
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_arc, low_arc_track});
+    if (evaluation.findings.size() != 1 ||
+        evaluation.high_object_count != 1) {
+        return fail("arc-to-track pair was not detected");
+    }
+    ClearanceCopperObject bottom_arc_track = low_arc_track;
+    bottom_arc_track.layer = "2";
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            same_layer, {high_arc, bottom_arc_track});
+    if (!evaluation.findings.empty() ||
+        evaluation.layer_skipped_pairs != 1) {
+        return fail("same-layer mode did not skip cross-layer arc");
+    }
+    const ClearanceCopperObject invalid_arc =
+        arc("bad-arc", "220V",
+            -200.0, 0.0, 0.0, -200.0, 360.0, 10.0);
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {invalid_arc, low_arc_track});
+    if (!evaluation.findings.empty() ||
+        evaluation.unsupported_object_count != 1) {
+        return fail("full-circle arc should be unsupported");
     }
 
     const ClearanceCopperObject high_rect =

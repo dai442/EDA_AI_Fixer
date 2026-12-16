@@ -56,6 +56,7 @@ struct ClearanceCopperObject {
     double rotation_deg = 0.0;
     double pad_corner_round = 0.0;
     int pad_sides = 0;
+    double arc_angle_deg = 0.0;
 };
 
 struct ClearanceMeasurement {

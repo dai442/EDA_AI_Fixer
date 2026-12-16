@@ -192,6 +192,25 @@ const addVia = async (key, net, x, y, holeDiameter, diameter) => {{
   return remember(key, item, "VIA");
 }};
 
+const addArc = async (
+  key, net, layer, startX, startY, endX, endY,
+  arcAngle, lineWidth
+) => {{
+  let item;
+  try {{
+    item = await eda.pcb_PrimitiveArc.create(
+      net, layer, startX, startY, endX, endY,
+      arcAngle, lineWidth, 1, false
+    );
+  }} catch (error) {{
+    throw new Error(
+      "create arc " + key + ": " +
+      (error && error.message ? error.message : String(error))
+    );
+  }}
+  return remember(key, item, "ARC");
+}};
+
 // A: same-layer tracks, 1.0mm copper edge gap -> violation.
 const xa = baseX;
 const ya = baseY;
@@ -279,6 +298,19 @@ await addPad(
   ["RECT", 40, 20, 50], config.low3v3, null, false
 );
 
+// I: 90-degree arc, 1.0mm gap from its bottom endpoint to a low track.
+const xi = baseX + clusterSpacing * 7;
+const yi = baseY;
+await addArc(
+  "i_high_quarter_arc", config.high, 1,
+  xi, yi + 200, xi + 200, yi, 90, width
+);
+await addLine(
+  "i_low_gnd_arc_gap", config.lowGnd, 1,
+  xi + 100, yi - width - gapFail,
+  xi + 300, yi - width - gapFail
+);
+
 return {{
   pcbIndex: 0,
   pcbUuid: pcb.uuid,
@@ -301,46 +333,48 @@ def expected_contract(
             "layerMode": "projected",
             "layerAware": False,
             "layerSkippedPairs": 0,
-            "analyzedPairs": 6,
-            "violatingPairs": 6,
+            "analyzedPairs": 7,
+            "violatingPairs": 7,
             "overlappingPairs": 1,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 14,
-            "highObjects": 7,
-            "lowObjects": 7,
+            "candidateCount": 16,
+            "highObjects": 8,
+            "lowObjects": 8,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
         gnd_group = {
-            "violationCount": 3,
+            "violationCount": 4,
             "overlappingPairCount": 1,
-            "reportedPairCount": 3,
+            "reportedPairCount": 4,
             "omittedPairCount": 0,
             "worstGapMm": 0.0,
+            "requiredHighKinds": ["Arc"],
         }
     elif mode == "same-layer":
         pcb = {
             "layerMode": "same-layer",
             "layerAware": True,
             "layerSkippedPairs": 1,
-            "analyzedPairs": 5,
-            "violatingPairs": 5,
+            "analyzedPairs": 6,
+            "violatingPairs": 6,
             "overlappingPairs": 0,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 14,
-            "highObjects": 7,
-            "lowObjects": 7,
+            "candidateCount": 16,
+            "highObjects": 8,
+            "lowObjects": 8,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
         gnd_group = {
-            "violationCount": 2,
+            "violationCount": 3,
             "overlappingPairCount": 0,
-            "reportedPairCount": 2,
+            "reportedPairCount": 3,
             "omittedPairCount": 0,
             "worstGapMm": FAIL_GAP_MM,
+            "requiredHighKinds": ["Arc"],
         }
     else:
         raise ValueError(f"unsupported layer mode: {mode}")
@@ -532,6 +566,43 @@ def validate_reference_report(
                         f"{key}.NGON.padSides",
                         6,
                         low.get("padSides"),
+                    )
+        required_high_kinds = expected_group.get(
+            "requiredHighKinds", []
+        )
+        if required_high_kinds:
+            issue = (observed_groups.get(key) or {}).get(
+                "issue"
+            ) or {}
+            evidence = issue.get("evidence") or {}
+            pairs = evidence.get("worstObjectPairs") or []
+            observed_high_kinds = {
+                str(
+                    (pair.get("highVoltageObject") or {}).get(
+                        "kind", ""
+                    )
+                )
+                for pair in pairs
+                if isinstance(pair, dict)
+            }
+            for kind in required_high_kinds:
+                add_check(
+                    f"{key}.highKind.{kind}",
+                    True,
+                    kind in observed_high_kinds,
+                )
+            for pair in pairs:
+                if not isinstance(pair, dict):
+                    continue
+                high = pair.get("highVoltageObject") or {}
+                if high.get("kind") == "Arc":
+                    add_check(
+                        f"{key}.Arc.arcAngleDeg",
+                        90.0,
+                        high.get("arcAngleDeg"),
+                        _close(
+                            90.0, high.get("arcAngleDeg")
+                        ),
                     )
 
     for key in contract["groups"]:
@@ -797,7 +868,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## 说明",
         "",
         "- 本测试在临时工程副本中自动创建已知几何，不修改源工程。",
-        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘和过孔。",
+        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘、过孔和 90 度铜弧。",
         "- 当前安装版 EasyEDA Pro 无法通过 create API 创建独立 NGON 焊盘；NGON 几何由 C++ 单测覆盖。",
         "- 该基准板用于验证检测器几何与图层模式，不代表真实产品安规认证。",
         "",
@@ -865,9 +936,10 @@ def main(argv: list[str] | None = None) -> int:
                 "passGapMm": PASS_GAP_MM,
                 "requiredClearanceMm": REQUIRED_CLEARANCE_MM,
                 "throughHolePadLayer": 12,
-                "trackLengths": 11,
+                "trackLengths": 12,
                 "pads": 2,
                 "vias": 1,
+                "arcs": 1,
             },
         }, ensure_ascii=False, indent=2))
         return 0
@@ -956,12 +1028,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         injection = injected
         created = injection.get("created")
-        if not isinstance(created, dict) or len(created) != 14:
+        if not isinstance(created, dict) or len(created) != 16:
             raise RuntimeError(
                 "reference injection did not create the expected "
-                f"14 objects: {created}"
+                f"16 objects: {created}"
             )
-        log("已注入 14 个基准对象")
+        log("已注入 16 个基准对象")
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"

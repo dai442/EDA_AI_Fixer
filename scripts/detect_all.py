@@ -14,7 +14,7 @@ DETECT_BIN = ROOT / "build" / "detect"
 PCB_SOURCES = {"pcb", "pcb-dfm", "pcb-cross-stage"}
 SUM_FIELDS = {
     "viaCount", "analyzedViaPairs", "skippedBlindViaPairs",
-    "trackCount", "padCount", "unsupportedPadCount",
+    "trackCount", "arcCount", "padCount", "unsupportedPadCount",
     "pourCount", "pouredCount", "unmappedPouredCount",
     "pouredCopperSurfaceCount", "pouredEdgeCheckSkipped",
     "boardOutlineCount", "boardEdgeDiagnostics",

@@ -980,6 +980,8 @@ eda_fixer::ClearanceCopperObject clearance_object_from_json(
         pad_sides > 0.0 && std::isfinite(pad_sides)
             ? static_cast<int>(pad_sides)
             : 0;
+    object.arc_angle_deg =
+        clearance_number(value, "arcAngleDeg");
     return object;
 }
 
@@ -1001,9 +1003,13 @@ json clearance_object_evidence(
         {"padCornerRound", object.pad_corner_round},
         {"padSides", object.pad_sides},
     };
-    if (object.kind == "Track") {
+    if (object.kind == "Track" ||
+        object.kind == "Arc") {
         evidence["endXMil"] = object.x2_mil;
         evidence["endYMil"] = object.y2_mil;
+    }
+    if (object.kind == "Arc") {
+        evidence["arcAngleDeg"] = object.arc_angle_deg;
     }
     return evidence;
 }
@@ -2354,6 +2360,7 @@ int main(int argc, char** argv) {
         "const edgeMap = {}; "
         "let boardOutlineCount = 0; "
         "let trackCount = 0; "
+        "let arcCount = 0; "
         "let padCount = 0; "
         "let unsupportedPadCount = 0; "
         "const dfmMap = {}; "
@@ -2779,6 +2786,44 @@ int main(int argc, char** argv) {
         "          'sampled-centerline', "
         "          { start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, "
         "            lineWidthMil: width }); "
+        "      } "
+        "      const arcResult = await eda.pcb_PrimitiveArc.getAll(); "
+        "      const arcList = Array.isArray(arcResult) "
+        "        ? arcResult "
+        "        : (arcResult && Array.isArray(arcResult.value) "
+        "            ? arcResult.value : []); "
+        "      arcCount = arcList.length; "
+        "      if (highLowVoltageConfig.enabled) { "
+        "        for (const arc of arcList) { "
+        "          const net = arc.getState_Net ? "
+        "            arc.getState_Net() : ''; "
+        "          const width = Number(arc.getState_LineWidth()); "
+        "          if (!net || !Number.isFinite(width) || "
+        "              width <= 0) continue; "
+        "          const layer = Number(arc.getState_Layer()); "
+        "          const copperLayer = layer === 1 || layer === 2 || "
+        "            (layer >= 15 && layer <= 44); "
+        "          if (!copperLayer) continue; "
+        "          const domain = highLowVoltageDomain(net); "
+        "          if (!domain) continue; "
+        "          const x1 = Number(arc.getState_StartX()); "
+        "          const y1 = Number(arc.getState_StartY()); "
+        "          const x2 = Number(arc.getState_EndX()); "
+        "          const y2 = Number(arc.getState_EndY()); "
+        "          const arcAngleDeg = "
+        "            Number(arc.getState_ArcAngle()); "
+        "          highLowVoltageCandidates.push({ "
+        "            kind: 'Arc', "
+        "            primitiveId: arc.getState_PrimitiveId(), "
+        "            net, layer: String(layer), "
+        "            xMil: x1, yMil: y1, "
+        "            x2Mil: x2, y2Mil: y2, "
+        "            widthMil: width, heightMil: width, "
+        "            rotationDeg: 0, "
+        "            arcAngleDeg, "
+        "            voltageDomain: domain "
+        "          }); "
+        "        } "
         "      } "
         "      const diffPairKeys = {}; "
         "      const netNames = Object.keys(netTrackLengthMil); "
@@ -3310,7 +3355,7 @@ int main(int argc, char** argv) {
         "  boardOutlineCount, invalidBoardOutlineCount, "
         "  boardEdgeCheckSkipped: "
         "    !boardEdgeEligible, boardEdgeSkipReason, trackCount, "
-        "  padCount, unsupportedPadCount, "
+        "  arcCount, padCount, unsupportedPadCount, "
         "  pouredCopperSurfaceCount: edgeCopperSurfaces.length, "
         "  pouredEdgeCheckSkipped, "
         "  dfmFindings: Object.values(dfmMap), "
@@ -3343,6 +3388,7 @@ int main(int argc, char** argv) {
         {"boardEdgeCheckSkipped", false},
         {"boardEdgeSkipReason", ""},
         {"trackCount", 0},
+        {"arcCount", 0},
         {"padCount", 0},
         {"unsupportedPadCount", 0},
         {"pouredCopperSurfaceCount", 0},
@@ -3462,6 +3508,8 @@ int main(int argc, char** argv) {
             data.value("boardEdgeSkipReason", std::string{});
         pcb_report["trackCount"] =
             data.value("trackCount", 0);
+        pcb_report["arcCount"] =
+            data.value("arcCount", 0);
         pcb_report["padCount"] =
             data.value("padCount", 0);
         pcb_report["unsupportedPadCount"] =

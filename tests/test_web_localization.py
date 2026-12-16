@@ -15,6 +15,7 @@ required = [
     "layerMode: \"图层比较模式\"",
     "padCornerRound: \"矩形焊盘圆角比例\"",
     "padSides: \"正多边形焊盘边数\"",
+    "arcAngleDeg: \"铜弧角度（度）\"",
     "DFM_VIA_IN_PAD: \"盘中孔工艺提示\"",
     "POWER_TRACE_TOO_NARROW: \"供电主干线过细\"",
     "PCB_DECOUPLING_TOO_FAR: \"去耦电容距离芯片过远\"",
