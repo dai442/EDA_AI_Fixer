@@ -236,7 +236,7 @@ await addLine(
 const gPad = await eda.pcb_PrimitivePad.create(
   1, "1", xg + 100, yg + halfWidth + 10 + gapFail,
   0, ["RECT", 40, 20, 50], config.low3v3, null,
-  0, 0, 0, true, 0
+  0, 0, 0, false, 0
 );
 remember("g_low_3v3_rounded_rect", gPad, "PAD");
 
@@ -250,7 +250,7 @@ await addLine(
 const hPad = await eda.pcb_PrimitivePad.create(
   1, "1", xh + 100, yh + halfWidth + 20 + gapFail,
   0, ["NGON", 40, 6], config.low3v3, null,
-  0, 0, 0, true, 0
+  0, 0, 0, false, 0
 );
 remember("h_low_3v3_regular_polygon", hPad, "PAD");
 
