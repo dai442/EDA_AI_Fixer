@@ -81,6 +81,19 @@ for mode in ("projected", "same-layer"):
         for item in failed["failures"]
     )
 
+snapped = synthetic_report("same-layer", nets)
+gnd_key = f"{nets['high']}|{nets['lowGnd']}"
+for issue in snapped["issues"]:
+    if (
+        issue["evidence"]["highVoltageNet"] == nets["high"]
+        and issue["evidence"]["lowVoltageNet"] == nets["lowGnd"]
+    ):
+        issue["evidence"]["copperEdgeGapMm"] = 1.00076
+snapped_result = module.validate_reference_report(
+    "same-layer", nets, snapped
+)
+assert snapped_result["passed"], snapped_result["failures"]
+
 js = module.build_injection_js(nets)
 assert "pcb_PrimitiveLine.create" in js
 assert "pcb_PrimitivePad.create" in js

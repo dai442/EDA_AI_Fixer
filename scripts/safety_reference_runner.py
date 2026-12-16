@@ -35,6 +35,11 @@ FAIL_GAP_MM = 1.0
 MID_GAP_MM = 2.5
 PASS_GAP_MM = 2.6
 REQUIRED_CLEARANCE_MM = 2.54
+GAP_TOLERANCE_MM = 0.01
+
+
+def log(message: str) -> None:
+    print(f"[safety-reference] {message}", file=sys.stderr, flush=True)
 
 
 def reference_nets(token: str) -> dict[str, str]:
@@ -302,7 +307,11 @@ def expected_contract(
     }
 
 
-def _close(left: Any, right: Any, tolerance: float = 1e-4) -> bool:
+def _close(
+    left: Any,
+    right: Any,
+    tolerance: float = GAP_TOLERANCE_MM,
+) -> bool:
     try:
         return abs(float(left) - float(right)) <= tolerance
     except (TypeError, ValueError):
@@ -473,6 +482,7 @@ def run_detection(
     cli_path: str,
     session_id: str,
     rules_path: Path,
+    output_path: Path,
     timeout: int,
 ) -> dict[str, Any]:
     env = os.environ.copy()
@@ -489,25 +499,32 @@ def run_detection(
         "--page",
         layout.page_name,
         "--skip-drc",
+        "--stream-progress",
     ]
-    completed = subprocess.run(
-        command,
-        cwd=str(ROOT),
-        env=env,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-        check=False,
-        timeout=timeout,
+    log(f"运行 {rules_path.stem.replace('rules-', '')} 检测...")
+    with output_path.open(
+        "w", encoding="utf-8", errors="replace"
+    ) as stdout_file:
+        completed = subprocess.run(
+            command,
+            cwd=str(ROOT),
+            env=env,
+            stdout=stdout_file,
+            stderr=None,
+            check=False,
+            timeout=timeout,
+        )
+    stdout_text = output_path.read_text(
+        encoding="utf-8", errors="replace"
     )
-    payload = runner.parse_json_output(completed.stdout)
+    payload = runner.parse_json_output(stdout_text)
     if completed.returncode != 0 or payload is None:
         raise RuntimeError(
             "detect_all.py failed\n"
-            f"stdout:\n{completed.stdout[-4000:]}\n"
-            f"stderr:\n{completed.stderr[-4000:]}"
+            f"stdout:\n{stdout_text[-4000:]}\n"
+            f"output file:\n{output_path}"
         )
+    log(f"{rules_path.stem.replace('rules-', '')} 检测完成")
     return payload
 
 
@@ -542,9 +559,10 @@ return {
 """.strip() + "\n",
         encoding="utf-8",
     )
-    attempts = max(20, min(120, int(timeout / 5)))
+    attempts = max(20, min(60, int(timeout / 5)))
     last_probe: dict[str, Any] = {}
     last_error = ""
+    log("等待 headless 会话加载 PCB 文档...")
     for attempt in range(attempts):
         try:
             response = runner.run_windows_cli(
@@ -554,12 +572,16 @@ return {
                     "--session",
                     session_id,
                     "--timeout",
-                    "30000",
+                    "10000",
                     "--code-file",
                     runner.to_windows_path(probe_path),
                 ],
-                timeout=45,
+                timeout=20,
             )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                "EDA PCB readiness probe timed out"
+            ) from error
         except Exception as error:  # noqa: BLE001
             last_error = str(error)
             if attempt + 1 < attempts:
@@ -569,7 +591,17 @@ return {
         if isinstance(value, dict):
             last_probe = value
             if int(value.get("pcbCount") or 0) > 0:
+                log(
+                    f"PCB 文档已就绪: "
+                    f"count={value.get('pcbCount')}, "
+                    f"schematics={value.get('schematicCount')}"
+                )
                 return value
+        if attempt == 0 or (attempt + 1) % 10 == 0:
+            log(
+                f"仍在等待 PCB 文档: "
+                f"{json.dumps(last_probe, ensure_ascii=False)}"
+            )
         if attempt + 1 < attempts:
             time.sleep(0.5)
     raise RuntimeError(
@@ -750,9 +782,11 @@ def main(argv: list[str] | None = None) -> int:
     source_after = source_before
 
     try:
+        log(f"准备临时工程: {layout.index_path}")
         execution_layout = copy_for_reference(
             layout, run_root, token
         )
+        log("打开 headless EDA 会话...")
         open_timeout = max(60, min(args.timeout, 180))
         opened = runner.run_windows_cli(
             cli_path,
@@ -776,6 +810,7 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError(
                 "EDA open did not return a sessionId"
             )
+        log(f"headless 会话已打开: {session_id}")
 
         wait_for_pcb_document(
             cli_path,
@@ -784,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
             args.timeout,
         )
 
+        log("通过 EasyEDA API 注入已知几何对象...")
         injection_js = run_root / "inject-reference.js"
         injection_js.write_text(
             build_injection_js(nets), encoding="utf-8"
@@ -814,6 +850,7 @@ def main(argv: list[str] | None = None) -> int:
                 "reference injection did not create the expected "
                 f"12 objects: {created}"
             )
+        log("已注入 12 个基准对象")
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"
@@ -830,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
                 cli_path,
                 session_id,
                 rules_path,
+                run_root / f"{mode}-detect.json",
                 args.timeout,
             )
             validation = validate_reference_report(
@@ -883,6 +921,7 @@ def main(argv: list[str] | None = None) -> int:
             }
     finally:
         if session_id:
+            log(f"关闭 headless 会话: {session_id}")
             try:
                 runner.run_windows_cli(
                     cli_path,
@@ -896,13 +935,16 @@ def main(argv: list[str] | None = None) -> int:
                     timeout=60,
                 )
                 session_closed = True
+                log("headless 会话已关闭")
             except Exception as error:  # noqa: BLE001
                 cleanup_errors.append(str(error))
 
         source_after = runner.source_snapshot(layout)
         if not args.keep_workspace and run_root.exists():
+            log("清理临时工程副本...")
             try:
                 shutil.rmtree(run_root)
+                log("临时工程副本已清理")
             except OSError as error:
                 cleanup_errors.append(str(error))
 
@@ -948,6 +990,7 @@ def main(argv: list[str] | None = None) -> int:
             "Reference geometry is generated only in a temporary project copy.",
             "The generated board tests detector geometry and layer rules; it is not a safety certification sample.",
             "Copper pours, arcs, POLYGON pads and special pad layer shapes are not covered by this generator.",
+            "Gap assertions allow a 0.01mm tolerance for EDA coordinate grid snapping.",
         ],
     }
 
