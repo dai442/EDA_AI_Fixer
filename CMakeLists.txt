@@ -221,6 +221,11 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_merge.py
           ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )
+add_test(
+  NAME main_pipeline_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main_pipeline_contract.py
+)
 
 add_test(
   NAME project_component_metadata

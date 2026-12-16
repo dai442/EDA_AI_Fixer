@@ -78,11 +78,14 @@ fs::path executable_directory() {
     return error ? fs::current_path() : executable.parent_path();
 }
 
-ProcessResult run_tool(const std::string& name,
-                       const std::vector<std::string>& arguments) {
-    const fs::path executable = executable_directory() / name;
+ProcessResult run_executable(const fs::path& executable,
+                             const std::vector<std::string>& arguments,
+                             int timeout_seconds = 120) {
     std::ostringstream command;
-    command << "timeout -k 10s 120s " << shell_quote(executable.string());
+    if (timeout_seconds > 0) {
+        command << "timeout -k 10s " << timeout_seconds << "s ";
+    }
+    command << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }
@@ -103,7 +106,12 @@ ProcessResult run_tool(const std::string& name,
     result.exit_code =
         WIFEXITED(status) ? WEXITSTATUS(status) : status;
 
-    const std::size_t start = result.raw.find('{');
+    std::size_t start = result.raw.rfind("\n{");
+    if (start != std::string::npos) {
+        ++start;
+    } else {
+        start = result.raw.find('{');
+    }
     const std::size_t end = result.raw.rfind('}');
     if (start != std::string::npos && end != std::string::npos &&
         end >= start) {
@@ -115,6 +123,42 @@ ProcessResult run_tool(const std::string& name,
         }
     }
     return result;
+}
+
+ProcessResult run_tool(const std::string& name,
+                       const std::vector<std::string>& arguments) {
+    return run_executable(executable_directory() / name, arguments);
+}
+
+fs::path find_repo_script(const std::string& relative) {
+    std::vector<fs::path> starts = {
+        executable_directory(),
+        fs::current_path(),
+    };
+    for (fs::path start : starts) {
+        for (int depth = 0; depth < 8; ++depth) {
+            const fs::path candidate = start / relative;
+            std::error_code error;
+            if (fs::is_regular_file(candidate, error)) {
+                return candidate;
+            }
+            const fs::path parent = start.parent_path();
+            if (parent == start || parent.empty()) {
+                break;
+            }
+            start = parent;
+        }
+    }
+    return {};
+}
+
+std::string python_executable() {
+    if (const char* value = std::getenv("EDA_FIXER_PYTHON")) {
+        if (*value != '\0') {
+            return value;
+        }
+    }
+    return "python3";
 }
 
 std::string new_run_id() {
@@ -280,14 +324,33 @@ int main(int argc, char** argv) {
     const std::string page =
         context.value.value("pageName", std::string{});
 
+    const fs::path detect_all_script =
+        find_repo_script("scripts/detect_all.py");
+    if (detect_all_script.empty()) {
+        return fail(
+            "Cannot locate scripts/detect_all.py for multi-PCB detection");
+    }
     const std::vector<std::string> document_arguments = {
+        "--project", args.project,
+        "--detect-bin", (executable_directory() / "detect").string(),
+        "--context-bin", (executable_directory() / "context").string(),
         "--session", session_id, "--project-id", project_id,
-        "--schematic", schematic, "--page", page,
+        "--schematic-name", schematic, "--page-name", page,
         "--cli", args.cli,
     };
 
     const auto detect_start = std::chrono::steady_clock::now();
-    const ProcessResult detect = run_tool("detect", document_arguments);
+    std::vector<std::string> detect_arguments;
+    detect_arguments.reserve(document_arguments.size() + 1);
+    detect_arguments.push_back(detect_all_script.string());
+    detect_arguments.insert(
+        detect_arguments.end(),
+        document_arguments.begin(),
+        document_arguments.end());
+    const ProcessResult detect = run_executable(
+        fs::path(python_executable()),
+        detect_arguments,
+        600);
     const auto detect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - detect_start)
                                .count();

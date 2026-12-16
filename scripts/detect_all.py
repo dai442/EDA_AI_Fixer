@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -44,6 +45,19 @@ def parse_json_output(text):
         except json.JSONDecodeError:
             continue
     return None
+
+
+def normalize_project_path(value):
+    text = str(value or "").strip()
+    while (
+        len(text) >= 2
+        and text[0] == text[-1]
+        and text[0] in {'"', "'"}
+    ):
+        text = text[1:-1].strip()
+    if os.name != "nt" and re.match(r"^[A-Za-z]:[\\/]", text):
+        text = "/mnt/" + text[0].lower() + text[2:].replace("\\", "/")
+    return text
 
 
 def run_json(command, timeout=300, stream_stderr=False):
@@ -91,7 +105,7 @@ def _parse_log_records(text):
 
 
 def _load_project_log_records(project_path):
-    project = Path(project_path)
+    project = Path(normalize_project_path(project_path))
     records = []
     max_size = 128 * 1024 * 1024
 
@@ -323,21 +337,51 @@ def main():
         action="store_true",
         help="Stream context/detect stderr progress to the terminal",
     )
+    parser.add_argument("--context-bin", default="")
+    parser.add_argument("--detect-bin", default="")
+    parser.add_argument("--session", default="")
+    parser.add_argument("--project-id", default="")
+    parser.add_argument("--schematic-name", default="")
+    parser.add_argument("--page-name", default="")
     args = parser.parse_args()
 
-    context_command = [CONTEXT_BIN, "--project", args.project]
-    if args.schematic:
-        context_command += ["--schematic", args.schematic]
-    if args.page:
-        context_command += ["--page", args.page]
-    context = run_json(
-        context_command,
-        timeout=180,
-        stream_stderr=args.stream_progress,
+    context_bin = (
+        Path(args.context_bin).expanduser().resolve()
+        if args.context_bin
+        else CONTEXT_BIN
     )
+    detect_bin = (
+        Path(args.detect_bin).expanduser().resolve()
+        if args.detect_bin
+        else DETECT_BIN
+    )
+    pinned_context = bool(
+        args.session
+        and args.project_id
+        and args.schematic_name
+        and args.page_name
+    )
+    if pinned_context:
+        context = {
+            "sessionId": args.session,
+            "projectId": args.project_id,
+            "schematicName": args.schematic_name,
+            "pageName": args.page_name,
+        }
+    else:
+        context_command = [str(context_bin), "--project", args.project]
+        if args.schematic:
+            context_command += ["--schematic", args.schematic]
+        if args.page:
+            context_command += ["--page", args.page]
+        context = run_json(
+            context_command,
+            timeout=180,
+            stream_stderr=args.stream_progress,
+        )
 
     detect_command = [
-        DETECT_BIN,
+        str(detect_bin),
         "--session", context["sessionId"],
         "--project-id", context["projectId"],
         "--schematic", context["schematicName"],

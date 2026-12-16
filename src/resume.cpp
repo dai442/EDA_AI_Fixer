@@ -86,11 +86,14 @@ fs::path executable_directory() {
     return error ? fs::current_path() : executable.parent_path();
 }
 
-ProcessResult run_tool(const std::string& name,
-                       const std::vector<std::string>& arguments) {
-    const fs::path executable = executable_directory() / name;
+ProcessResult run_executable(const fs::path& executable,
+                             const std::vector<std::string>& arguments,
+                             int timeout_seconds = 120) {
     std::ostringstream command;
-    command << "timeout -k 10s 120s " << shell_quote(executable.string());
+    if (timeout_seconds > 0) {
+        command << "timeout -k 10s " << timeout_seconds << "s ";
+    }
+    command << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }
@@ -128,6 +131,42 @@ ProcessResult run_tool(const std::string& name,
         }
     }
     return result;
+}
+
+ProcessResult run_tool(const std::string& name,
+                       const std::vector<std::string>& arguments) {
+    return run_executable(executable_directory() / name, arguments);
+}
+
+fs::path find_repo_script(const std::string& relative) {
+    std::vector<fs::path> starts = {
+        executable_directory(),
+        fs::current_path(),
+    };
+    for (fs::path start : starts) {
+        for (int depth = 0; depth < 8; ++depth) {
+            const fs::path candidate = start / relative;
+            std::error_code error;
+            if (fs::is_regular_file(candidate, error)) {
+                return candidate;
+            }
+            const fs::path parent = start.parent_path();
+            if (parent == start || parent.empty()) {
+                break;
+            }
+            start = parent;
+        }
+    }
+    return {};
+}
+
+std::string python_executable() {
+    if (const char* value = std::getenv("EDA_FIXER_PYTHON")) {
+        if (*value != '\0') {
+            return value;
+        }
+    }
+    return "python3";
 }
 
 bool write_json(const fs::path& path, const json& value) {
@@ -437,16 +476,29 @@ int main(int argc, char** argv) {
         const int next_round = current_round + 1;
         const std::string round_prefix =
             "round-" + std::to_string(next_round);
-        const std::vector<std::string> document_arguments = {
+        const fs::path detect_all_script =
+            find_repo_script("scripts/detect_all.py");
+        if (detect_all_script.empty()) {
+            return fail(
+                "Cannot locate scripts/detect_all.py for multi-PCB detection");
+        }
+        const std::vector<std::string> detect_arguments = {
+            detect_all_script.string(),
+            "--project", state.value("projectRoot", std::string{}),
+            "--detect-bin", (executable_directory() / "detect").string(),
+            "--context-bin", (executable_directory() / "context").string(),
             "--session", state.value("sessionId", std::string{}),
             "--project-id", state.value("projectId", std::string{}),
-            "--schematic", state.value("schematicName", std::string{}),
-            "--page", state.value("pageName", std::string{}),
+            "--schematic-name", state.value("schematicName", std::string{}),
+            "--page-name", state.value("pageName", std::string{}),
             "--cli", args.cli,
         };
 
         const ProcessResult next_detect =
-            run_tool("detect", document_arguments);
+            run_executable(
+                fs::path(python_executable()),
+                detect_arguments,
+                600);
         if (next_detect.exit_code == 0 && next_detect.value.is_object() &&
             next_detect.value.value("ok", false)) {
             const std::string detect_artifact =
