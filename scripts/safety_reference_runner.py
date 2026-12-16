@@ -929,6 +929,171 @@ def run_detection(
     return payload
 
 
+def select_visual_issue(detection: dict[str, Any]) -> dict[str, Any] | None:
+    candidates = []
+    for issue in detection.get("issues", []):
+        if not isinstance(issue, dict):
+            continue
+        if issue.get("code") != "HIGH_LOW_VOLTAGE_CLEARANCE":
+            continue
+        evidence = issue.get("evidence")
+        if not isinstance(evidence, dict):
+            continue
+        if not isinstance(evidence.get("highVoltageObject"), dict) or not isinstance(
+            evidence.get("lowVoltageObject"), dict
+        ):
+            continue
+        try:
+            gap = float(evidence.get("copperEdgeGapMm"))
+        except (TypeError, ValueError):
+            gap = float("inf")
+        candidates.append((
+            gap,
+            0 if evidence.get("copperOverlap") else 1,
+            str(issue.get("issueId") or ""),
+            issue,
+        ))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    return candidates[0][3]
+
+
+def resolve_capture_context(
+    execution_layout: Any,
+    cli_path: str,
+    session_id: str,
+    timeout: int,
+) -> dict[str, Any]:
+    context_bin = ROOT / "build" / "context"
+    if not context_bin.is_file():
+        raise RuntimeError(f"context binary is missing: {context_bin}")
+    command = [
+        str(context_bin),
+        "--project",
+        str(execution_layout.index_path),
+        "--schematic",
+        execution_layout.schematic_name,
+        "--page",
+        execution_layout.page_name,
+    ]
+    env = os.environ.copy()
+    env["EDA_CLI"] = cli_path
+    env["EDA_FIXER_SESSION_ID"] = session_id
+    completed = subprocess.run(
+        command,
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=max(30, min(timeout, 180)),
+    )
+    payload = runner.parse_json_output(completed.stdout)
+    if completed.returncode != 0 or not isinstance(payload, dict):
+        raise RuntimeError(
+            "failed to resolve visual capture context\n"
+            f"stdout:\n{completed.stdout[-2000:]}\n"
+            f"stderr:\n{completed.stderr[-2000:]}"
+        )
+    return payload
+
+
+def capture_safety_visual(
+    detection: dict[str, Any],
+    context_data: dict[str, Any],
+    issue_path: Path,
+    output_path: Path,
+    cli_path: str,
+    timeout: int,
+) -> dict[str, Any]:
+    visual_bin = ROOT / "build" / "visual_capture"
+    if not visual_bin.is_file():
+        raise RuntimeError(f"visual_capture binary is missing: {visual_bin}")
+    issue = select_visual_issue(detection)
+    if issue is None:
+        return {
+            "captured": False,
+            "reason": "no high-low-voltage clearance issue with visual evidence",
+        }
+    issue_path.parent.mkdir(parents=True, exist_ok=True)
+    issue_path.write_text(
+        json.dumps(issue, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.exists():
+        output_path.unlink()
+    command = [
+        str(visual_bin),
+        "--session",
+        str(context_data.get("sessionId") or ""),
+        "--project-id",
+        str(context_data.get("projectId") or ""),
+        "--schematic",
+        str(context_data.get("schematicName") or ""),
+        "--page",
+        str(context_data.get("pageName") or ""),
+        "--issue-file",
+        str(issue_path),
+        "--output",
+        str(output_path),
+        "--cli",
+        cli_path,
+    ]
+    detection_pcb = detection.get("pcb")
+    if not isinstance(detection_pcb, dict):
+        detection_pcb = {}
+    pcb_name = str(
+        issue.get("pcbName")
+        or detection_pcb.get("pcbName", "")
+        or ""
+    ).strip()
+    if pcb_name:
+        command.extend(["--pcb-name", pcb_name])
+    completed = subprocess.run(
+        command,
+        cwd=str(ROOT),
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=max(30, min(timeout, 180)),
+    )
+    payload = runner.parse_json_output(completed.stdout)
+    if (
+        completed.returncode != 0
+        or not isinstance(payload, dict)
+        or not output_path.is_file()
+    ):
+        raise RuntimeError(
+            "visual evidence capture failed\n"
+            f"stdout:\n{completed.stdout[-2000:]}\n"
+            f"stderr:\n{completed.stderr[-2000:]}"
+        )
+    evidence = issue.get("evidence") or {}
+    return {
+        "captured": True,
+        "imagePath": str(output_path),
+        "imageFile": output_path.name,
+        "byteCount": output_path.stat().st_size,
+        "issueId": issue.get("issueId", ""),
+        "fingerprint": issue.get("fingerprint", ""),
+        "pcbName": pcb_name,
+        "highVoltageNet": evidence.get("highVoltageNet", ""),
+        "lowVoltageNet": evidence.get("lowVoltageNet", ""),
+        "copperEdgeGapMm": evidence.get("copperEdgeGapMm"),
+        "requiredClearanceMm": evidence.get("requiredClearanceMm"),
+        "copperOverlap": bool(evidence.get("copperOverlap")),
+        "annotationMode": payload.get("annotationMode", ""),
+        "annotation": payload.get("annotation"),
+        "capture": payload,
+    }
+
+
 def wait_for_pcb_document(
     cli_path: str,
     session_id: str,
@@ -1071,6 +1236,35 @@ def render_markdown(report: dict[str, Any]) -> str:
             ])
             + " |"
         )
+    visual_section = report.get("visualEvidence")
+    if isinstance(visual_section, dict):
+        visual_items = visual_section.get("items")
+        if isinstance(visual_items, dict) and visual_items:
+            lines.extend(["", "## 视觉证据", ""])
+            for mode in ("projected", "same-layer"):
+                item = visual_items.get(mode)
+                if not isinstance(item, dict):
+                    continue
+                if not item.get("captured"):
+                    lines.append(
+                        f"- `{mode}`：未生成截图"
+                        f"（{item.get('reason', 'unknown reason')}）。"
+                    )
+                    continue
+                image_file = str(item.get("imageFile") or "")
+                lines.extend([
+                    f"### {mode}",
+                    "",
+                    f"![{mode} 强电弱电安全证据]({image_file})",
+                    "",
+                    f"- 强电网络：`{item.get('highVoltageNet', '')}`",
+                    f"- 弱电网络：`{item.get('lowVoltageNet', '')}`",
+                    f"- 铜边间距：`{item.get('copperEdgeGapMm')} mm`",
+                    f"- 要求间距：`{item.get('requiredClearanceMm')} mm`",
+                    f"- 是否重叠：`{item.get('copperOverlap')}`",
+                    f"- 标注模式：`{item.get('annotationMode', '')}`",
+                    "",
+                ])
     lines.extend(["", "## 失败项", ""])
     failures = [
         failure
@@ -1128,6 +1322,11 @@ def parse_arguments(
     )
     parser.add_argument("--keep-workspace", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--visual-evidence",
+        action="store_true",
+        help="Capture annotated high/low-voltage evidence screenshots",
+    )
     return parser.parse_args(argv)
 
 
@@ -1187,6 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
     session_closed = False
     injection: dict[str, Any] = {}
     mode_results: dict[str, Any] = {}
+    visual_evidence: dict[str, Any] = {}
     source_after = source_before
 
     try:
@@ -1340,6 +1540,37 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 "detection": detection,
             }
+
+        if args.visual_evidence:
+            log("生成真实强电/弱电安全证据截图...")
+            capture_context = resolve_capture_context(
+                execution_layout,
+                cli_path,
+                session_id,
+                args.timeout,
+            )
+            for mode in ("projected", "same-layer"):
+                detection = mode_results[mode]["detection"]
+                visual = capture_safety_visual(
+                    detection,
+                    capture_context,
+                    run_root / f"visual-issue-{mode}.json",
+                    output_dir / f"safety-evidence-{mode}.png",
+                    cli_path,
+                    args.timeout,
+                )
+                visual_evidence[mode] = visual
+                mode_results[mode]["visualEvidence"] = visual
+                if visual.get("captured"):
+                    log(
+                        f"{mode} 安全证据图已生成: "
+                        f"{visual.get('imageFile')}"
+                    )
+                else:
+                    log(
+                        f"{mode} 未生成安全证据图: "
+                        f"{visual.get('reason', 'unknown')}"
+                    )
     finally:
         if session_id:
             log(f"关闭 headless 会话: {session_id}")
@@ -1374,6 +1605,15 @@ def main(argv: list[str] | None = None) -> int:
         set(mode_results) == {"projected", "same-layer"}
         and all(item["passed"] for item in mode_results.values())
     )
+    visual_requested = bool(args.visual_evidence)
+    visual_captured = (
+        visual_requested
+        and set(visual_evidence) == {"projected", "same-layer"}
+        and all(
+            bool(item.get("captured"))
+            for item in visual_evidence.values()
+        )
+    )
     report = {
         "schemaVersion": SCHEMA_VERSION,
         "generatedAtUnix": int(time.time()),
@@ -1389,15 +1629,22 @@ def main(argv: list[str] | None = None) -> int:
             "injection": injection,
         },
         "modes": mode_results,
+        "visualEvidence": {
+            "requested": visual_requested,
+            "captured": visual_captured,
+            "items": visual_evidence,
+        },
         "summary": {
             "passed": (
                 modes_passed
+                and (not visual_requested or visual_captured)
                 and source_unchanged
                 and session_closed
                 and not cleanup_errors
             ),
             "sourceUnchanged": source_unchanged,
             "sessionClosed": session_closed,
+            "visualEvidenceCaptured": visual_captured,
         },
         "cleanup": {
             "errors": cleanup_errors,
@@ -1412,6 +1659,7 @@ def main(argv: list[str] | None = None) -> int:
             "The generated board tests detector geometry and layer rules; it is not a safety certification sample.",
             "POLYGON pads, special pad layer shapes, standalone NGON creation, and unmapped internal-plane pours are not covered by this generator.",
             "Gap assertions allow a 0.01mm tolerance for EDA coordinate grid snapping.",
+            "Visual evidence is an annotated rendered-area screenshot, not a certification drawing.",
         ],
     }
 
@@ -1436,6 +1684,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             for mode, item in mode_results.items()
         },
+        "visualEvidence": report["visualEvidence"],
         "reportJson": str(json_path),
         "reportMarkdown": str(md_path),
     }

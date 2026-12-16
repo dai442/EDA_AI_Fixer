@@ -802,6 +802,7 @@ export EDA_RULES_FILE='/path/to/rules.json'
 - 板框内真实创建并重建的低电覆铜；
 - 固定网络对聚合、最危险间距、重叠对象对和跨层跳过数量。
 - 间距断言保留 `0.01mm` 容差，以适应 EDA 对注入坐标的网格吸附。
+- 增加 `--visual-evidence` 后，会在关闭会话前选出最危险的强电/弱电问题，调用 `visual_capture` 生成红蓝对象高亮、间距标尺和“禁止打样”横幅的真实 EDA 截图。
 
 当前安装版 EasyEDA Pro 的 `pcb_PrimitivePad.create` 无法创建独立 `NGON` 焊盘，会在 API 内部报错；自动基准板因此暂不注入 `NGON` 实体。对已有 `NGON` 焊盘的检测由 `safety_clearance` 单元测试覆盖。
 
@@ -818,6 +819,7 @@ python3 scripts/safety_reference_runner.py \
 ```bash
 python3 -u scripts/safety_reference_runner.py \
   '/path/to/project.epro2' \
+  --visual-evidence \
   --timeout 300
 ```
 
@@ -826,6 +828,8 @@ python3 -u scripts/safety_reference_runner.py \
 ```text
 build/safety-reference-report/safety-reference-report.json
 build/safety-reference-report/safety-reference-report.md
+build/safety-reference-report/safety-evidence-projected.png
+build/safety-reference-report/safety-evidence-same-layer.png
 ```
 
 ### Web 只读检测

@@ -186,6 +186,89 @@ detect_all_source = (root / "scripts/detect_all.py").read_text(
     encoding="utf-8"
 )
 assert "--stream-progress" in detect_all_source
+assert "select_visual_issue" in script.read_text(encoding="utf-8")
+assert "capture_safety_visual" in script.read_text(encoding="utf-8")
+assert "resolve_capture_context" in script.read_text(encoding="utf-8")
+assert "visual_capture" in script.read_text(encoding="utf-8")
+assert "--visual-evidence" in script.read_text(encoding="utf-8")
+
+visual_issue = module.select_visual_issue({
+    "issues": [
+        {
+            "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
+            "issueId": "far",
+            "evidence": {
+                "highVoltageObject": {},
+                "lowVoltageObject": {},
+                "copperEdgeGapMm": 1.0,
+            },
+        },
+        {
+            "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
+            "issueId": "danger",
+            "evidence": {
+                "highVoltageObject": {},
+                "lowVoltageObject": {},
+                "copperEdgeGapMm": 0.2,
+                "copperOverlap": True,
+            },
+        },
+    ],
+})
+assert visual_issue["issueId"] == "danger"
+assert module.select_visual_issue({"issues": []}) is None
+assert module.parse_arguments([
+    "project.eprj3", "--visual-evidence",
+]).visual_evidence is True
+
+visual_report = {
+    "generatedAtUnix": 1,
+    "project": {"sourcePath": "project.eprj3"},
+    "summary": {
+        "sourceUnchanged": True,
+        "sessionClosed": True,
+        "passed": True,
+    },
+    "modes": {
+        "projected": {
+            "passed": True,
+            "observed": {
+                "violatingPairs": 1,
+                "layerSkippedPairs": 0,
+                "groupCount": 1,
+                "overlappingPairs": 0,
+            },
+            "failures": [],
+        },
+        "same-layer": {
+            "passed": True,
+            "observed": {
+                "violatingPairs": 1,
+                "layerSkippedPairs": 0,
+                "groupCount": 1,
+                "overlappingPairs": 0,
+            },
+            "failures": [],
+        },
+    },
+    "visualEvidence": {
+        "items": {
+            "projected": {
+                "captured": True,
+                "imageFile": "safety-evidence-projected.png",
+                "highVoltageNet": "HIGH",
+                "lowVoltageNet": "LOW",
+                "copperEdgeGapMm": 0.2,
+                "requiredClearanceMm": 2.54,
+                "copperOverlap": False,
+                "annotationMode": "safety-copper-pair",
+            },
+        },
+    },
+}
+rendered = module.render_markdown(visual_report)
+assert "## 视觉证据" in rendered
+assert "![projected 强电弱电安全证据](safety-evidence-projected.png)" in rendered
 
 projected = module.expected_contract("projected", nets)
 same_layer = module.expected_contract("same-layer", nets)
