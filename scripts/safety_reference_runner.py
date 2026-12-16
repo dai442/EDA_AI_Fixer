@@ -84,8 +84,17 @@ const asList = result => Array.isArray(result)
   : (result && Array.isArray(result.value) ? result.value : []);
 
 const pcbResult = await eda.dmt_Pcb.getAllPcbsInfo();
-const pcbs = asList(pcbResult).filter(item => item.parentBoardName);
-if (!pcbs.length) throw new Error("No PCB document found");
+const allPcbs = asList(pcbResult);
+const boardPcbs = allPcbs.filter(
+  item => item && item.parentBoardName
+);
+const pcbs = boardPcbs.length ? boardPcbs : allPcbs;
+if (!pcbs.length) {{
+  throw new Error(
+    "No PCB document found; getAllPcbsInfo=" +
+    JSON.stringify(pcbResult)
+  );
+}}
 const pcb = pcbs[0];
 const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
 if (!tabId || !(await eda.dmt_EditorControl.waitForDocumentReady(tabId))) {{
@@ -502,6 +511,74 @@ def run_detection(
     return payload
 
 
+def wait_for_pcb_document(
+    cli_path: str,
+    session_id: str,
+    run_root: Path,
+    timeout: int,
+) -> dict[str, Any]:
+    probe_path = run_root / "probe-pcb-ready.js"
+    probe_path.write_text(
+        """
+const asList = result => Array.isArray(result)
+  ? result
+  : (result && Array.isArray(result.value) ? result.value : []);
+let schematics = [];
+try {
+  schematics = asList(await eda.dmt_Schematic.getAllSchematicsInfo());
+} catch (error) {}
+const pcbResult = await eda.dmt_Pcb.getAllPcbsInfo();
+const pcbs = asList(pcbResult);
+return {
+  schematicCount: schematics.length,
+  pcbCount: pcbs.length,
+  parentPcbCount: pcbs.filter(
+    item => item && item.parentBoardName
+  ).length,
+  pcbNames: pcbs.slice(0, 4).map(
+    item => String(item && (item.name || item.title) || "")
+  )
+};
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    attempts = max(20, min(120, int(timeout / 5)))
+    last_probe: dict[str, Any] = {}
+    last_error = ""
+    for attempt in range(attempts):
+        try:
+            response = runner.run_windows_cli(
+                cli_path,
+                [
+                    "invoke",
+                    "--session",
+                    session_id,
+                    "--timeout",
+                    "30000",
+                    "--code-file",
+                    runner.to_windows_path(probe_path),
+                ],
+                timeout=45,
+            )
+        except Exception as error:  # noqa: BLE001
+            last_error = str(error)
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+            continue
+        value = response.get("value")
+        if isinstance(value, dict):
+            last_probe = value
+            if int(value.get("pcbCount") or 0) > 0:
+                return value
+        if attempt + 1 < attempts:
+            time.sleep(0.5)
+    raise RuntimeError(
+        "EDA session did not load any PCB document: "
+        + json.dumps(last_probe, ensure_ascii=False)
+        + (f"; last error: {last_error}" if last_error else "")
+    )
+
+
 def copy_for_reference(
     layout: runner.ProjectLayout,
     run_root: Path,
@@ -699,6 +776,13 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError(
                 "EDA open did not return a sessionId"
             )
+
+        wait_for_pcb_document(
+            cli_path,
+            session_id,
+            run_root,
+            args.timeout,
+        )
 
         injection_js = run_root / "inject-reference.js"
         injection_js.write_text(
