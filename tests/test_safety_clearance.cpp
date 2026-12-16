@@ -1,0 +1,325 @@
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+#include "safety_clearance.hpp"
+
+using json = nlohmann::json;
+using eda_fixer::ClearanceCopperObject;
+using eda_fixer::HighLowVoltageConfig;
+using eda_fixer::VoltageDomain;
+
+namespace {
+
+bool nearly_equal(double left, double right,
+                  double tolerance = 1e-6) {
+    return std::abs(left - right) <= tolerance;
+}
+
+ClearanceCopperObject track(
+    const std::string& id, const std::string& net,
+    double start_x, double start_y,
+    double end_x, double end_y, double width) {
+    ClearanceCopperObject object;
+    object.kind = "Track";
+    object.primitive_id = id;
+    object.net = net;
+    object.layer = "1";
+    object.x_mil = start_x;
+    object.y_mil = start_y;
+    object.x2_mil = end_x;
+    object.y2_mil = end_y;
+    object.width_mil = width;
+    object.height_mil = width;
+    return object;
+}
+
+ClearanceCopperObject via(
+    const std::string& id, const std::string& net,
+    double x, double y, double diameter) {
+    ClearanceCopperObject object;
+    object.kind = "Via";
+    object.primitive_id = id;
+    object.net = net;
+    object.layer = "multi-layer";
+    object.x_mil = x;
+    object.y_mil = y;
+    object.width_mil = diameter;
+    object.height_mil = diameter;
+    return object;
+}
+
+ClearanceCopperObject pad(
+    const std::string& id, const std::string& net,
+    const std::string& shape, double x, double y,
+    double width, double height, double rotation_deg = 0.0,
+    const std::string& designator = {},
+    const std::string& component_name = {}) {
+    ClearanceCopperObject object;
+    object.kind = "Pad";
+    object.primitive_id = id;
+    object.net = net;
+    object.layer = "1";
+    object.designator = designator;
+    object.component_name = component_name;
+    object.pad_number = "1";
+    object.pad_shape = shape;
+    object.x_mil = x;
+    object.y_mil = y;
+    object.width_mil = width;
+    object.height_mil = height;
+    object.rotation_deg = rotation_deg;
+    return object;
+}
+
+int fail(const std::string& message) {
+    std::cerr << message << '\n';
+    return 1;
+}
+
+}  // namespace
+
+int main() {
+    HighLowVoltageConfig defaults;
+    if (!defaults.enabled ||
+        !nearly_equal(defaults.clearance_mm, 2.54)) {
+        return fail("unexpected safety defaults");
+    }
+    if (eda_fixer::classify_voltage_domain(
+            defaults, "220V_L") != VoltageDomain::High ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "AC_N") != VoltageDomain::High ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "HV_GND") != VoltageDomain::High ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "3V3") != VoltageDomain::Low ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "+5V") != VoltageDomain::Low ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "SDA") != VoltageDomain::Low ||
+        eda_fixer::classify_voltage_domain(
+            defaults, "25V") != VoltageDomain::None) {
+        return fail("network classification mismatch");
+    }
+    if (!eda_fixer::wildcard_match_ci("hv*", "HVDC") ||
+        eda_fixer::wildcard_match_ci("5V", "25V")) {
+        return fail("wildcard matching mismatch");
+    }
+
+    const json custom_rules = {
+        {"highLowVoltage",
+         {
+             {"enabled", true},
+             {"clearanceMm", 1.2},
+             {"highVoltageNetPatterns", {"PRI*"}},
+             {"lowVoltageNetPatterns", {"SEC*"}},
+             {"excludedDesignatorPatterns", {"OK*"}},
+             {"excludedComponentPatterns", {"*transformer*"}},
+         }},
+    };
+    const HighLowVoltageConfig custom =
+        eda_fixer::parse_high_low_voltage_config(custom_rules);
+    if (!nearly_equal(custom.clearance_mm, 1.2) ||
+        eda_fixer::classify_voltage_domain(
+            custom, "PRI_L") != VoltageDomain::High ||
+        eda_fixer::classify_voltage_domain(
+            custom, "SEC_5V") != VoltageDomain::Low) {
+        return fail("custom safety configuration mismatch");
+    }
+    bool rejected = false;
+    try {
+        eda_fixer::parse_high_low_voltage_config({
+            {"highLowVoltage", {{"clearanceMm", 0.0}}},
+        });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        return fail("invalid clearance threshold was accepted");
+    }
+
+    const double one_mm_mil = 1.0 / 0.0254;
+    const double edge_offsets = 10.0 + one_mm_mil;
+    const ClearanceCopperObject high_track =
+        track("h1", "220V", 0.0, 0.0, 1000.0, 0.0, 10.0);
+    const ClearanceCopperObject low_track =
+        track("l1", "3V3", 0.0, edge_offsets,
+              1000.0, edge_offsets, 10.0);
+    const auto one_mm =
+        eda_fixer::measure_copper_clearance(
+            high_track, low_track);
+    if (!nearly_equal(one_mm.edge_gap_mm, 1.0) ||
+        one_mm.overlap ||
+        one_mm.measurement_quality != "exact-2d-copper-edge") {
+        return fail("parallel track clearance mismatch");
+    }
+
+    auto evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_track, low_track});
+    if (evaluation.findings.size() != 1 ||
+        evaluation.high_object_count != 1 ||
+        evaluation.low_object_count != 1) {
+        return fail("one-millimetre track pair was not detected");
+    }
+
+    ClearanceCopperObject safe_low_track = low_track;
+    safe_low_track.y_mil =
+        10.0 + 2.6 / 0.0254;
+    safe_low_track.y2_mil = safe_low_track.y_mil;
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_track, safe_low_track});
+    if (!evaluation.findings.empty()) {
+        return fail("2.6mm track spacing should pass 2.54mm");
+    }
+
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults,
+            {high_track,
+             track("l2", "220V", 0.0, 0.0, 1000.0, 0.0, 10.0)});
+    if (!evaluation.findings.empty() ||
+        evaluation.low_object_count != 0) {
+        return fail("same-net track pair should be ignored");
+    }
+
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults,
+            {high_track,
+             track("h2", "HV_B", 0.0, edge_offsets,
+                   1000.0, edge_offsets, 10.0)});
+    if (!evaluation.findings.empty()) {
+        return fail("two high-voltage nets should not be compared");
+    }
+
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults,
+            {track("l3", "3V3", 0.0, 0.0,
+                   1000.0, 0.0, 10.0),
+             track("l4", "5V", 0.0, edge_offsets,
+                   1000.0, edge_offsets, 10.0)});
+    if (!evaluation.findings.empty() ||
+        evaluation.high_object_count != 0 ||
+        evaluation.low_object_count != 2) {
+        return fail("two low-voltage nets should not be compared");
+    }
+
+    ClearanceCopperObject overlapping_low = low_track;
+    overlapping_low.y_mil = 0.0;
+    const auto overlap =
+        eda_fixer::measure_copper_clearance(
+            high_track, overlapping_low);
+    if (!overlap.overlap || overlap.edge_gap_mm != 0.0) {
+        return fail("copper overlap was not reported");
+    }
+
+    const ClearanceCopperObject high_via =
+        via("hv1", "220V", 0.0, 0.0, 20.0);
+    const ClearanceCopperObject low_track_from_via =
+        track("lv1", "5V", 0.0, 15.0 + one_mm_mil,
+              500.0, 15.0 + one_mm_mil, 10.0);
+    const auto via_gap =
+        eda_fixer::measure_copper_clearance(
+            high_via, low_track_from_via);
+    if (!nearly_equal(via_gap.edge_gap_mm, 1.0) ||
+        via_gap.geometry_quality_a != "exact-via-circle" ||
+        via_gap.geometry_quality_b != "exact-track-capsule") {
+        return fail("via-to-track copper edge clearance mismatch");
+    }
+
+    const ClearanceCopperObject high_rect =
+        pad("hp1", "220V", "RECT", 0.0, 0.0,
+            20.0, 20.0);
+    const ClearanceCopperObject low_rect =
+        pad("lp1", "3V3", "RECT", 20.0 + one_mm_mil, 0.0,
+            20.0, 20.0);
+    const auto rect_gap =
+        eda_fixer::measure_copper_clearance(
+            high_rect, low_rect);
+    if (!nearly_equal(rect_gap.edge_gap_mm, 1.0) ||
+        rect_gap.geometry_quality_a !=
+            "exact-oriented-pad-rect") {
+        return fail("oriented rectangular pad clearance mismatch");
+    }
+
+    ClearanceCopperObject rotated_rect = low_rect;
+    rotated_rect.rotation_deg = 45.0;
+    const auto rotated_gap =
+        eda_fixer::measure_copper_clearance(
+            high_rect, rotated_rect);
+    if (rotated_gap.edge_gap_mm >= rect_gap.edge_gap_mm) {
+        return fail("pad rotation did not affect clearance");
+    }
+
+    const ClearanceCopperObject high_oval =
+        pad("ho1", "220V", "OVAL", 0.0, 0.0,
+            40.0, 20.0);
+    const ClearanceCopperObject low_oval =
+        pad("lo1", "3V3", "OVAL", 40.0 + one_mm_mil, 0.0,
+            40.0, 20.0);
+    const auto oval_gap =
+        eda_fixer::measure_copper_clearance(
+            high_oval, low_oval);
+    if (!nearly_equal(oval_gap.edge_gap_mm, 1.0) ||
+        oval_gap.geometry_quality_a != "exact-pad-obround") {
+        return fail("obround pad clearance mismatch");
+    }
+
+    const ClearanceCopperObject high_ellipse =
+        pad("he1", "220V", "ELLIPSE", 0.0, 0.0,
+            40.0, 20.0);
+    const ClearanceCopperObject low_ellipse =
+        pad("le1", "3V3", "ELLIPSE", 40.0 + one_mm_mil, 0.0,
+            40.0, 20.0);
+    const auto ellipse_gap =
+        eda_fixer::measure_copper_clearance(
+            high_ellipse, low_ellipse);
+    if (!(ellipse_gap.edge_gap_mm <= 1.0 + 1e-6) ||
+        ellipse_gap.measurement_quality !=
+            "conservative-2d-copper-edge") {
+        return fail("ellipse approximation was not conservative");
+    }
+
+    HighLowVoltageConfig half_mm = defaults;
+    half_mm.clearance_mm = 0.5;
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            half_mm, {high_track, low_track});
+    if (!evaluation.findings.empty()) {
+        return fail("configured threshold change was ignored");
+    }
+
+    HighLowVoltageConfig excluded = defaults;
+    excluded.excluded_designator_patterns = {"OK*"};
+    excluded.excluded_component_patterns = {"*optocoupler*"};
+    const ClearanceCopperObject isolated_pad =
+        pad("op1", "3V3", "RECT", 20.0 + one_mm_mil, 0.0,
+            20.0, 20.0, 0.0, "OK1", "AC Optocoupler");
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            excluded, {high_rect, isolated_pad});
+    if (!evaluation.findings.empty() ||
+        evaluation.excluded_object_count != 1) {
+        return fail("excluded isolation component was not skipped");
+    }
+
+    const ClearanceCopperObject unsupported =
+        pad("bad1", "3V3", "CUSTOM_HEX", 20.0 + one_mm_mil,
+            0.0, 20.0, 20.0);
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_rect, unsupported});
+    if (!evaluation.findings.empty() ||
+        evaluation.unsupported_object_count != 1) {
+        return fail("unsupported pad shape was not diagnosed");
+    }
+
+    std::cout << "safety clearance tests passed\n";
+    return 0;
+}

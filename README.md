@@ -40,6 +40,7 @@ tools execute only policy-approved changes and verify the result.
 | 多轮推进 | 执行后自动检测/规划下一轮，自动动作可连续执行，上限 3 轮 |
 | 工程读取 | 查询元件、属性、引脚和原理图图页 |
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
+| 强电/弱电安全间距 | 可配置强电/弱电网络规则，按铜边计算走线、焊盘和过孔间距；低于阈值时报告 `Refuse` 并禁止打样 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
@@ -70,7 +71,7 @@ tools execute only policy-approved changes and verify the result.
 | Auto | 重复/未分配位号等可证明唯一的机械问题 |
 | Confirm | 悬空引脚、悬空导线、缺失或无法推断的元件属性 |
 | Suggest | 缺失去耦电容、孤立器件 |
-| Refuse | 未知问题、动作不在白名单或无法证明唯一安全结果 |
+| Refuse | 强电/弱电安全间距不足、未知问题、动作不在白名单或无法证明唯一安全结果 |
 
 默认流程只检测和规划。执行电气修改必须先生成审批记录，再使用 `--apply`。
 
@@ -626,6 +627,9 @@ MIT
 - 电源引脚附近的有效去耦电容。
 - 不同网络 Via 铜边间距。
 - Via 与不同网络实际覆铜的间距。
+- 强电与弱电网络的走线、焊盘、过孔铜边二维投影间距；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”。
+- 强电/弱电网络模式可通过 `rules.json` 配置；光耦、变压器、继电器、Y 电容、连接器等隔离器件可按位号或器件名排除。
+- 铜边几何按对象形状计算：走线为带宽度的线段，过孔为圆，矩形焊盘和长圆（`OVAL`）焊盘按精确形状计算，椭圆（`ELLIPSE`）焊盘使用外接 24 边形保守近似，`NGON` 焊盘按圆假设并降低置信度。
 - 铜到板框边缘距离。
 - 小于 `0.15mm` 的极细走线。
 - 盘中孔等可能增加制造成本的工艺。
@@ -658,6 +662,48 @@ export EDA_VIA_CLEARANCE_MM=0.2
 
 ```
 
+### 强电/弱电安全间距规则
+
+将示例配置复制到工程工作目录：
+
+```bash
+cp rules.example.json rules.json
+```
+
+`rules.json` 中的配置示例：
+
+```json
+{
+  "highLowVoltage": {
+    "enabled": true,
+    "clearanceMm": 2.54,
+    "highVoltageNetPatterns": [
+      "*220V*", "AC_L*", "AC_N*", "L_IN*", "*_L_IN",
+      "HV*", "*_HV", "*HIGH_VOLTAGE*"
+    ],
+    "lowVoltageNetPatterns": [
+      "3V3", "+3V3", "*_3V3", "5V", "+5V", "*_5V",
+      "VCC*", "VDD*", "*GND*", "SDA*", "TX*", "RX*"
+    ],
+    "excludedDesignatorPatterns": ["OK*", "OPTO*", "T1", "Y*"],
+    "excludedComponentPatterns": [
+      "*optocoupler*", "*transformer*", "*relay*"
+    ]
+  }
+}
+```
+
+规则说明：
+
+- 网络模式和排除模式均不区分大小写，按完整字符串匹配，支持 `*` 和 `?`；例如 `5V` 不会匹配 `25V`。
+- 同一网络若同时匹配强电和弱电规则，强电规则优先，避免把高压侧地误判为弱电地。
+- 未配置 `highLowVoltage` 时默认启用 `2.54mm` 阈值；设置 `"enabled": false` 可关闭该规则。
+- `clearanceMm` 必须大于 `0` 且不超过 `100`，默认 `2.54`。
+- `excludedDesignatorPatterns` 按焊盘所属元件位号排除；`excludedComponentPatterns` 按器件名称排除。连接器等跨隔离边界器件建议只排除确认属于隔离边界的特定位号，避免掩盖真实违规。
+- v1 覆盖走线、焊盘和过孔，并按全层二维投影计算，证据中 `layerAware=false`、`prototypeAllowed=false`。
+- 覆铜 polygon 暂未纳入强电/弱电间距计算，报告会明确标记 `highLowVoltagePourCheck=skipped`。
+- 该规则计算的是铜边间距/二维电气间隙，不等同于认证级 creepage 或安规认证结论；最终量产前仍需按适用标准人工复核。
+
 ### Web 只读检测
 
 Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect`，不创建快照、不修改工程，适用于 `.eprj3`、`.epro2` 等工程检查。
@@ -669,6 +715,7 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 - 只有存在单一闭合板框时才执行铜到板边检查。
 - 多个独立 Layer 11 轮廓暂不自动合并，页面会明确标记板边检查已跳过。
 - 盲埋孔与铜层的重叠关系暂时需要人工确认。
+- 强电/弱电间距 v1 不包含覆铜 polygon，也不做三维层叠、板材 CTI 或认证级 creepage 计算。
 
 ## 自动化测试
 
@@ -678,8 +725,9 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 ctest --test-dir build --output-on-failure
 ```
 
-当前测试覆盖策略门禁、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
+当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
+- `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转焊盘/椭圆焊盘距离、隔离器件排除和配置校验；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；

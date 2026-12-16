@@ -16,6 +16,7 @@ int main() {
         {"POWER_NET_UNSOURCED", eda_fixer::RiskLevel::Suggest, false, true},
         {"PIN_NO_NET_NO_NC", eda_fixer::RiskLevel::Confirm, false, true},
         {"PULL_DIRECTION_CONFLICT", eda_fixer::RiskLevel::Suggest, false, true},
+        {"HIGH_LOW_VOLTAGE_CLEARANCE", eda_fixer::RiskLevel::Refuse, false, true},
         {"VIA_CLEARANCE_CONFLICT", eda_fixer::RiskLevel::Refuse, false, true},
         {"VIA_PLANE_CLEARANCE_CONFLICT", eda_fixer::RiskLevel::Refuse, false, true},
         {"COPPER_BOARD_EDGE_CLEARANCE", eda_fixer::RiskLevel::Suggest, false, true},

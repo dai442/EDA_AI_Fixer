@@ -48,6 +48,7 @@ add_executable(
   src/eda_api.cpp
   src/policy.cpp
   src/rules_config.cpp
+  src/safety_clearance.cpp
   src/device_semantics.cpp
   src/diff_pair_semantics.cpp
 )
@@ -156,6 +157,17 @@ add_executable(test_policy tests/test_policy.cpp src/policy.cpp)
 target_include_directories(test_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_test(NAME policy_gate COMMAND test_policy)
+
+add_executable(
+  test_safety_clearance
+  tests/test_safety_clearance.cpp
+  src/safety_clearance.cpp
+)
+target_include_directories(
+  test_safety_clearance
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+add_test(NAME safety_clearance COMMAND test_safety_clearance)
 add_test(
   NAME plan_net_impact
   COMMAND ${Python3_EXECUTABLE}

@@ -574,6 +574,7 @@ Object.assign(codeLabels, {
   PULL_DIRECTION_CONFLICT: "上拉与下拉配置冲突",
   VIA_CLEARANCE_CONFLICT: "不同网络过孔间距不足",
   VIA_PLANE_CLEARANCE_CONFLICT: "过孔与覆铜间距不足",
+  HIGH_LOW_VOLTAGE_CLEARANCE: "强电与弱电安全间距不足",
   COPPER_BOARD_EDGE_CLEARANCE: "铜与板边距离不足",
   DFM_VIA_IN_PAD: "盘中孔工艺提示",
   DFM_THIN_TRACE: "极细走线工艺提示",
@@ -634,6 +635,7 @@ const issueExplanations = {
     COPPER_BOARD_EDGE_CLEARANCE: "铜到板边距离不足",
     VIA_PLANE_CLEARANCE_CONFLICT: "过孔到覆铜间距不足",
     VIA_CLEARANCE_CONFLICT: "过孔间距不足",
+    HIGH_LOW_VOLTAGE_CLEARANCE: "强电弱电铜间距不足（禁止打样）",
     PULL_DIRECTION_CONFLICT: "上拉下拉配置冲突",
     MISSING_NEARBY_DECOUPLING: "附近缺少去耦电容",
     PIN_NO_NET_NO_NC: "引脚未连接且未标记 NC",
@@ -655,6 +657,8 @@ Object.assign(issueExplanations, {
   PULL_DIRECTION_CONFLICT: "同一信号网络同时存在上拉和下拉电阻，需要确认是否为有意的分压或偏置。",
   VIA_CLEARANCE_CONFLICT: "不同网络的过孔铜边距离小于规则要求。",
   VIA_PLANE_CLEARANCE_CONFLICT: "过孔与不同网络覆铜之间的距离小于规则要求。",
+  HIGH_LOW_VOLTAGE_CLEARANCE:
+    "强电网络与弱电网络的走线、焊盘或过孔铜边间距小于配置阈值，禁止打样。该检查是二维铜间距，不等同于认证级 creepage/clearance。",
   COPPER_BOARD_EDGE_CLEARANCE: "铜箔、焊盘或过孔与板框边缘的距离小于规则要求。",
   DFM_VIA_IN_PAD: "过孔位于焊盘铜面内，可能需要树脂塞孔、电镀填孔或特殊压合工艺。",
   DFM_THIN_TRACE: "走线宽度小于 0.15mm，可能触发高精度工艺和额外制造成本。",
@@ -682,6 +686,14 @@ const localizedEvidenceLabels = {
   viaA: "过孔 A",
   viaB: "过孔 B",
   via: "过孔",
+  highVoltageObject: "强电铜对象",
+  lowVoltageObject: "弱电铜对象",
+  copperOverlap: "铜体是否重叠",
+  clearanceType: "检查类型",
+  prototypeAllowed: "是否允许打样",
+  geometryQualityA: "强电对象测量方式",
+  geometryQualityB: "弱电对象测量方式",
+  scopeNote: "适用范围说明",
   centerDistanceMm: "中心距离（毫米）",
   copperEdgeGapMm: "铜边间距（毫米）",
   requiredClearanceMm: "要求间距（毫米）",
@@ -795,6 +807,8 @@ Object.assign(recommendationLabels, {
   MULTIPLE_OUTPUT_DRIVERS: "请隔离同一网络上的多个输出驱动，避免驱动冲突。",
   VIA_CLEARANCE_CONFLICT: "请调整不同网络过孔的间距或检查过孔层次关系。",
   VIA_PLANE_CLEARANCE_CONFLICT: "请检查过孔与不同网络覆铜之间的间距和层次关系。",
+  HIGH_LOW_VOLTAGE_CLEARANCE:
+    "强电与弱电安全间距不足，禁止打样。请先增大铜边间距或确认隔离边界，再重新运行检测复核。",
   COPPER_BOARD_EDGE_CLEARANCE: "请检查铜箔、焊盘或过孔与板框之间的安全距离。",
 });
 
@@ -1215,6 +1229,12 @@ function issueDesignators(issue) {
     evidence.consumer,
     evidence.padDesignator,
   ];
+  if (evidence.highVoltageObject?.designator) {
+    values.push(evidence.highVoltageObject.designator);
+  }
+  if (evidence.lowVoltageObject?.designator) {
+    values.push(evidence.lowVoltageObject.designator);
+  }
   if (typeof evidence.powerPin === "string") {
     values.push(evidence.powerPin.split(".")[0]);
   }

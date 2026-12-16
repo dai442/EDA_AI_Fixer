@@ -1,0 +1,97 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+
+namespace eda_fixer {
+
+struct HighLowVoltageConfig {
+    bool enabled = true;
+    double clearance_mm = 2.54;
+    std::vector<std::string> high_voltage_net_patterns = {
+        "*220V*", "AC_L*", "AC_N*", "L_IN*", "*_L_IN",
+        "HV*", "*_HV", "*HIGH_VOLTAGE*",
+    };
+    std::vector<std::string> low_voltage_net_patterns = {
+        "3V3", "+3V3", "*_3V3", "3.3V", "+3.3V", "*_3.3V",
+        "5V", "+5V", "*_5V", "VCC*", "VDD*", "*GND*",
+        "SDA*", "*_SDA", "SCL*", "*_SCL",
+        "TX*", "*_TX", "RX*", "*_RX",
+    };
+    std::vector<std::string> excluded_designator_patterns;
+    std::vector<std::string> excluded_component_patterns;
+};
+
+enum class VoltageDomain {
+    None,
+    High,
+    Low,
+};
+
+struct ClearanceCopperObject {
+    std::string kind;  // Track, Via, Pad
+    std::string primitive_id;
+    std::string net;
+    std::string layer;
+    std::string designator;
+    std::string component_name;
+    std::string pad_number;
+    std::string pad_shape;
+    double x_mil = 0.0;
+    double y_mil = 0.0;
+    double x2_mil = 0.0;
+    double y2_mil = 0.0;
+    double width_mil = 0.0;
+    double height_mil = 0.0;
+    double rotation_deg = 0.0;
+};
+
+struct ClearanceMeasurement {
+    double edge_gap_mm = 0.0;
+    bool overlap = false;
+    std::string measurement_quality;
+    std::string geometry_quality_a;
+    std::string geometry_quality_b;
+};
+
+struct HighLowVoltageFinding {
+    ClearanceCopperObject high;
+    ClearanceCopperObject low;
+    ClearanceMeasurement measurement;
+};
+
+struct HighLowVoltageEvaluation {
+    std::vector<HighLowVoltageFinding> findings;
+    std::size_t high_object_count = 0;
+    std::size_t low_object_count = 0;
+    std::size_t analyzed_pairs = 0;
+    std::size_t excluded_object_count = 0;
+    std::size_t unsupported_object_count = 0;
+};
+
+HighLowVoltageConfig parse_high_low_voltage_config(
+    const nlohmann::json& rules_config);
+
+bool wildcard_match_ci(const std::string& pattern,
+                       const std::string& value);
+
+VoltageDomain classify_voltage_domain(
+    const HighLowVoltageConfig& config,
+    const std::string& net);
+
+bool clearance_object_excluded(
+    const HighLowVoltageConfig& config,
+    const ClearanceCopperObject& object);
+
+ClearanceMeasurement measure_copper_clearance(
+    const ClearanceCopperObject& a,
+    const ClearanceCopperObject& b);
+
+HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
+    const HighLowVoltageConfig& config,
+    const std::vector<ClearanceCopperObject>& objects);
+
+}  // namespace eda_fixer

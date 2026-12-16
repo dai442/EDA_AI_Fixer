@@ -61,6 +61,7 @@ std::vector<std::string> allowed_decision_actions(
     if (issue_code == "PCB_ORPHAN_COMPONENT" ||
         issue_code.rfind("DFM_", 0) == 0 ||
         issue_code == "COPPER_BOARD_EDGE_CLEARANCE" ||
+        issue_code == "HIGH_LOW_VOLTAGE_CLEARANCE" ||
         issue_code == "VIA_CLEARANCE_CONFLICT" ||
         issue_code == "VIA_PLANE_CLEARANCE_CONFLICT") {
         return {"suggest_layout_change", "keep_as_is",

@@ -8,6 +8,8 @@ required = [
     "MULTIPLE_OUTPUT_DRIVERS: \"多输出驱动冲突\"",
     "PULL_DIRECTION_CONFLICT: \"上拉与下拉配置冲突\"",
     "VIA_CLEARANCE_CONFLICT: \"不同网络过孔间距不足\"",
+    "HIGH_LOW_VOLTAGE_CLEARANCE: \"强电与弱电安全间距不足\"",
+    "强电与弱电安全间距不足，禁止打样",
     "DFM_VIA_IN_PAD: \"盘中孔工艺提示\"",
     "POWER_TRACE_TOO_NARROW: \"供电主干线过细\"",
     "PCB_DECOUPLING_TOO_FAR: \"去耦电容距离芯片过远\"",

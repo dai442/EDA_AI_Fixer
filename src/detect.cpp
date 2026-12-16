@@ -16,6 +16,7 @@
 #include "json.hpp"
 #include "policy.hpp"
 #include "rules_config.hpp"
+#include "safety_clearance.hpp"
 #include "device_semantics.hpp"
 #include "diff_pair_semantics.hpp"
 
@@ -763,6 +764,31 @@ std::string semantic_string(const json& object, const char* key,
     return object[key].get<std::string>();
 }
 
+std::string clearance_text(const json& object,
+                           const char* key) {
+    if (!object.is_object() || !object.contains(key)) {
+        return {};
+    }
+    const json& value = object[key];
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (value.is_number() || value.is_boolean()) {
+        return value.dump();
+    }
+    return {};
+}
+
+double clearance_number(const json& object,
+                        const char* key,
+                        double fallback = 0.0) {
+    if (!object.is_object() || !object.contains(key) ||
+        !object[key].is_number()) {
+        return fallback;
+    }
+    return object[key].get<double>();
+}
+
 bool semantic_flag(const json& object, const char* key) {
     if (!object.is_object() || !object.contains(key)) {
         return false;
@@ -921,6 +947,57 @@ std::string semantic_fingerprint(
     return output.str();
 }
 
+eda_fixer::ClearanceCopperObject clearance_object_from_json(
+    const json& value) {
+    eda_fixer::ClearanceCopperObject object;
+    object.kind = clearance_text(value, "kind");
+    object.primitive_id =
+        clearance_text(value, "primitiveId");
+    object.net = clearance_text(value, "net");
+    object.layer = clearance_text(value, "layer");
+    object.designator =
+        clearance_text(value, "designator");
+    object.component_name =
+        clearance_text(value, "componentName");
+    object.pad_number =
+        clearance_text(value, "padNumber");
+    object.pad_shape =
+        clearance_text(value, "padShape");
+    object.x_mil = clearance_number(value, "xMil");
+    object.y_mil = clearance_number(value, "yMil");
+    object.x2_mil = clearance_number(value, "x2Mil");
+    object.y2_mil = clearance_number(value, "y2Mil");
+    object.width_mil = clearance_number(value, "widthMil");
+    object.height_mil =
+        clearance_number(value, "heightMil");
+    object.rotation_deg =
+        clearance_number(value, "rotationDeg");
+    return object;
+}
+
+json clearance_object_evidence(
+    const eda_fixer::ClearanceCopperObject& object) {
+    json evidence = {
+        {"kind", object.kind},
+        {"primitiveId", object.primitive_id},
+        {"net", object.net},
+        {"layer", object.layer},
+        {"designator", object.designator},
+        {"padNumber", object.pad_number},
+        {"padShape", object.pad_shape},
+        {"xMil", object.x_mil},
+        {"yMil", object.y_mil},
+        {"widthMil", object.width_mil},
+        {"heightMil", object.height_mil},
+        {"rotationDeg", object.rotation_deg},
+    };
+    if (object.kind == "Track") {
+        evidence["endXMil"] = object.x2_mil;
+        evidence["endYMil"] = object.y2_mil;
+    }
+    return evidence;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -995,6 +1072,14 @@ int main(int argc, char** argv) {
             ? "rules.json" : rules_file_env;
     try {
         rules_config = eda_fixer::load_rules_config(rules_file);
+    } catch (const std::exception& error) {
+        return fail(std::string("Rules configuration failed: ") +
+                    error.what());
+    }
+    eda_fixer::HighLowVoltageConfig safety_clearance_config;
+    try {
+        safety_clearance_config =
+            eda_fixer::parse_high_low_voltage_config(rules_config);
     } catch (const std::exception& error) {
         return fail(std::string("Rules configuration failed: ") +
                     error.what());
@@ -2204,6 +2289,19 @@ int main(int argc, char** argv) {
         {"schematicDesignators", schematic_designators},
         {"schematicValues", schematic_values},
         {"pcbIndex", args.pcb_index},
+        {"highLowVoltage",
+         {
+             {"enabled", safety_clearance_config.enabled},
+             {"clearanceMm", safety_clearance_config.clearance_mm},
+             {"highVoltageNetPatterns",
+              safety_clearance_config.high_voltage_net_patterns},
+             {"lowVoltageNetPatterns",
+              safety_clearance_config.low_voltage_net_patterns},
+             {"excludedDesignatorPatterns",
+              safety_clearance_config.excluded_designator_patterns},
+             {"excludedComponentPatterns",
+              safety_clearance_config.excluded_component_patterns},
+         }},
     };
     const std::string pcb_code =
         "const identity = " + pcb_identity.dump() + "; "
@@ -2239,6 +2337,56 @@ int main(int argc, char** argv) {
         "const pcbOrphanComponents = []; "
         "let pouredEdgeCheckSkipped = 0; "
         "const edgeCopperSurfaces = []; "
+        "const highLowVoltageConfig = identity.highLowVoltage || {}; "
+        "const highLowVoltageCandidates = []; "
+        "let highLowVoltageUnsupportedObjects = 0; "
+        "const highLowVoltageWildcard = (pattern, value) => { "
+        "  let patternIndex = 0; let valueIndex = 0; "
+        "  let starIndex = -1; let starValueIndex = 0; "
+        "  while (valueIndex < value.length) { "
+        "    if (patternIndex < pattern.length && "
+        "        (pattern[patternIndex] === '?' || "
+        "         pattern[patternIndex] === value[valueIndex])) { "
+        "      patternIndex += 1; valueIndex += 1; "
+        "    } else if (patternIndex < pattern.length && "
+        "               pattern[patternIndex] === '*') { "
+        "      starIndex = patternIndex; patternIndex += 1; "
+        "      starValueIndex = valueIndex; "
+        "    } else if (starIndex >= 0) { "
+        "      patternIndex = starIndex + 1; "
+        "      starValueIndex += 1; valueIndex = starValueIndex; "
+        "    } else { return false; } "
+        "  } "
+        "  while (patternIndex < pattern.length && "
+        "         pattern[patternIndex] === '*') patternIndex += 1; "
+        "  return patternIndex === pattern.length; "
+        "}; "
+        "const highLowVoltageHighPatterns = "
+        "  (highLowVoltageConfig.highVoltageNetPatterns || [])"
+        "    .map(value => String(value).toUpperCase()); "
+        "const highLowVoltageLowPatterns = "
+        "  (highLowVoltageConfig.lowVoltageNetPatterns || [])"
+        "    .map(value => String(value).toUpperCase()); "
+        "const highLowVoltageDomainCache = {}; "
+        "const highLowVoltageDomain = rawNet => { "
+        "  const net = String(rawNet || ''); "
+        "  if (!net || !highLowVoltageConfig.enabled) return ''; "
+        "  if (Object.prototype.hasOwnProperty.call("
+        "      highLowVoltageDomainCache, net)) { "
+        "    return highLowVoltageDomainCache[net]; "
+        "  } "
+        "  const upper = net.toUpperCase(); "
+        "  let domain = ''; "
+        "  if (highLowVoltageHighPatterns.some(pattern => "
+        "      highLowVoltageWildcard(pattern, upper))) { "
+        "    domain = 'high'; "
+        "  } else if (highLowVoltageLowPatterns.some(pattern => "
+        "      highLowVoltageWildcard(pattern, upper))) { "
+        "    domain = 'low'; "
+        "  } "
+        "  highLowVoltageDomainCache[net] = domain; "
+        "  return domain; "
+        "}; "
         "if (pcb && pcb.uuid) { "
         "  const tabId = await "
         "    eda.dmt_EditorControl.openDocument(pcb.uuid); "
@@ -2260,6 +2408,22 @@ int main(int argc, char** argv) {
         "      blindViaName: v.getState_DesignRuleBlindViaName(), "
         "      viaType: v.getState_ViaType() "
         "    })); "
+        "    if (highLowVoltageConfig.enabled) { "
+        "      for (const via of vias) { "
+        "        const domain = highLowVoltageDomain(via.net); "
+        "        if (!domain || via.diameterMil <= 0) continue; "
+        "        highLowVoltageCandidates.push({ "
+        "          kind: 'Via', "
+        "          primitiveId: via.primitiveId, "
+        "          net: via.net, layer: 'multi-layer', "
+        "          xMil: via.x, yMil: via.y, "
+        "          widthMil: via.diameterMil, "
+        "          heightMil: via.diameterMil, "
+        "          rotationDeg: 0, "
+        "          voltageDomain: domain "
+        "        }); "
+        "      } "
+        "    } "
         "    for (const via of vias) { "
         "      if (via.viaType !== 1) continue; "
         "      blindViaCount += 1; "
@@ -2551,6 +2715,21 @@ int main(int argc, char** argv) {
         "        const y1 = line.getState_StartY(); "
         "        const x2 = line.getState_EndX(); "
         "        const y2 = line.getState_EndY(); "
+        "        if (highLowVoltageConfig.enabled) { "
+        "          const domain = highLowVoltageDomain(net); "
+        "          if (domain) { "
+        "            highLowVoltageCandidates.push({ "
+        "              kind: 'Track', "
+        "              primitiveId: line.getState_PrimitiveId(), "
+        "              net, layer: String(line.getState_Layer()), "
+        "              xMil: x1, yMil: y1, "
+        "              x2Mil: x2, y2Mil: y2, "
+        "              widthMil: width, heightMil: width, "
+        "              rotationDeg: 0, "
+        "              voltageDomain: domain "
+        "            }); "
+        "          } "
+        "        } "
         "        const length = Math.hypot(x2 - x1, y2 - y1); "
         "        netTrackLengthMil[net] = "
         "          (netTrackLengthMil[net] || 0) + length; "
@@ -2672,6 +2851,38 @@ int main(int argc, char** argv) {
         "          x: pad.getState_X(), y: pad.getState_Y() "
         "        }; "
         "      } "
+        "      const resolvePadOwner = (pad, padId) => { "
+        "        let owner = "
+        "          padOwnerByCompositeId[String(padId)] || "
+        "          padOwnerById[padId] || "
+        "          padOwnerById[pad.primitiveId] || null; "
+        "        if (owner) return owner; "
+        "        const candidateMethods = [ "
+        "          'getState_ComponentPrimitiveId', "
+        "          'getState_ComponentId', "
+        "          'getState_OwnerPrimitiveId', "
+        "          'getState_ParentPrimitiveId' "
+        "        ]; "
+        "        for (const method of candidateMethods) { "
+        "          if (typeof pad[method] !== 'function') continue; "
+        "          const componentId = pad[method](); "
+        "          if (componentId && "
+        "              componentOwnerById[componentId]) { "
+        "            return componentOwnerById[componentId]; "
+        "          } "
+        "        } "
+        "        const candidateIds = [ "
+        "          pad.componentPrimitiveId, pad.componentId, "
+        "          pad.ownerPrimitiveId, pad.parentPrimitiveId "
+        "        ]; "
+        "        for (const componentId of candidateIds) { "
+        "          if (componentId && "
+        "              componentOwnerById[componentId]) { "
+        "            return componentOwnerById[componentId]; "
+        "          } "
+        "        } "
+        "        return {}; "
+        "      }; "
         "      const isPowerNetName = raw => { "
         "        const name = String(raw || '').toUpperCase(); "
         "        return name.includes('VCC') || name.includes('VDD') || "
@@ -2953,6 +3164,53 @@ int main(int argc, char** argv) {
         "          edgeDistance(point), radius, 'conservative-pad-bounds', "
         "          { xMil: point.x, yMil: point.y, padShape: shape }); "
         "      } "
+        "      if (highLowVoltageConfig.enabled) { "
+        "        for (const pad of padList) { "
+        "          if (pad.getState_Metallization && "
+        "              !pad.getState_Metallization()) continue; "
+        "          const net = pad.getState_Net ? "
+        "            pad.getState_Net() : ''; "
+        "          const domain = highLowVoltageDomain(net); "
+        "          if (!domain) continue; "
+        "          const rawShape = pad.getState_Pad(); "
+        "          if (!Array.isArray(rawShape) || "
+        "              rawShape.length < 3) { "
+        "            highLowVoltageUnsupportedObjects += 1; "
+        "            continue; "
+        "          } "
+        "          const padShape = String(rawShape[0]).toUpperCase(); "
+        "          const padWidth = Number(rawShape[1]); "
+        "          const padHeight = padShape === 'NGON' "
+        "            ? padWidth : Number(rawShape[2]); "
+        "          if (!Number.isFinite(padWidth) || "
+        "              !Number.isFinite(padHeight) || "
+        "              padWidth <= 0 || padHeight <= 0) { "
+        "            highLowVoltageUnsupportedObjects += 1; "
+        "            continue; "
+        "          } "
+        "          const padId = pad.getState_PrimitiveId(); "
+        "          const owner = resolvePadOwner(pad, padId); "
+        "          const rotation = pad.getState_Rotation "
+        "            ? Number(pad.getState_Rotation()) : 0; "
+        "          highLowVoltageCandidates.push({ "
+        "            kind: 'Pad', primitiveId: padId, net, "
+        "            layer: String(pad.getState_Layer()), "
+        "            designator: owner.designator || '', "
+        "            componentName: owner.componentName || '', "
+        "            padNumber: owner.padNumber === undefined || "
+        "              owner.padNumber === null "
+        "              ? '' : String(owner.padNumber), "
+        "            padShape, "
+        "            xMil: pad.getState_X(), "
+        "            yMil: pad.getState_Y(), "
+        "            widthMil: padWidth, "
+        "            heightMil: padHeight, "
+        "            rotationDeg: Number.isFinite(rotation) "
+        "              ? rotation : 0, "
+        "            voltageDomain: domain "
+        "          }); "
+        "        } "
+        "      } "
         "      for (const surface of edgeCopperSurfaces) { "
         "        pouredEdgeCheckSkipped += 1; "
         "        continue; "
@@ -3019,7 +3277,9 @@ int main(int argc, char** argv) {
         "  thinTraceCount, powerTraceTooNarrowCount, "
         "  pcbDecouplingTooFarCount, viaInPadCount, "
         "  blindViaCount, diffPairDiagnostics, "
-        "  pcbOrphanComponents };";
+        "  pcbOrphanComponents, "
+        "  highLowVoltageCandidates, "
+        "  highLowVoltageUnsupportedObjects };";
 
     std::size_t pcb_diagnostic_count = 0;
     json pcb_report = {
@@ -3057,6 +3317,22 @@ int main(int argc, char** argv) {
         {"viaInPadCount", 0},
         {"dfmCostImpact", "requires_quote"},
         {"boardEdgeDiagnostics", 0},
+        {"highLowVoltageEnabled",
+         safety_clearance_config.enabled},
+        {"highLowVoltageCheckPerformed", false},
+        {"highLowVoltageClearanceMm",
+         safety_clearance_config.clearance_mm},
+        {"highLowVoltageDiagnostics", 0},
+        {"highLowVoltageCandidateCount", 0},
+        {"highLowVoltageHighObjects", 0},
+        {"highLowVoltageLowObjects", 0},
+        {"highLowVoltageAnalyzedPairs", 0},
+        {"highLowVoltageExcludedObjects", 0},
+        {"highLowVoltageUnsupportedObjects", 0},
+        {"highLowVoltagePourCheck", "skipped"},
+        {"highLowVoltagePourSkipReason",
+         "Copper pours are not included in the high/low "
+         "voltage clearance v1 check; review planes separately."},
         {"diagnostics", 0},
     };
 
@@ -3069,6 +3345,7 @@ int main(int argc, char** argv) {
     std::size_t diff_pair_diagnostic_count = 0;
     std::size_t board_edge_diagnostic_count = 0;
     std::size_t plane_diagnostic_count = 0;
+    std::size_t high_low_diagnostic_count = 0;
     const auto pcb_response = cli.invoke(pcb_code);
     if (pcb_response.ok &&
         pcb_response.body.contains("value") &&
@@ -3095,6 +3372,14 @@ int main(int argc, char** argv) {
         pcb_report["pcbOrphanComponents"] = orphan_findings;
         pcb_report["viaInPadCount"] =
             data.value("viaInPadCount", 0);
+        const json high_low_candidates =
+            data.value(
+                "highLowVoltageCandidates", json::array());
+        pcb_report["highLowVoltageCandidateCount"] =
+            high_low_candidates.size();
+        pcb_report["highLowVoltageUnsupportedObjects"] =
+            data.value(
+                "highLowVoltageUnsupportedObjects", 0);
 
         pcb_report["available"] = true;
         pcb_report["ready"] = data.value("ready", false);
@@ -3135,6 +3420,9 @@ int main(int argc, char** argv) {
             data.value("pouredCopperSurfaceCount", 0);
         pcb_report["pouredEdgeCheckSkipped"] =
             data.value("pouredEdgeCheckSkipped", 0);
+        pcb_report["highLowVoltageCheckPerformed"] =
+            safety_clearance_config.enabled &&
+            data.value("ready", false);
 
         if (data.contains("pcb") && data["pcb"].is_object()) {
             pcb_report["pcbName"] =
@@ -3181,6 +3469,116 @@ int main(int argc, char** argv) {
                 "do not move PCB objects automatically";
             issues.push_back(std::move(item));
             ++pcb_diagnostic_count;
+        }
+
+        if (safety_clearance_config.enabled &&
+            data.value("ready", false)) {
+            std::vector<eda_fixer::ClearanceCopperObject>
+                clearance_objects;
+            clearance_objects.reserve(
+                high_low_candidates.size());
+            for (const json& candidate :
+                 high_low_candidates) {
+                if (!candidate.is_object()) {
+                    continue;
+                }
+                clearance_objects.push_back(
+                    clearance_object_from_json(candidate));
+            }
+            const auto safety =
+                eda_fixer::evaluate_high_low_voltage_clearance(
+                    safety_clearance_config,
+                    clearance_objects);
+            pcb_report["highLowVoltageHighObjects"] =
+                safety.high_object_count;
+            pcb_report["highLowVoltageLowObjects"] =
+                safety.low_object_count;
+            pcb_report["highLowVoltageAnalyzedPairs"] =
+                safety.analyzed_pairs;
+            pcb_report["highLowVoltageExcludedObjects"] =
+                safety.excluded_object_count;
+            const std::size_t unsupported =
+                pcb_report
+                    .value(
+                        "highLowVoltageUnsupportedObjects",
+                        std::size_t{0}) +
+                safety.unsupported_object_count;
+            pcb_report["highLowVoltageUnsupportedObjects"] =
+                unsupported;
+
+            for (const auto& finding :
+                 safety.findings) {
+                const std::string high_net =
+                    finding.high.net;
+                const std::string low_net =
+                    finding.low.net;
+                const std::string net_pair =
+                    high_net < low_net
+                        ? high_net + "|" + low_net
+                        : low_net + "|" + high_net;
+                json item = issue(
+                    "HIGH_LOW_VOLTAGE_CLEARANCE",
+                    "error",
+                    "强电与弱电安全间距不足，禁止打样",
+                    {finding.high.primitive_id,
+                     finding.low.primitive_id});
+                item["source"] = "pcb";
+                item["category"] = "safety";
+                item["fingerprint"] =
+                    semantic_fingerprint(
+                        "HIGH_LOW_VOLTAGE_CLEARANCE",
+                        net_pair,
+                        {finding.high.primitive_id,
+                         finding.low.primitive_id});
+                item["evidence"] = {
+                    {"highVoltageObject",
+                     clearance_object_evidence(
+                         finding.high)},
+                    {"lowVoltageObject",
+                     clearance_object_evidence(
+                         finding.low)},
+                    {"copperEdgeGapMm",
+                     finding.measurement.edge_gap_mm},
+                    {"requiredClearanceMm",
+                     safety_clearance_config.clearance_mm},
+                    {"copperOverlap",
+                     finding.measurement.overlap},
+                    {"measurementQuality",
+                     finding.measurement
+                         .measurement_quality},
+                    {"geometryQualityA",
+                     finding.measurement
+                         .geometry_quality_a},
+                    {"geometryQualityB",
+                     finding.measurement
+                         .geometry_quality_b},
+                    {"layerAware", false},
+                    {"clearanceType",
+                     "2d-projected-copper-edge-clearance"},
+                    {"prototypeAllowed", false},
+                    {"coordinateUnit", "mil"},
+                    {"scopeNote",
+                     "Two-dimensional copper clearance, not "
+                     "certified creepage or clearance."},
+                };
+                const std::string quality =
+                    finding.measurement.measurement_quality;
+                item["confidence"] =
+                    quality == "exact-2d-copper-edge"
+                        ? "high"
+                        : (quality.find("assumed") !=
+                                   std::string::npos
+                               ? "low"
+                               : "medium");
+                item["prototypeBlocked"] = true;
+                item["manualReviewRequired"] = true;
+                item["recommendation"] =
+                    "强电与弱电安全间距不足，禁止打样。"
+                    "请增大铜边间距或确认隔离边界后重新检测";
+                issues.push_back(std::move(item));
+                ++pcb_diagnostic_count;
+                ++high_low_diagnostic_count;
+            }
         }
     } else {
         pcb_report["error"] =
@@ -3416,6 +3814,12 @@ int main(int argc, char** argv) {
             if (source == "pcb" || source == "pcb-dfm" ||
                 source == "pcb-cross-stage") {
                 if (pcb_diagnostic_count > 0) --pcb_diagnostic_count;
+                if (ignored_item.value(
+                        "code", std::string{}) ==
+                        "HIGH_LOW_VOLTAGE_CLEARANCE" &&
+                    high_low_diagnostic_count > 0) {
+                    --high_low_diagnostic_count;
+                }
             } else if (design_diagnostic_count > 0) {
                 --design_diagnostic_count;
             }
@@ -3426,6 +3830,8 @@ int main(int argc, char** argv) {
             design_report["diagnostics"] = design_diagnostic_count;
         }
     }
+    pcb_report["highLowVoltageDiagnostics"] =
+        high_low_diagnostic_count;
 
     for (json& item : issues) {
         const eda_fixer::PolicyDecision decision =

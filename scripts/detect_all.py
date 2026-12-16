@@ -22,6 +22,10 @@ SUM_FIELDS = {
     "viaInPadCount", "powerTraceTooNarrowCount",
     "pcbDecouplingTooFarCount", "blindViaCount",
     "crossStageDiagnostics", "diagnostics", "diffPairDiagnostics",
+    "highLowVoltageDiagnostics", "highLowVoltageCandidateCount",
+    "highLowVoltageHighObjects", "highLowVoltageLowObjects",
+    "highLowVoltageAnalyzedPairs", "highLowVoltageExcludedObjects",
+    "highLowVoltageUnsupportedObjects",
 }
 
 

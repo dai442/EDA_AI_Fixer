@@ -10,5 +10,47 @@
       "net": "GND",
       "reason": "确认作为散热过孔阵列"
     }
-  ]
+  ],
+  "highLowVoltage": {
+    "enabled": true,
+    "clearanceMm": 2.54,
+    "highVoltageNetPatterns": [
+      "*220V*",
+      "AC_L*",
+      "AC_N*",
+      "L_IN*",
+      "*_L_IN",
+      "HV*",
+      "*_HV",
+      "*HIGH_VOLTAGE*"
+    ],
+    "lowVoltageNetPatterns": [
+      "3V3",
+      "+3V3",
+      "*_3V3",
+      "3.3V",
+      "+3.3V",
+      "*_3.3V",
+      "5V",
+      "+5V",
+      "*_5V",
+      "VCC*",
+      "VDD*",
+      "*GND*",
+      "SDA*",
+      "*_SDA",
+      "SCL*",
+      "*_SCL",
+      "TX*",
+      "*_TX",
+      "RX*",
+      "*_RX"
+    ],
+    "excludedDesignatorPatterns": ["OK*", "OPTO*", "T1", "Y*"],
+    "excludedComponentPatterns": [
+      "*optocoupler*",
+      "*transformer*",
+      "*relay*"
+    ]
+  }
 }

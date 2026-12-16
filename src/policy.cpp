@@ -71,6 +71,18 @@ PolicyDecision classify_issue(const std::string& code) {
         };
     }
 
+    if (code == "HIGH_LOW_VOLTAGE_CLEARANCE") {
+        return {
+            RiskLevel::Refuse,
+            false,
+            true,
+            {},
+            "High-voltage and low-voltage copper clearance is "
+            "insufficient; PCB prototyping is blocked for safety "
+            "review.",
+        };
+    }
+
     if (code == "VIA_PLANE_CLEARANCE_CONFLICT") {
         return {
             RiskLevel::Refuse,

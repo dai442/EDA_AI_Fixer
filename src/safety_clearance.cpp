@@ -1,0 +1,850 @@
+#include "safety_clearance.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace eda_fixer {
+
+namespace {
+
+constexpr double kMmPerMil = 0.0254;
+constexpr double kGeometryEpsilon = 1e-9;
+
+struct Point {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct Bounds {
+    double min_x = 0.0;
+    double min_y = 0.0;
+    double max_x = 0.0;
+    double max_y = 0.0;
+};
+
+enum class ShapeKind {
+    Circle,
+    Capsule,
+    Polygon,
+};
+
+struct Shape {
+    ShapeKind kind = ShapeKind::Circle;
+    Point a;
+    Point b;
+    Point center;
+    double radius = 0.0;
+    std::vector<Point> polygon;
+    Bounds bounds;
+    std::string quality;
+};
+
+std::string uppercase_ascii(std::string value) {
+    std::transform(
+        value.begin(), value.end(), value.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::toupper(ch));
+        });
+    return value;
+}
+
+double distance(Point a, Point b) {
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+double cross(Point a, Point b, Point c) {
+    return (b.x - a.x) * (c.y - a.y) -
+           (b.y - a.y) * (c.x - a.x);
+}
+
+bool on_segment(Point a, Point b, Point p) {
+    return p.x >= std::min(a.x, b.x) - kGeometryEpsilon &&
+           p.x <= std::max(a.x, b.x) + kGeometryEpsilon &&
+           p.y >= std::min(a.y, b.y) - kGeometryEpsilon &&
+           p.y <= std::max(a.y, b.y) + kGeometryEpsilon;
+}
+
+bool segments_intersect(Point a, Point b, Point c, Point d) {
+    const double ab_c = cross(a, b, c);
+    const double ab_d = cross(a, b, d);
+    const double cd_a = cross(c, d, a);
+    const double cd_b = cross(c, d, b);
+    const double eps = 1e-8;
+
+    if (((ab_c > eps && ab_d < -eps) ||
+         (ab_c < -eps && ab_d > eps)) &&
+        ((cd_a > eps && cd_b < -eps) ||
+         (cd_a < -eps && cd_b > eps))) {
+        return true;
+    }
+    if (std::abs(ab_c) <= eps && on_segment(a, b, c)) return true;
+    if (std::abs(ab_d) <= eps && on_segment(a, b, d)) return true;
+    if (std::abs(cd_a) <= eps && on_segment(c, d, a)) return true;
+    if (std::abs(cd_b) <= eps && on_segment(c, d, b)) return true;
+    return false;
+}
+
+double point_segment_distance(Point p, Point a, Point b) {
+    const double dx = b.x - a.x;
+    const double dy = b.y - a.y;
+    const double length_squared = dx * dx + dy * dy;
+    if (length_squared <= kGeometryEpsilon) {
+        return distance(p, a);
+    }
+    const double t = std::clamp(
+        ((p.x - a.x) * dx + (p.y - a.y) * dy) /
+            length_squared,
+        0.0, 1.0);
+    const Point projection{
+        a.x + dx * t,
+        a.y + dy * t,
+    };
+    return distance(p, projection);
+}
+
+double segment_segment_distance(Point a, Point b, Point c, Point d) {
+    if (segments_intersect(a, b, c, d)) {
+        return 0.0;
+    }
+    return std::min({
+        point_segment_distance(a, c, d),
+        point_segment_distance(b, c, d),
+        point_segment_distance(c, a, b),
+        point_segment_distance(d, a, b),
+    });
+}
+
+double point_polygon_edge_distance(
+    Point point,
+    const std::vector<Point>& polygon) {
+    double best = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < polygon.size(); ++i) {
+        const Point& a = polygon[i];
+        const Point& b = polygon[(i + 1) % polygon.size()];
+        best = std::min(best, point_segment_distance(point, a, b));
+    }
+    return best;
+}
+
+bool point_in_polygon(Point point,
+                      const std::vector<Point>& polygon) {
+    if (polygon.size() < 3) {
+        return false;
+    }
+    bool inside = false;
+    for (std::size_t i = 0, j = polygon.size() - 1;
+         i < polygon.size(); j = i++) {
+        const Point& a = polygon[i];
+        const Point& b = polygon[j];
+        if (std::abs(cross(a, b, point)) <= 1e-8 &&
+            on_segment(a, b, point)) {
+            return true;
+        }
+        const bool crosses =
+            ((a.y > point.y) != (b.y > point.y)) &&
+            (point.x <
+             (b.x - a.x) * (point.y - a.y) /
+                     (b.y - a.y) +
+                 a.x);
+        if (crosses) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+double segment_polygon_distance(
+    Point a,
+    Point b,
+    const std::vector<Point>& polygon) {
+    if (point_in_polygon(a, polygon) ||
+        point_in_polygon(b, polygon)) {
+        return 0.0;
+    }
+    double best = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < polygon.size(); ++i) {
+        const Point& c = polygon[i];
+        const Point& d = polygon[(i + 1) % polygon.size()];
+        best = std::min(
+            best, segment_segment_distance(a, b, c, d));
+        if (best <= kGeometryEpsilon) {
+            return 0.0;
+        }
+    }
+    return best;
+}
+
+double polygon_polygon_distance(
+    const std::vector<Point>& a,
+    const std::vector<Point>& b) {
+    if (a.empty() || b.empty()) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (point_in_polygon(a.front(), b) ||
+        point_in_polygon(b.front(), a)) {
+        return 0.0;
+    }
+    double best = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const Point& a1 = a[i];
+        const Point& a2 = a[(i + 1) % a.size()];
+        for (std::size_t j = 0; j < b.size(); ++j) {
+            const Point& b1 = b[j];
+            const Point& b2 = b[(j + 1) % b.size()];
+            best = std::min(
+                best, segment_segment_distance(
+                          a1, a2, b1, b2));
+            if (best <= kGeometryEpsilon) {
+                return 0.0;
+            }
+        }
+    }
+    return best;
+}
+
+Bounds compute_bounds(const Shape& shape) {
+    Bounds bounds{
+        shape.center.x - shape.radius,
+        shape.center.y - shape.radius,
+        shape.center.x + shape.radius,
+        shape.center.y + shape.radius,
+    };
+    if (shape.kind == ShapeKind::Capsule) {
+        bounds.min_x = std::min(shape.a.x, shape.b.x) - shape.radius;
+        bounds.max_x = std::max(shape.a.x, shape.b.x) + shape.radius;
+        bounds.min_y = std::min(shape.a.y, shape.b.y) - shape.radius;
+        bounds.max_y = std::max(shape.a.y, shape.b.y) + shape.radius;
+    } else if (shape.kind == ShapeKind::Polygon &&
+               !shape.polygon.empty()) {
+        bounds.min_x = shape.polygon.front().x;
+        bounds.max_x = bounds.min_x;
+        bounds.min_y = shape.polygon.front().y;
+        bounds.max_y = bounds.min_y;
+        for (const Point& point : shape.polygon) {
+            bounds.min_x = std::min(bounds.min_x, point.x);
+            bounds.max_x = std::max(bounds.max_x, point.x);
+            bounds.min_y = std::min(bounds.min_y, point.y);
+            bounds.max_y = std::max(bounds.max_y, point.y);
+        }
+    }
+    return bounds;
+}
+
+Point rotate_point(Point local, Point center, double rotation_deg) {
+    const double radians = rotation_deg * 3.14159265358979323846 / 180.0;
+    const double cosine = std::cos(radians);
+    const double sine = std::sin(radians);
+    return {
+        center.x + local.x * cosine - local.y * sine,
+        center.y + local.x * sine + local.y * cosine,
+    };
+}
+
+bool make_pad_polygon(const ClearanceCopperObject& object,
+                      std::vector<Point>* polygon,
+                      std::string* quality) {
+    const std::string shape = uppercase_ascii(object.pad_shape);
+    const Point center{object.x_mil, object.y_mil};
+    if (shape == "RECT") {
+        if (object.width_mil <= 0.0 || object.height_mil <= 0.0) {
+            return false;
+        }
+        const double half_width = object.width_mil / 2.0;
+        const double half_height = object.height_mil / 2.0;
+        polygon->clear();
+        polygon->push_back(rotate_point(
+            {-half_width, -half_height}, center,
+            object.rotation_deg));
+        polygon->push_back(rotate_point(
+            {half_width, -half_height}, center,
+            object.rotation_deg));
+        polygon->push_back(rotate_point(
+            {half_width, half_height}, center,
+            object.rotation_deg));
+        polygon->push_back(rotate_point(
+            {-half_width, half_height}, center,
+            object.rotation_deg));
+        *quality = "exact-oriented-pad-rect";
+        return true;
+    }
+    if (shape == "ELLIPSE") {
+        if (object.width_mil <= 0.0 || object.height_mil <= 0.0) {
+            return false;
+        }
+        if (std::abs(object.width_mil - object.height_mil) <=
+            kGeometryEpsilon) {
+            return false;
+        }
+        constexpr int kVertices = 24;
+        const double a = object.width_mil / 2.0;
+        const double b = object.height_mil / 2.0;
+        const double step = 2.0 * 3.14159265358979323846 /
+                            kVertices;
+        polygon->clear();
+        for (int i = 0; i < kVertices; ++i) {
+            const double t1 = i * step;
+            const double t2 = (i + 1) * step;
+            const double sine_delta = std::sin(t2 - t1);
+            const Point local{
+                a * (std::sin(t2) - std::sin(t1)) /
+                    sine_delta,
+                b * (std::cos(t1) - std::cos(t2)) /
+                    sine_delta,
+            };
+            polygon->push_back(
+                rotate_point(local, center,
+                             object.rotation_deg));
+        }
+        *quality =
+            "conservative-circumscribed-pad-ellipse-24";
+        return true;
+    }
+    return false;
+}
+
+bool make_shape(const ClearanceCopperObject& object,
+                Shape* shape) {
+    shape->polygon.clear();
+    shape->radius = 0.0;
+    shape->quality.clear();
+    const std::string kind = uppercase_ascii(object.kind);
+
+    if (kind == "VIA") {
+        if (object.width_mil <= 0.0) {
+            return false;
+        }
+        shape->kind = ShapeKind::Circle;
+        shape->center = {object.x_mil, object.y_mil};
+        shape->radius = object.width_mil / 2.0;
+        shape->quality = "exact-via-circle";
+    } else if (kind == "TRACK") {
+        if (object.width_mil <= 0.0) {
+            return false;
+        }
+        shape->kind = ShapeKind::Capsule;
+        shape->a = {object.x_mil, object.y_mil};
+        shape->b = {object.x2_mil, object.y2_mil};
+        shape->center = {
+            (object.x_mil + object.x2_mil) / 2.0,
+            (object.y_mil + object.y2_mil) / 2.0,
+        };
+        shape->radius = object.width_mil / 2.0;
+        shape->quality = "exact-track-capsule";
+    } else if (kind == "PAD") {
+        const std::string pad_shape =
+            uppercase_ascii(object.pad_shape);
+        shape->center = {object.x_mil, object.y_mil};
+        if (pad_shape == "RECT" || pad_shape == "ELLIPSE") {
+            if (pad_shape == "ELLIPSE" &&
+                object.width_mil > 0.0 &&
+                object.height_mil > 0.0 &&
+                std::abs(object.width_mil - object.height_mil) <=
+                    kGeometryEpsilon) {
+                shape->kind = ShapeKind::Circle;
+                shape->radius = object.width_mil / 2.0;
+                shape->quality = "exact-pad-circle";
+                shape->bounds = compute_bounds(*shape);
+                return true;
+            }
+            shape->kind = ShapeKind::Polygon;
+            if (!make_pad_polygon(
+                    object, &shape->polygon,
+                    &shape->quality)) {
+                return false;
+            }
+        } else if (pad_shape == "OVAL") {
+            if (object.width_mil <= 0.0 ||
+                object.height_mil <= 0.0) {
+                return false;
+            }
+            if (std::abs(object.width_mil - object.height_mil) <=
+                kGeometryEpsilon) {
+                shape->kind = ShapeKind::Circle;
+                shape->radius = object.width_mil / 2.0;
+                shape->quality = "exact-pad-circle";
+            } else {
+                const bool horizontal =
+                    object.width_mil > object.height_mil;
+                const double major = horizontal
+                    ? object.width_mil : object.height_mil;
+                const double minor = horizontal
+                    ? object.height_mil : object.width_mil;
+                const double half_span =
+                    (major - minor) / 2.0;
+                const Point offset = horizontal
+                    ? Point{half_span, 0.0}
+                    : Point{0.0, half_span};
+                shape->kind = ShapeKind::Capsule;
+                shape->a = rotate_point(
+                    {-offset.x, -offset.y}, shape->center,
+                    object.rotation_deg);
+                shape->b = rotate_point(
+                    offset, shape->center, object.rotation_deg);
+                shape->radius = minor / 2.0;
+                shape->quality = "exact-pad-obround";
+            }
+        } else if (pad_shape == "NGON") {
+            if (object.width_mil <= 0.0) {
+                return false;
+            }
+            shape->kind = ShapeKind::Circle;
+            shape->radius = object.width_mil / 2.0;
+            shape->quality = "assumed-pad-ngon-circle";
+        } else {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    shape->bounds = compute_bounds(*shape);
+    return true;
+}
+
+double raw_shape_distance(const Shape& a, const Shape& b) {
+    if (a.kind == ShapeKind::Circle &&
+        b.kind == ShapeKind::Circle) {
+        return distance(a.center, b.center) -
+               a.radius - b.radius;
+    }
+    if (a.kind == ShapeKind::Circle &&
+        b.kind == ShapeKind::Capsule) {
+        return point_segment_distance(
+                   a.center, b.a, b.b) -
+               a.radius - b.radius;
+    }
+    if (a.kind == ShapeKind::Capsule &&
+        b.kind == ShapeKind::Circle) {
+        return raw_shape_distance(b, a);
+    }
+    if (a.kind == ShapeKind::Capsule &&
+        b.kind == ShapeKind::Capsule) {
+        return segment_segment_distance(
+                   a.a, a.b, b.a, b.b) -
+               a.radius - b.radius;
+    }
+    if (a.kind == ShapeKind::Circle &&
+        b.kind == ShapeKind::Polygon) {
+        if (point_in_polygon(a.center, b.polygon)) {
+            return 0.0;
+        }
+        return point_polygon_edge_distance(
+                   a.center, b.polygon) -
+               a.radius;
+    }
+    if (a.kind == ShapeKind::Polygon &&
+        b.kind == ShapeKind::Circle) {
+        return raw_shape_distance(b, a);
+    }
+    if (a.kind == ShapeKind::Capsule &&
+        b.kind == ShapeKind::Polygon) {
+        return segment_polygon_distance(
+                   a.a, a.b, b.polygon) -
+               a.radius;
+    }
+    if (a.kind == ShapeKind::Polygon &&
+        b.kind == ShapeKind::Capsule) {
+        return raw_shape_distance(b, a);
+    }
+    if (a.kind == ShapeKind::Polygon &&
+        b.kind == ShapeKind::Polygon) {
+        return polygon_polygon_distance(
+            a.polygon, b.polygon);
+    }
+    return std::numeric_limits<double>::infinity();
+}
+
+double bounds_distance(const Bounds& a, const Bounds& b) {
+    const double dx = std::max({
+        a.min_x - b.max_x,
+        b.min_x - a.max_x,
+        0.0,
+    });
+    const double dy = std::max({
+        a.min_y - b.max_y,
+        b.min_y - a.max_y,
+        0.0,
+    });
+    return std::hypot(dx, dy);
+}
+
+std::string combined_quality(
+    const std::string& a,
+    const std::string& b) {
+    if (a.find("assumed-") == 0 || b.find("assumed-") == 0) {
+        return "partially-assumed-2d-copper-edge";
+    }
+    if (a.find("conservative-") == 0 ||
+        b.find("conservative-") == 0) {
+        return "conservative-2d-copper-edge";
+    }
+    return "exact-2d-copper-edge";
+}
+
+std::vector<std::string> pattern_list(
+    const nlohmann::json& section,
+    const char* key,
+    const std::vector<std::string>& fallback) {
+    if (!section.contains(key)) {
+        return fallback;
+    }
+    if (!section[key].is_array()) {
+        throw std::runtime_error(
+            std::string("highLowVoltage.") + key +
+            " must be an array");
+    }
+    std::vector<std::string> values;
+    for (const auto& item : section[key]) {
+        if (!item.is_string() ||
+            item.get<std::string>().empty()) {
+            throw std::runtime_error(
+                std::string("highLowVoltage.") + key +
+                " entries must be non-empty strings");
+        }
+        values.push_back(item.get<std::string>());
+    }
+    return values;
+}
+
+struct Cell {
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+    bool operator==(const Cell& other) const {
+        return x == other.x && y == other.y;
+    }
+};
+
+struct CellHash {
+    std::size_t operator()(const Cell& cell) const {
+        const auto x = static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(cell.x));
+        const auto y = static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(cell.y));
+        return std::hash<std::uint64_t>{}(
+            x * 0x9e3779b97f4a7c15ULL ^
+            (y + 0x9e3779b97f4a7c15ULL +
+             (x << 6) + (x >> 2)));
+    }
+};
+
+}  // namespace
+
+HighLowVoltageConfig parse_high_low_voltage_config(
+    const nlohmann::json& rules_config) {
+    HighLowVoltageConfig config;
+    if (!rules_config.is_object() ||
+        !rules_config.contains("highLowVoltage")) {
+        return config;
+    }
+    const nlohmann::json& section =
+        rules_config["highLowVoltage"];
+    if (!section.is_object()) {
+        throw std::runtime_error(
+            "highLowVoltage must be an object");
+    }
+    if (section.contains("enabled")) {
+        if (!section["enabled"].is_boolean()) {
+            throw std::runtime_error(
+                "highLowVoltage.enabled must be a boolean");
+        }
+        config.enabled = section["enabled"].get<bool>();
+    }
+    if (section.contains("clearanceMm")) {
+        if (!section["clearanceMm"].is_number() ||
+            !std::isfinite(
+                section["clearanceMm"].get<double>())) {
+            throw std::runtime_error(
+                "highLowVoltage.clearanceMm must be a finite number");
+        }
+        const double clearance =
+            section["clearanceMm"].get<double>();
+        if (clearance <= 0.0 || clearance > 100.0) {
+            throw std::runtime_error(
+                "highLowVoltage.clearanceMm must be greater than 0 "
+                "and at most 100");
+        }
+        config.clearance_mm = clearance;
+    }
+    config.high_voltage_net_patterns = pattern_list(
+        section, "highVoltageNetPatterns",
+        config.high_voltage_net_patterns);
+    config.low_voltage_net_patterns = pattern_list(
+        section, "lowVoltageNetPatterns",
+        config.low_voltage_net_patterns);
+    config.excluded_designator_patterns = pattern_list(
+        section, "excludedDesignatorPatterns",
+        config.excluded_designator_patterns);
+    config.excluded_component_patterns = pattern_list(
+        section, "excludedComponentPatterns",
+        config.excluded_component_patterns);
+    return config;
+}
+
+bool wildcard_match_ci(const std::string& pattern,
+                       const std::string& value) {
+    const std::string upper_pattern = uppercase_ascii(pattern);
+    const std::string upper_value = uppercase_ascii(value);
+    std::size_t pattern_index = 0;
+    std::size_t value_index = 0;
+    std::size_t star_index = std::string::npos;
+    std::size_t star_value_index = 0;
+
+    while (value_index < upper_value.size()) {
+        if (pattern_index < upper_pattern.size() &&
+            (upper_pattern[pattern_index] == '?' ||
+             upper_pattern[pattern_index] ==
+                 upper_value[value_index])) {
+            ++pattern_index;
+            ++value_index;
+        } else if (pattern_index < upper_pattern.size() &&
+                   upper_pattern[pattern_index] == '*') {
+            star_index = pattern_index++;
+            star_value_index = value_index;
+        } else if (star_index != std::string::npos) {
+            pattern_index = star_index + 1;
+            value_index = ++star_value_index;
+        } else {
+            return false;
+        }
+    }
+    while (pattern_index < upper_pattern.size() &&
+           upper_pattern[pattern_index] == '*') {
+        ++pattern_index;
+    }
+    return pattern_index == upper_pattern.size();
+}
+
+VoltageDomain classify_voltage_domain(
+    const HighLowVoltageConfig& config,
+    const std::string& net) {
+    if (!config.enabled || net.empty()) {
+        return VoltageDomain::None;
+    }
+    for (const std::string& pattern :
+         config.high_voltage_net_patterns) {
+        if (wildcard_match_ci(pattern, net)) {
+            return VoltageDomain::High;
+        }
+    }
+    for (const std::string& pattern :
+         config.low_voltage_net_patterns) {
+        if (wildcard_match_ci(pattern, net)) {
+            return VoltageDomain::Low;
+        }
+    }
+    return VoltageDomain::None;
+}
+
+bool clearance_object_excluded(
+    const HighLowVoltageConfig& config,
+    const ClearanceCopperObject& object) {
+    if (!object.designator.empty()) {
+        for (const std::string& pattern :
+             config.excluded_designator_patterns) {
+            if (wildcard_match_ci(
+                    pattern, object.designator)) {
+                return true;
+            }
+        }
+    }
+    if (!object.component_name.empty()) {
+        for (const std::string& pattern :
+             config.excluded_component_patterns) {
+            if (wildcard_match_ci(
+                    pattern, object.component_name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+ClearanceMeasurement measure_copper_clearance(
+    const ClearanceCopperObject& a,
+    const ClearanceCopperObject& b) {
+    Shape shape_a;
+    Shape shape_b;
+    if (!make_shape(a, &shape_a) ||
+        !make_shape(b, &shape_b)) {
+        return {
+            std::numeric_limits<double>::infinity(),
+            false,
+            "unsupported-copper-geometry",
+            "",
+            "",
+        };
+    }
+    const double raw_gap_mil =
+        raw_shape_distance(shape_a, shape_b);
+    if (!std::isfinite(raw_gap_mil)) {
+        return {
+            std::numeric_limits<double>::infinity(),
+            false,
+            "unsupported-copper-geometry",
+            shape_a.quality,
+            shape_b.quality,
+        };
+    }
+    const bool overlap =
+        raw_gap_mil <= kGeometryEpsilon;
+    return {
+        std::max(0.0, raw_gap_mil) * kMmPerMil,
+        overlap,
+        combined_quality(
+            shape_a.quality, shape_b.quality),
+        shape_a.quality,
+        shape_b.quality,
+    };
+}
+
+HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
+    const HighLowVoltageConfig& config,
+    const std::vector<ClearanceCopperObject>& objects) {
+    HighLowVoltageEvaluation result;
+    if (!config.enabled) {
+        return result;
+    }
+    const double threshold_mil =
+        config.clearance_mm / kMmPerMil;
+    const double cell_size_mil =
+        std::max(threshold_mil, 1.0);
+
+    struct Candidate {
+        ClearanceCopperObject object;
+        Shape shape;
+    };
+    std::vector<Candidate> high_candidates;
+    std::vector<Candidate> low_candidates;
+
+    for (const ClearanceCopperObject& object : objects) {
+        const VoltageDomain domain =
+            classify_voltage_domain(config, object.net);
+        if (domain == VoltageDomain::None) {
+            continue;
+        }
+        if (clearance_object_excluded(config, object)) {
+            ++result.excluded_object_count;
+            continue;
+        }
+        Shape shape;
+        if (!make_shape(object, &shape)) {
+            ++result.unsupported_object_count;
+            continue;
+        }
+        if (domain == VoltageDomain::High) {
+            ++result.high_object_count;
+            high_candidates.push_back({object, std::move(shape)});
+        } else {
+            ++result.low_object_count;
+            low_candidates.push_back({object, std::move(shape)});
+        }
+    }
+
+    if (high_candidates.empty() || low_candidates.empty()) {
+        return result;
+    }
+
+    std::unordered_map<Cell, std::vector<std::size_t>, CellHash>
+        low_grid;
+    const auto cell_coordinate = [cell_size_mil](double value) {
+        return static_cast<std::int64_t>(
+            std::floor(value / cell_size_mil));
+    };
+    for (std::size_t index = 0;
+         index < low_candidates.size(); ++index) {
+        const Bounds& bounds =
+            low_candidates[index].shape.bounds;
+        const std::int64_t min_x = cell_coordinate(
+            bounds.min_x - threshold_mil);
+        const std::int64_t max_x = cell_coordinate(
+            bounds.max_x + threshold_mil);
+        const std::int64_t min_y = cell_coordinate(
+            bounds.min_y - threshold_mil);
+        const std::int64_t max_y = cell_coordinate(
+            bounds.max_y + threshold_mil);
+        for (std::int64_t x = min_x; x <= max_x; ++x) {
+            for (std::int64_t y = min_y; y <= max_y; ++y) {
+                low_grid[{x, y}].push_back(index);
+            }
+        }
+    }
+
+    for (const Candidate& high : high_candidates) {
+        const Bounds& bounds = high.shape.bounds;
+        const std::int64_t min_x =
+            cell_coordinate(bounds.min_x);
+        const std::int64_t max_x =
+            cell_coordinate(bounds.max_x);
+        const std::int64_t min_y =
+            cell_coordinate(bounds.min_y);
+        const std::int64_t max_y =
+            cell_coordinate(bounds.max_y);
+        std::unordered_set<std::size_t> seen;
+        for (std::int64_t x = min_x; x <= max_x; ++x) {
+            for (std::int64_t y = min_y; y <= max_y; ++y) {
+                const auto found = low_grid.find({x, y});
+                if (found == low_grid.end()) {
+                    continue;
+                }
+                for (std::size_t index : found->second) {
+                    if (!seen.insert(index).second) {
+                        continue;
+                    }
+                    const Candidate& low = low_candidates[index];
+                    if (bounds_distance(
+                            high.shape.bounds,
+                            low.shape.bounds) >=
+                        threshold_mil) {
+                        continue;
+                    }
+                    ++result.analyzed_pairs;
+                    const ClearanceMeasurement measurement =
+                        measure_copper_clearance(
+                            high.object, low.object);
+                    if (!std::isfinite(
+                            measurement.edge_gap_mm) ||
+                        measurement.edge_gap_mm +
+                                1e-9 >=
+                            config.clearance_mm) {
+                        continue;
+                    }
+                    result.findings.push_back({
+                        high.object,
+                        low.object,
+                        measurement,
+                    });
+                }
+            }
+        }
+    }
+
+    std::sort(
+        result.findings.begin(),
+        result.findings.end(),
+        [](const HighLowVoltageFinding& left,
+           const HighLowVoltageFinding& right) {
+            if (std::abs(
+                    left.measurement.edge_gap_mm -
+                    right.measurement.edge_gap_mm) >
+                1e-12) {
+                return left.measurement.edge_gap_mm <
+                       right.measurement.edge_gap_mm;
+            }
+            if (left.high.primitive_id !=
+                right.high.primitive_id) {
+                return left.high.primitive_id <
+                       right.high.primitive_id;
+            }
+            return left.low.primitive_id <
+                   right.low.primitive_id;
+        });
+    return result;
+}
+
+}  // namespace eda_fixer
