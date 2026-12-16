@@ -46,22 +46,30 @@ def parse_json_output(text):
     return None
 
 
-def run_json(command, timeout=300):
+def run_json(command, timeout=300, stream_stderr=False):
+    options = {
+        "cwd": str(ROOT),
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "check": False,
+    }
+    if stream_stderr:
+        options["stdout"] = subprocess.PIPE
+        options["stderr"] = None
+    else:
+        options["capture_output"] = True
     result = subprocess.run(
         [str(part) for part in command],
-        cwd=str(ROOT),
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-        timeout=timeout,
-        check=False,
+        **options,
     )
     payload = parse_json_output(result.stdout)
     if result.returncode != 0 or not isinstance(payload, dict):
+        stderr_text = result.stderr or ""
         raise RuntimeError(
             f"command failed: {' '.join(str(part) for part in command)}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            f"stdout:\n{result.stdout}\nstderr:\n{stderr_text}"
         )
     return payload
 
@@ -310,6 +318,11 @@ def main():
     parser.add_argument("--page", default="")
     parser.add_argument("--skip-drc", action="store_true")
     parser.add_argument("--cli", default="")
+    parser.add_argument(
+        "--stream-progress",
+        action="store_true",
+        help="Stream context/detect stderr progress to the terminal",
+    )
     args = parser.parse_args()
 
     context_command = [CONTEXT_BIN, "--project", args.project]
@@ -317,7 +330,11 @@ def main():
         context_command += ["--schematic", args.schematic]
     if args.page:
         context_command += ["--page", args.page]
-    context = run_json(context_command, timeout=180)
+    context = run_json(
+        context_command,
+        timeout=180,
+        stream_stderr=args.stream_progress,
+    )
 
     detect_command = [
         DETECT_BIN,
@@ -332,7 +349,11 @@ def main():
         detect_command += ["--cli", args.cli]
 
     print("[detect-all] 正在检测第 1 块 PCB...", file=sys.stderr, flush=True)
-    first = run_json(detect_command + ["--pcb-index", "0"], timeout=300)
+    first = run_json(
+        detect_command + ["--pcb-index", "0"],
+        timeout=300,
+        stream_stderr=args.stream_progress,
+    )
     total = int(first.get("pcb", {}).get("pcbTotal", 0) or 0)
     results = [first]
     print(
@@ -349,6 +370,7 @@ def main():
         results.append(run_json(
             detect_command + ["--pcb-index", str(index)],
             timeout=300,
+            stream_stderr=args.stream_progress,
         ))
         print(
             f"[detect-all] 第 {index + 1}/{total} 块 PCB 完成",

@@ -499,8 +499,15 @@ def run_detection(
         "--page",
         layout.page_name,
         "--skip-drc",
-        "--stream-progress",
     ]
+    try:
+        detect_all_source = runner.DETECT_ALL.read_text(
+            encoding="utf-8", errors="ignore"
+        )
+    except OSError:
+        detect_all_source = ""
+    if "--stream-progress" in detect_all_source:
+        command.append("--stream-progress")
     log(f"运行 {rules_path.stem.replace('rules-', '')} 检测...")
     with output_path.open(
         "w", encoding="utf-8", errors="replace"

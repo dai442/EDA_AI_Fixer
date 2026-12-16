@@ -103,6 +103,11 @@ assert "config.high" in js
 assert "config.low3v3" in js
 assert "config.lowGnd" in js
 
+detect_all_source = (root / "scripts/detect_all.py").read_text(
+    encoding="utf-8"
+)
+assert "--stream-progress" in detect_all_source
+
 projected = module.expected_contract("projected", nets)
 same_layer = module.expected_contract("same-layer", nets)
 assert projected["pcb"]["violatingPairs"] == 5
