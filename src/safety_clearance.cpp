@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -718,7 +719,46 @@ bool make_shape(const ClearanceCopperObject& object,
             object.width_mil / 2.0 + sagitta;
         shape->quality =
             "conservative-arc-capsule-chain";
-    } else if (kind == "POUR") {
+    } else if (kind == "POUR" || kind == "FILL") {
+        if (object.stroke_width_mil > 0.0 &&
+            !object.stroke_paths.empty()) {
+            for (const auto& input_path :
+                 object.stroke_paths) {
+                std::vector<Point> path;
+                for (const auto& input_point : input_path) {
+                    if (!std::isfinite(input_point.x_mil) ||
+                        !std::isfinite(input_point.y_mil)) {
+                        continue;
+                    }
+                    const Point candidate{
+                        input_point.x_mil,
+                        input_point.y_mil,
+                    };
+                    if (path.empty() ||
+                        distance(path.back(), candidate) >
+                            kGeometryEpsilon) {
+                        path.push_back(candidate);
+                    }
+                }
+                for (std::size_t index = 1;
+                     index < path.size(); ++index) {
+                    shape->segments.push_back(
+                        {path[index - 1], path[index]});
+                }
+            }
+            if (shape->segments.empty()) {
+                return false;
+            }
+            shape->kind = ShapeKind::CapsuleChain;
+            shape->radius =
+                object.stroke_width_mil / 2.0 + 1.0;
+            shape->quality =
+                object.geometry_quality.empty()
+                    ? "conservative-sampled-copper-stroke-step-2mil"
+                    : object.geometry_quality;
+            shape->bounds = compute_bounds(*shape);
+            return true;
+        }
         for (const auto& input_ring :
              object.pour_rings) {
             std::vector<Point> ring;
@@ -749,8 +789,11 @@ bool make_shape(const ClearanceCopperObject& object,
             return false;
         }
         shape->kind = ShapeKind::Pour;
-        shape->quality =
-            "sampled-pour-boundary-step-2mil";
+        shape->quality = !object.geometry_quality.empty()
+            ? object.geometry_quality
+            : (kind == "FILL"
+                   ? "sampled-primitive-fill-boundary-step-2mil"
+                   : "sampled-pour-boundary-step-2mil");
     } else if (kind == "PAD") {
         const std::string pad_shape =
             uppercase_ascii(object.pad_shape);
@@ -1180,6 +1223,27 @@ HighLowVoltageConfig parse_high_low_voltage_config(
         throw std::runtime_error(
             "highLowVoltage must be an object");
     }
+    for (auto it = section.begin(); it != section.end(); ++it) {
+        bool known = false;
+        for (const char* key : {
+                 "enabled",
+                 "clearanceMm",
+                 "layerMode",
+                 "highVoltageNetPatterns",
+                 "lowVoltageNetPatterns",
+                 "excludedDesignatorPatterns",
+                 "excludedComponentPatterns",
+             }) {
+            if (it.key() == key) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            throw std::runtime_error(
+                "unknown highLowVoltage key: " + it.key());
+        }
+    }
     if (section.contains("enabled")) {
         if (!section["enabled"].is_boolean()) {
             throw std::runtime_error(
@@ -1235,6 +1299,24 @@ HighLowVoltageConfig parse_high_low_voltage_config(
         section, "excludedComponentPatterns",
         config.excluded_component_patterns);
     return config;
+}
+
+nlohmann::json high_low_voltage_config_json(
+    const HighLowVoltageConfig& config) {
+    return {
+        {"enabled", config.enabled},
+        {"clearanceMm", config.clearance_mm},
+        {"layerMode", high_low_voltage_layer_mode_name(
+                          config.layer_mode)},
+        {"highVoltageNetPatterns",
+         config.high_voltage_net_patterns},
+        {"lowVoltageNetPatterns",
+         config.low_voltage_net_patterns},
+        {"excludedDesignatorPatterns",
+         config.excluded_designator_patterns},
+        {"excludedComponentPatterns",
+         config.excluded_component_patterns},
+    };
 }
 
 std::string high_low_voltage_layer_mode_name(

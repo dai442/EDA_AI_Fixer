@@ -20,6 +20,9 @@ first = {
         "viaCount": 10,
         "diagnostics": 1,
         "diffPairDiagnostics": 1,
+        "pouredGridFillCount": 2,
+        "primitiveFillCount": 3,
+        "primitiveFillUnsupportedCount": 0,
     },
     "design": {"nets": []},
 }
@@ -36,6 +39,9 @@ second = {
         "viaCount": 7,
         "diagnostics": 2,
         "diffPairDiagnostics": 1,
+        "pouredGridFillCount": 1,
+        "primitiveFillCount": 4,
+        "primitiveFillUnsupportedCount": 1,
     },
     "design": {"nets": []},
 }
@@ -46,6 +52,9 @@ assert merged["pcb"]["pcbTotal"] == 2
 assert merged["pcb"]["viaCount"] == 17
 assert merged["pcb"]["diagnostics"] == 3
 assert merged["pcb"]["diffPairDiagnostics"] == 2
+assert merged["pcb"]["pouredGridFillCount"] == 3
+assert merged["pcb"]["primitiveFillCount"] == 7
+assert merged["pcb"]["primitiveFillUnsupportedCount"] == 1
 assert merged["summary"]["pcbDiagnostics"] == 3
 assert len(merged["issues"]) == 4
 assert sum(1 for item in merged["issues"]

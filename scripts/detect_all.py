@@ -17,6 +17,8 @@ SUM_FIELDS = {
     "viaCount", "analyzedViaPairs", "skippedBlindViaPairs",
     "trackCount", "arcCount", "padCount", "unsupportedPadCount",
     "pourCount", "pouredCount", "unmappedPouredCount",
+    "pouredGridFillCount", "primitiveFillCount",
+    "primitiveFillUnsupportedCount",
     "pouredCopperSurfaceCount", "pouredEdgeCheckSkipped",
     "boardOutlineCount", "boardEdgeDiagnostics",
     "planeDiagnostics", "dfmDiagnostics", "thinTraceCount",

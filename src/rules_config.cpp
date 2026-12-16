@@ -1,6 +1,7 @@
 #include "rules_config.hpp"
 
 #include <fstream>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace eda_fixer {
@@ -54,6 +55,53 @@ bool matches_string(const nlohmann::json& issue,
 
 }  // namespace
 
+void validate_rules_config(const nlohmann::json& document) {
+    if (!document.is_object()) {
+        throw std::runtime_error("rules config must be an object");
+    }
+    for (auto it = document.begin(); it != document.end(); ++it) {
+        if (it.key() != "ignore" &&
+            it.key() != "highLowVoltage") {
+            throw std::runtime_error(
+                "unknown rules config key: " + it.key());
+        }
+    }
+    if (document.contains("ignore") &&
+        !document["ignore"].is_array()) {
+        throw std::runtime_error("rules config ignore must be an array");
+    }
+    if (document.contains("ignore")) {
+        for (const auto& rule : document["ignore"]) {
+            if (!rule.is_object()) {
+                throw std::runtime_error(
+                    "rules config ignore entries must be objects");
+            }
+            for (auto it = rule.begin(); it != rule.end(); ++it) {
+                bool known = false;
+                for (const char* key : {
+                         "code",
+                         "designator",
+                         "net",
+                         "source",
+                         "pcbName",
+                         "padId",
+                         "primitiveId",
+                         "reason",
+                     }) {
+                    if (it.key() == key) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    throw std::runtime_error(
+                        "unknown ignore rule key: " + it.key());
+                }
+            }
+        }
+    }
+}
+
 nlohmann::json load_rules_config(const std::string& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -61,13 +109,7 @@ nlohmann::json load_rules_config(const std::string& path) {
     }
     nlohmann::json document;
     input >> document;
-    if (!document.is_object()) {
-        throw std::runtime_error("rules config must be an object");
-    }
-    if (document.contains("ignore") &&
-        !document["ignore"].is_array()) {
-        throw std::runtime_error("rules config ignore must be an array");
-    }
+    validate_rules_config(document);
     return document;
 }
 

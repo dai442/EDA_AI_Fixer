@@ -44,7 +44,7 @@ struct ClearancePoint {
 };
 
 struct ClearanceCopperObject {
-    std::string kind;  // Track, Arc, Via, Pad, Pour
+    std::string kind;  // Track, Arc, Via, Pad, Pour, Fill
     std::string primitive_id;
     std::string net;
     std::string layer;
@@ -64,6 +64,9 @@ struct ClearanceCopperObject {
     double arc_angle_deg = 0.0;
     std::string pour_id;
     std::vector<std::vector<ClearancePoint>> pour_rings;
+    std::vector<std::vector<ClearancePoint>> stroke_paths;
+    double stroke_width_mil = 0.0;
+    std::string geometry_quality;
 };
 
 struct ClearanceMeasurement {
@@ -101,6 +104,9 @@ struct HighLowVoltageGroup {
 
 HighLowVoltageConfig parse_high_low_voltage_config(
     const nlohmann::json& rules_config);
+
+nlohmann::json high_low_voltage_config_json(
+    const HighLowVoltageConfig& config);
 
 std::string high_low_voltage_layer_mode_name(
     HighLowVoltageLayerMode mode);

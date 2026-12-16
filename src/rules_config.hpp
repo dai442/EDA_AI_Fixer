@@ -7,6 +7,7 @@
 
 namespace eda_fixer {
 
+void validate_rules_config(const nlohmann::json& document);
 nlohmann::json load_rules_config(const std::string& path);
 bool issue_matches_ignore(const nlohmann::json& issue,
                           const nlohmann::json& rule);

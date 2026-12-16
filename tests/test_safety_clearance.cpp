@@ -205,6 +205,18 @@ int main() {
             custom, "SEC_5V") != VoltageDomain::Low) {
         return fail("custom safety configuration mismatch");
     }
+    const json effective =
+        eda_fixer::high_low_voltage_config_json(custom);
+    if (!effective["enabled"].get<bool>() ||
+        !nearly_equal(
+            effective["clearanceMm"].get<double>(), 1.2) ||
+        effective["layerMode"] != "same-layer" ||
+        effective["highVoltageNetPatterns"] !=
+            json::array({"PRI*"}) ||
+        effective["excludedComponentPatterns"] !=
+            json::array({"*transformer*"})) {
+        return fail("effective safety configuration echo mismatch");
+    }
     bool rejected = false;
     try {
         eda_fixer::parse_high_low_voltage_config({
@@ -226,6 +238,17 @@ int main() {
     }
     if (!rejected) {
         return fail("invalid layer mode was accepted");
+    }
+    rejected = false;
+    try {
+        eda_fixer::parse_high_low_voltage_config({
+            {"highLowVoltage", {{"clearanceMmm", 2.54}}},
+        });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        return fail("unknown safety key was accepted");
     }
 
     const double one_mm_mil = 1.0 / 0.0254;
@@ -541,6 +564,55 @@ int main() {
         return fail("pour-to-pour clearance mismatch");
     }
 
+    ClearanceCopperObject primitive_fill = high_pour;
+    primitive_fill.kind = "Fill";
+    primitive_fill.primitive_id = "fill1";
+    primitive_fill.pour_id.clear();
+    primitive_fill.geometry_quality =
+        "sampled-primitive-fill-boundary-step-2mil";
+    const auto fill_gap =
+        eda_fixer::measure_copper_clearance(
+            primitive_fill, low_above_pour);
+    if (!nearly_equal(fill_gap.edge_gap_mm, 1.0) ||
+        fill_gap.geometry_quality_a !=
+            "sampled-primitive-fill-boundary-step-2mil") {
+        return fail("primitive fill clearance mismatch");
+    }
+
+    ClearanceCopperObject grid_pour;
+    grid_pour.kind = "Pour";
+    grid_pour.primitive_id = "grid-pour";
+    grid_pour.pour_id = "grid-border";
+    grid_pour.net = "220V";
+    grid_pour.layer = "1";
+    grid_pour.stroke_width_mil = 10.0;
+    grid_pour.geometry_quality =
+        "conservative-poured-grid-stroke-step-2mil";
+    grid_pour.stroke_paths = {
+        {{0.0, 0.0}, {0.0, 1000.0}},
+        {{1000.0, 0.0}, {1000.0, 1000.0}},
+    };
+    const ClearanceCopperObject low_grid_track =
+        track("lgrid", "3V3",
+              11.0 + one_mm_mil, 0.0,
+              11.0 + one_mm_mil, 1000.0, 10.0);
+    const auto grid_gap =
+        eda_fixer::measure_copper_clearance(
+            grid_pour, low_grid_track);
+    if (!nearly_equal(grid_gap.edge_gap_mm, 1.0) ||
+        grid_gap.geometry_quality_a !=
+            "conservative-poured-grid-stroke-step-2mil" ||
+        grid_gap.measurement_quality !=
+            "conservative-2d-copper-edge") {
+        return fail("poured grid stroke clearance mismatch");
+    }
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {grid_pour, low_grid_track});
+    if (evaluation.findings.size() != 1) {
+        return fail("poured grid pair was not detected");
+    }
+
     const ClearanceCopperObject high_rect =
         pad("hp1", "220V", "RECT", 0.0, 0.0,
             20.0, 20.0);
@@ -617,6 +689,20 @@ int main() {
         regular_polygon_gap.geometry_quality_a !=
             "conservative-pad-regular-polygon-circle-6") {
         return fail("regular polygon pad mismatch");
+    }
+    const ClearanceCopperObject assumed_ngon =
+        pad("hngon-assumed", "220V", "NGON", 0.0, 0.0,
+            40.0, 40.0, 0.0, "", "", 0.0, 0);
+    const auto assumed_ngon_gap =
+        eda_fixer::measure_copper_clearance(
+            assumed_ngon, low_ngon_circle);
+    if (!nearly_equal(
+            assumed_ngon_gap.edge_gap_mm, 1.0) ||
+        assumed_ngon_gap.geometry_quality_a !=
+            "assumed-pad-ngon-circle" ||
+        assumed_ngon_gap.measurement_quality !=
+            "partially-assumed-2d-copper-edge") {
+        return fail("missing NGON side count fallback mismatch");
     }
 
     ClearanceCopperObject multi_layer_pad = low_rect;

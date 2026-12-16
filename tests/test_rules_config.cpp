@@ -1,4 +1,5 @@
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 #include "json.hpp"
@@ -38,6 +39,32 @@ int main() {
     }
     if (kept[0]["designator"] != "U5") {
         std::cerr << "wrong issue kept\n";
+        return 1;
+    }
+    bool rejected = false;
+    try {
+        eda_fixer::validate_rules_config({
+            {"unknownRule", true},
+        });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        std::cerr << "unknown top-level rule key was accepted\n";
+        return 1;
+    }
+    rejected = false;
+    try {
+        eda_fixer::validate_rules_config({
+            {"ignore", json::array({
+                {{"code", "X"}, {"typo", "Y"}},
+            })},
+        });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        std::cerr << "unknown ignore rule key was accepted\n";
         return 1;
     }
     std::cout << "rules config tests passed\n";

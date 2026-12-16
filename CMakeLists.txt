@@ -398,3 +398,9 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eda_cli_resolution.py
           $<TARGET_FILE:test_eda_cli>
 )
+
+add_test(
+  NAME detect_safety_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_safety_contract.py
+)

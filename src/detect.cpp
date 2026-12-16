@@ -984,6 +984,10 @@ eda_fixer::ClearanceCopperObject clearance_object_from_json(
         clearance_number(value, "arcAngleDeg");
     object.pour_id =
         clearance_text(value, "pourId");
+    object.stroke_width_mil =
+        clearance_number(value, "strokeWidthMil");
+    object.geometry_quality =
+        clearance_text(value, "geometryQuality");
     if (value.contains("rings") &&
         value["rings"].is_array()) {
         for (const json& ring_value :
@@ -1010,6 +1014,33 @@ eda_fixer::ClearanceCopperObject clearance_object_from_json(
             if (!ring.empty()) {
                 object.pour_rings.push_back(
                     std::move(ring));
+            }
+        }
+    }
+    if (value.contains("strokePaths") &&
+        value["strokePaths"].is_array()) {
+        for (const json& path_value :
+             value["strokePaths"]) {
+            if (!path_value.is_array()) {
+                continue;
+            }
+            std::vector<eda_fixer::ClearancePoint> path;
+            for (const json& point_value : path_value) {
+                if (!point_value.is_object()) {
+                    continue;
+                }
+                eda_fixer::ClearancePoint point;
+                point.x_mil =
+                    clearance_number(point_value, "x");
+                point.y_mil =
+                    clearance_number(point_value, "y");
+                if (std::isfinite(point.x_mil) &&
+                    std::isfinite(point.y_mil)) {
+                    path.push_back(point);
+                }
+            }
+            if (path.size() >= 2) {
+                object.stroke_paths.push_back(std::move(path));
             }
         }
     }
@@ -1052,6 +1083,24 @@ json clearance_object_evidence(
         }
         evidence["pourBoundaryPointCount"] =
             boundary_point_count;
+    }
+    if (!object.geometry_quality.empty()) {
+        evidence["geometryQuality"] =
+            object.geometry_quality;
+    }
+    if (object.stroke_width_mil > 0.0) {
+        evidence["strokeWidthMil"] =
+            object.stroke_width_mil;
+    }
+    if (!object.stroke_paths.empty()) {
+        std::size_t stroke_point_count = 0;
+        for (const auto& path : object.stroke_paths) {
+            stroke_point_count += path.size();
+        }
+        evidence["strokePathCount"] =
+            object.stroke_paths.size();
+        evidence["strokePointCount"] =
+            stroke_point_count;
     }
     return evidence;
 }
@@ -2394,6 +2443,9 @@ int main(int argc, char** argv) {
         "let pourCount = 0; "
         "let pouredCount = 0; "
         "let unmappedPouredCount = 0; "
+        "let pouredGridFillCount = 0; "
+        "let primitiveFillCount = 0; "
+        "let primitiveFillUnsupportedCount = 0; "
         "let planeGeometrySkipped = 0; "
         "const edgeMap = {}; "
         "let boardOutlineCount = 0; "
@@ -2633,6 +2685,50 @@ int main(int argc, char** argv) {
         "  } "
         "  return ring; "
         "}; "
+        "const highLowVoltagePathSources = path => { "
+        "  if (!path) return []; "
+        "  let rawSources = []; "
+        "  try { "
+        "    if (typeof path.getSourceStrictComplex === 'function') { "
+        "      rawSources = path.getSourceStrictComplex(); "
+        "    } else if (typeof path.getSource === 'function') { "
+        "      const source = path.getSource(); "
+        "      rawSources = Array.isArray(source) && "
+        "        Array.isArray(source[0]) "
+        "        ? source : [source]; "
+        "    } "
+        "  } catch (error) { "
+        "    return []; "
+        "  } "
+        "  if (!Array.isArray(rawSources)) return []; "
+        "  if (rawSources.length && "
+        "      !Array.isArray(rawSources[0])) { "
+        "    rawSources = [rawSources]; "
+        "  } "
+        "  return rawSources; "
+        "}; "
+        "const highLowVoltageDensify = (points, step) => { "
+        "  const dense = []; "
+        "  if (!Array.isArray(points) || !points.length) "
+        "    return dense; "
+        "  highLowVoltageAppendPoint(dense, points[0]); "
+        "  for (let index = 1; index < points.length; index += 1) { "
+        "    const start = points[index - 1]; "
+        "    const end = points[index]; "
+        "    const span = Math.hypot("
+        "      end.x - start.x, end.y - start.y); "
+        "    const pieces = Math.max(1, Math.ceil("
+        "      span / Math.max(step, 0.5))); "
+        "    for (let piece = 1; piece <= pieces; piece += 1) { "
+        "      const ratio = piece / pieces; "
+        "      highLowVoltageAppendPoint(dense, { "
+        "        x: start.x + (end.x - start.x) * ratio, "
+        "        y: start.y + (end.y - start.y) * ratio "
+        "      }); "
+        "    } "
+        "  } "
+        "  return dense; "
+        "}; "
         "if (pcb && pcb.uuid) { "
         "  const tabId = await "
         "    eda.dmt_EditorControl.openDocument(pcb.uuid); "
@@ -2727,93 +2823,189 @@ int main(int argc, char** argv) {
         "          ? pouredResult.value : []); "
         "    pouredCount = pouredList.length; "
         "    for (const poured of pouredList) { "
+        "      const primitiveId = poured.getState_PrimitiveId(); "
         "      const pourId = poured.getState_PourPrimitiveId(); "
         "      const pourNet = pourId ? pourNets[pourId] : ''; "
-        "      if (!pourNet) { "
+        "      if (!pourNet) "
         "        unmappedPouredCount += 1; "
-        "        continue; "
-        "      } "
         "      const layer = poured.getState_Layer(); "
         "      const fills = poured.getState_PourFills(); "
         "      const clearanceRings = []; "
+        "      const clearanceStrokes = []; "
+        "      let gridLineWidth = 0; "
         "      let clearancePourFailed = false; "
-        "      const clearanceDomain = highLowVoltageConfig.enabled "
+        "      const clearanceDomain = pourNet && "
+        "        highLowVoltageConfig.enabled "
         "        ? highLowVoltageDomain(pourNet) : ''; "
         "      for (const fill of fills) { "
-        "        if (!fill || !fill.fill || !fill.path) continue; "
+        "        if (!fill || !fill.path) continue; "
+        "        const isGridFill = fill.fill === false; "
+        "        const fillLineWidth = Number(fill.lineWidth || 0); "
+        "        if (isGridFill) { "
+        "          pouredGridFillCount += 1; "
+        "          if (fillLineWidth > 0 && gridLineWidth <= 0) "
+        "            gridLineWidth = fillLineWidth; "
+        "        } "
         "        edgeCopperSurfaces.push({ "
         "          kind: 'Poured', "
-        "          primitiveId: poured.getState_PrimitiveId(), "
-        "          net: pourNet, layer, path: fill.path "
+        "          primitiveId, net: pourNet, layer, path: fill.path, "
+        "          grid: isGridFill, "
+        "          lineWidth: isGridFill ? fillLineWidth : 0 "
         "        }); "
         "        if (clearanceDomain) { "
-        "          try { "
-        "            let rawSources = []; "
-        "            if (typeof fill.path.getSourceStrictComplex === "
-        "                'function') { "
-        "              rawSources = "
-        "                fill.path.getSourceStrictComplex(); "
-        "            } else if (typeof fill.path.getSource === "
-        "                       'function') { "
-        "              const source = fill.path.getSource(); "
-        "              rawSources = Array.isArray(source) && "
-        "                Array.isArray(source[0]) "
-        "                ? source : [source]; "
+        "          const rawSources = "
+        "            highLowVoltagePathSources(fill.path); "
+        "          if (!rawSources.length) "
+        "            clearancePourFailed = true; "
+        "          for (const rawSource of rawSources) { "
+        "            const sampled = highLowVoltageSampleSource("
+        "              rawSource, 2); "
+        "            if (isGridFill) { "
+        "              if (fillLineWidth > 0 && "
+        "                  sampled.length >= 2) "
+        "                clearanceStrokes.push(sampled); "
+        "            } else if (sampled.length >= 3) { "
+        "              clearanceRings.push(sampled); "
         "            } "
-        "            if (!Array.isArray(rawSources)) rawSources = []; "
-        "            for (const rawSource of rawSources) { "
-        "              const ring = highLowVoltageSampleSource("
-        "                rawSource, 2); "
-        "              if (ring.length >= 3) "
-        "                clearanceRings.push(ring); "
+        "          } "
+        "        } "
+        "        if (pourNet) { "
+        "          try { "
+        "            for (const via of vias) { "
+        "              if (!via.net || via.net === pourNet || "
+        "                  via.blindViaName) continue; "
+        "              const point = { x: via.x, y: via.y }; "
+        "              const inside = eda.sys_Math.containsPoint("
+        "                fill.path, point); "
+        "              const boundaryMil = "
+        "                eda.sys_Math.distanceToPoint("
+        "                  fill.path, point); "
+        "              const copperRadius = via.diameterMil / 2 + "
+        "                (isGridFill ? fillLineWidth / 2 : 0); "
+        "              const gapMm = inside "
+        "                ? -(copperRadius) * 0.0254 "
+        "                : (boundaryMil - copperRadius) * 0.0254; "
+        "              if (gapMm >= identity.planeClearanceMm) "
+        "                continue; "
+        "              const key = via.primitiveId + '|' + "
+        "                primitiveId + '|' + fill.id; "
+        "              const finding = { "
+        "                via, pourNet, pourId, layer, fillId: fill.id, "
+        "                inside, "
+        "                boundaryDistanceMm: "
+        "                  boundaryMil * 0.0254, "
+        "                copperEdgeGapMm: gapMm "
+        "              }; "
+        "              if (!planeMap[key] || gapMm < "
+        "                  planeMap[key].copperEdgeGapMm) { "
+        "                planeMap[key] = finding; "
+        "              } "
         "            } "
         "          } catch (error) { "
-        "            clearancePourFailed = true; "
+        "            planeGeometrySkipped += 1; "
         "          } "
-        "        } "
-        "        try { "
-        "        for (const via of vias) { "
-        "          if (!via.net || via.net === pourNet || "
-        "              via.blindViaName) continue; "
-        "          const point = { x: via.x, y: via.y }; "
-        "          const inside = eda.sys_Math.containsPoint("
-        "            fill.path, point); "
-        "          const boundaryMil = eda.sys_Math.distanceToPoint("
-        "            fill.path, point); "
-        "          const gapMm = inside "
-        "            ? -(via.diameterMil / 2) * 0.0254 "
-        "            : (boundaryMil - via.diameterMil / 2) * 0.0254; "
-        "          if (gapMm >= identity.planeClearanceMm) continue; "
-        "          const key = via.primitiveId + '|' + "
-        "            poured.getState_PrimitiveId() + '|' + fill.id; "
-        "          const finding = { "
-        "            via, pourNet, pourId, layer, fillId: fill.id, "
-        "            inside, boundaryDistanceMm: boundaryMil * 0.0254, "
-        "            copperEdgeGapMm: gapMm "
-        "          }; "
-        "          if (!planeMap[key] || gapMm < "
-        "              planeMap[key].copperEdgeGapMm) { "
-        "            planeMap[key] = finding; "
-        "          } "
-        "        } "
-        "        } catch (error) { "
-        "          planeGeometrySkipped += 1; "
         "        } "
         "      } "
         "      if (clearanceDomain) { "
-        "        if (clearanceRings.length) { "
+        "        if (clearanceStrokes.length && gridLineWidth > 0) { "
         "          highLowVoltageCandidates.push({ "
         "            kind: 'Pour', "
-        "            primitiveId: poured.getState_PrimitiveId(), "
+        "            primitiveId, "
+        "            pourId: pourId || '', "
+        "            net: pourNet, layer: String(layer), "
+        "            strokePaths: clearanceStrokes, "
+        "            strokeWidthMil: gridLineWidth, "
+        "            geometryQuality: "
+        "              'conservative-poured-grid-stroke-step-2mil', "
+        "            voltageDomain: clearanceDomain "
+        "          }); "
+        "        } else if (clearanceRings.length) { "
+        "          highLowVoltageCandidates.push({ "
+        "            kind: 'Pour', "
+        "            primitiveId, "
         "            pourId: pourId || '', "
         "            net: pourNet, layer: String(layer), "
         "            rings: clearanceRings, "
+        "            geometryQuality: "
+        "              'sampled-poured-boundary-step-2mil', "
         "            voltageDomain: clearanceDomain "
         "          }); "
         "        } else if (clearancePourFailed || fills.length) { "
         "          highLowVoltageUnsupportedObjects += 1; "
         "        } "
         "      } "
+        "    } "
+        "    const primitiveFillResult = await "
+        "      eda.pcb_PrimitiveFill.getAll(); "
+        "    const primitiveFillList = Array.isArray(primitiveFillResult) "
+        "      ? primitiveFillResult "
+        "      : (primitiveFillResult && "
+        "         Array.isArray(primitiveFillResult.value) "
+        "          ? primitiveFillResult.value : []); "
+        "    primitiveFillCount = primitiveFillList.length; "
+        "    for (const primitiveFill of primitiveFillList) { "
+        "      if (!primitiveFill) continue; "
+        "      const layerValue = Number("
+        "        primitiveFill.getState_Layer()); "
+        "      const copperFillLayer = layerValue === 1 || "
+        "        layerValue === 2 || layerValue === 12 || "
+        "        (layerValue >= 15 && layerValue <= 44); "
+        "      if (!copperFillLayer) continue; "
+        "      const primitiveId = "
+        "        primitiveFill.getState_PrimitiveId(); "
+        "      const net = primitiveFill.getState_Net ? "
+        "        (primitiveFill.getState_Net() || '') : ''; "
+        "      const rawFillMode = "
+        "        primitiveFill.getState_FillMode ? "
+        "          Number(primitiveFill.getState_FillMode()) : 0; "
+        "      const fillMode = Number.isFinite(rawFillMode) "
+        "        ? rawFillMode : 0; "
+        "      if (fillMode !== 0 && fillMode !== 1 && "
+        "          fillMode !== 2) { "
+        "        primitiveFillUnsupportedCount += 1; "
+        "        continue; "
+        "      } "
+        "      let complexPolygon = null; "
+        "      try { "
+        "        complexPolygon = "
+        "          primitiveFill.getState_ComplexPolygon(); "
+        "      } catch (error) { "
+        "        complexPolygon = null; "
+        "      } "
+        "      if (!complexPolygon) { "
+        "        primitiveFillUnsupportedCount += 1; "
+        "        continue; "
+        "      } "
+        "      edgeCopperSurfaces.push({ "
+        "        kind: 'Fill', primitiveId, net, layer: layerValue, "
+        "        path: complexPolygon, grid: false, lineWidth: 0, "
+        "        fillMode, envelope: fillMode === 1 "
+        "      }); "
+        "      if (!highLowVoltageConfig.enabled) continue; "
+        "      const domain = highLowVoltageDomain(net); "
+        "      if (!domain) continue; "
+        "      const rawSources = "
+        "        highLowVoltagePathSources(complexPolygon); "
+        "      const rings = []; "
+        "      for (const rawSource of rawSources) { "
+        "        const sampled = highLowVoltageSampleSource("
+        "          rawSource, 2); "
+        "        if (sampled.length >= 3) rings.push(sampled); "
+        "      } "
+        "      if (!rings.length) { "
+        "        primitiveFillUnsupportedCount += 1; "
+        "        highLowVoltageUnsupportedObjects += 1; "
+        "        continue; "
+        "      } "
+        "      highLowVoltageCandidates.push({ "
+        "        kind: 'Fill', primitiveId, net, "
+        "        layer: String(layerValue), rings, "
+        "        geometryQuality: fillMode === 1 "
+        "          ? 'conservative-primitive-fill-mesh-"
+        "envelope-step-2mil' "
+        "          : 'sampled-primitive-fill-boundary-step-2mil', "
+        "        voltageDomain: domain "
+        "      }); "
         "    } "
         "    const outlineResult = await "
         "      eda.pcb_PrimitivePolyline.getAll(); "
@@ -3505,19 +3697,16 @@ int main(int argc, char** argv) {
         "          const padWidth = Number(rawShape[1]); "
         "          const padHeight = padShape === 'NGON' "
         "            ? padWidth : Number(rawShape[2]); "
-        "          const padSides = padShape === 'NGON' "
+        "          const rawPadSides = padShape === 'NGON' "
         "            ? Number(rawShape[2]) : 0; "
+        "          const padSides = padShape === 'NGON' && "
+        "            Number.isInteger(rawPadSides) && "
+        "            rawPadSides > 2 ? rawPadSides : 0; "
         "          const padCornerRound = padShape === 'RECT' "
         "            ? Number(rawShape[3] || 0) : 0; "
         "          if (!Number.isFinite(padWidth) || "
         "              !Number.isFinite(padHeight) || "
         "              padWidth <= 0 || padHeight <= 0) { "
-        "            highLowVoltageUnsupportedObjects += 1; "
-        "            continue; "
-        "          } "
-        "          if (padShape === 'NGON' && "
-        "              (!Number.isInteger(padSides) || "
-        "               padSides <= 2)) { "
         "            highLowVoltageUnsupportedObjects += 1; "
         "            continue; "
         "          } "
@@ -3549,14 +3738,19 @@ int main(int argc, char** argv) {
         "        } "
         "      } "
         "      for (const surface of edgeCopperSurfaces) { "
-        "        pouredEdgeCheckSkipped += 1; "
-        "        continue; "
         "        let inside = true; "
         "        let nearest = Infinity; "
         "        let pointCount = 0; "
+        "        let polygonCount = 0; "
+        "        let polygons = []; "
         "        try { "
-        "          const polygons = surface.path.toPolygon(); "
-        "          for (const polygon of polygons) { "
+        "          polygons = surface.path.toPolygon() || []; "
+        "        } catch (error) { "
+        "          polygons = []; "
+        "        } "
+        "        for (const polygon of polygons) { "
+        "          polygonCount += 1; "
+        "          try { "
         "            const points = polygon.discretize({ step: 5 }); "
         "            for (const point of points) { "
         "              pointCount += 1; "
@@ -3564,16 +3758,51 @@ int main(int argc, char** argv) {
         "              nearest = Math.min(nearest, "
         "                edgeDistance(point)); "
         "            } "
+        "          } catch (error) { "
+        "            continue; "
         "          } "
-        "        } catch (error) { "
+        "        } "
+        "        if (!pointCount) { "
+        "          const rawSources = "
+        "            highLowVoltagePathSources(surface.path); "
+        "          for (const rawSource of rawSources) { "
+        "            const sampled = highLowVoltageDensify("
+        "              highLowVoltageSampleSource(rawSource, 5), 5); "
+        "            for (const point of sampled) { "
+        "              pointCount += 1; "
+        "              inside = inside && insideBoard(point); "
+        "              nearest = Math.min(nearest, "
+        "                edgeDistance(point)); "
+        "            } "
+        "          } "
+        "        } "
+        "        if (!pointCount || !Number.isFinite(nearest)) { "
         "          pouredEdgeCheckSkipped += 1; "
         "          continue; "
         "        } "
-        "        if (!pointCount || !Number.isFinite(nearest)) continue; "
-        "        edgeFinding('Poured', surface.primitiveId, "
-        "          surface.net, surface.layer, inside, nearest, 0, "
-        "          'sampled-poured-boundary', "
-        "          { sampledBoundaryPointCount: pointCount }); "
+        "        const gridFill = Boolean(surface.grid); "
+        "        const lineWidth = Number(surface.lineWidth || 0); "
+        "        const samplingMarginMil = 3; "
+        "        const copperRadiusMil = "
+        "          (gridFill && lineWidth > 0 ? lineWidth / 2 : 0) + "
+        "          samplingMarginMil; "
+        "        const quality = surface.kind === 'Fill' "
+        "          ? (surface.envelope "
+        "              ? 'conservative-primitive-fill-mesh-"
+        "envelope-step-5mil' "
+        "              : 'sampled-primitive-fill-boundary-step-5mil') "
+        "          : (gridFill "
+        "              ? 'conservative-poured-grid-stroke-step-5mil' "
+        "              : 'sampled-poured-boundary-step-5mil'); "
+        "        edgeFinding(surface.kind === 'Fill' ? 'Fill' : 'Poured', "
+        "          surface.primitiveId, surface.net, surface.layer, "
+        "          inside, nearest, copperRadiusMil, quality, "
+        "          { sampledBoundaryPointCount: pointCount, "
+        "            polygonCount, gridFill, "
+        "            fillMode: surface.fillMode, "
+        "            envelope: Boolean(surface.envelope), "
+        "            lineWidthMil: lineWidth, "
+        "            samplingMarginMil }); "
         "      } "
         "      for (const finding of Object.values(dfmMap)) { "
         "        if (finding.kind !== 'ViaInPad') continue; "
@@ -3601,6 +3830,8 @@ int main(int argc, char** argv) {
         "  ready, viaCount: vias.length, "
         "  analyzedPairs, skippedBlindPairs, findings, "
         "  pourCount, pouredCount, unmappedPouredCount, "
+        "  pouredGridFillCount, primitiveFillCount, "
+        "  primitiveFillUnsupportedCount, "
         "  planeGeometrySkipped, "
         "  planeFindings: Object.values(planeMap), "
         "  boardEdgeFindings: Object.values(edgeMap), "
@@ -3631,6 +3862,9 @@ int main(int argc, char** argv) {
         {"pourCount", 0},
         {"pouredCount", 0},
         {"unmappedPouredCount", 0},
+        {"pouredGridFillCount", 0},
+        {"primitiveFillCount", 0},
+        {"primitiveFillUnsupportedCount", 0},
         {"planeGeometrySkipped", 0},
         {"diffPairDiagnostics", 0},
         {"planeDiagnostics", 0},
@@ -3678,6 +3912,9 @@ int main(int argc, char** argv) {
         {"highLowVoltageExcludedObjects", 0},
         {"highLowVoltageUnsupportedObjects", 0},
         {"highLowVoltagePourCheck",
+         safety_clearance_config.enabled
+             ? "pending" : "disabled"},
+        {"highLowVoltagePrimitiveFillCheck",
          safety_clearance_config.enabled
              ? "pending" : "disabled"},
         {"highLowVoltagePourSkipReason", ""},
@@ -3746,6 +3983,13 @@ int main(int argc, char** argv) {
             data.value("pouredCount", 0);
         pcb_report["unmappedPouredCount"] =
             data.value("unmappedPouredCount", 0);
+        pcb_report["pouredGridFillCount"] =
+            data.value("pouredGridFillCount", 0);
+        pcb_report["primitiveFillCount"] =
+            data.value("primitiveFillCount", 0);
+        pcb_report["primitiveFillUnsupportedCount"] =
+            data.value(
+                "primitiveFillUnsupportedCount", 0);
         pcb_report["planeGeometrySkipped"] =
             data.value("planeGeometrySkipped", 0);
         pcb_report["diffPairDiagnostics"] =
@@ -3776,6 +4020,8 @@ int main(int argc, char** argv) {
         if (safety_clearance_config.enabled &&
             data.value("ready", false)) {
             pcb_report["highLowVoltagePourCheck"] =
+                "included";
+            pcb_report["highLowVoltagePrimitiveFillCheck"] =
                 "included";
             if (data.value("unmappedPouredCount", 0) > 0) {
                 pcb_report["highLowVoltagePourSkipReason"] =
@@ -4282,6 +4528,16 @@ int main(int argc, char** argv) {
                      {"design", design_report},
                     {"ignoredDiagnostics", ignored_diagnostics},
                     {"pcb", pcb_report},
+                     {"rules",
+                      {
+                          {"source", rules_file},
+                          {"ignore",
+                           rules_config.value(
+                               "ignore", json::array())},
+                          {"highLowVoltage",
+                           eda_fixer::high_low_voltage_config_json(
+                               safety_clearance_config)},
+                      }},
                     {"ignoredByRuleConfig", ignored_by_rule_config},
                                  }).dump(2)
               << '\n';
