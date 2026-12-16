@@ -2,6 +2,7 @@
 import http.client
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -81,6 +82,43 @@ def stop_server(server, thread, temp):
     server.server_close()
     thread.join(timeout=5)
     temp.cleanup()
+
+
+def test_timeout_configuration():
+    names = (
+        "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS",
+        "EDA_FIXER_WEB_COMMAND_TIMEOUT_SECONDS",
+        "EDA_FIXER_CANCEL_GRACE_SECONDS",
+    )
+    previous = {name: os.environ.get(name) for name in names}
+    try:
+        for name in names:
+            os.environ.pop(name, None)
+        assert MODULE.subprocess_timeout_seconds() == 900
+        assert MODULE.web_command_timeout_seconds() == 1020
+        assert MODULE.web_cancel_grace_seconds() == 300
+
+        os.environ["EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"] = "120"
+        assert MODULE.subprocess_timeout_seconds() == 120
+        assert MODULE.web_command_timeout_seconds() == 240
+
+        os.environ["EDA_FIXER_WEB_COMMAND_TIMEOUT_SECONDS"] = "700"
+        os.environ["EDA_FIXER_CANCEL_GRACE_SECONDS"] = "45"
+        assert MODULE.web_command_timeout_seconds() == 700
+        assert MODULE.web_cancel_grace_seconds() == 45
+
+        os.environ["EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS"] = "invalid"
+        os.environ["EDA_FIXER_WEB_COMMAND_TIMEOUT_SECONDS"] = "5"
+        os.environ["EDA_FIXER_CANCEL_GRACE_SECONDS"] = "100000"
+        assert MODULE.subprocess_timeout_seconds() == 900
+        assert MODULE.web_command_timeout_seconds() == 1020
+        assert MODULE.web_cancel_grace_seconds() == 300
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def test_loopback_security():
@@ -308,6 +346,7 @@ def test_remote_token_security():
 
 
 try:
+    test_timeout_configuration()
     test_loopback_security()
     test_remote_token_security()
 finally:

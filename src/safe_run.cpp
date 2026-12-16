@@ -1,7 +1,10 @@
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -12,15 +15,30 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "json.hpp"
 #include "drc_fingerprint.hpp"
+#include "process_timeout.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+volatile std::sig_atomic_t g_interruption_signal = 0;
+
+void handle_interruption(int signal_number) {
+    g_interruption_signal = signal_number;
+}
+
+bool interruption_requested() {
+    return g_interruption_signal != 0;
+}
 
 struct Arguments {
     std::string cli =
@@ -42,6 +60,8 @@ struct ProcessResult {
     std::string raw;
     json value;
 };
+
+constexpr int kTimeoutExitCode = 124;
 
 void usage() {
     std::cout
@@ -67,49 +87,213 @@ int fail(const std::string& message) {
     return 1;
 }
 
-std::string shell_quote(const std::string& value) {
-    std::string result = "'";
-    for (char ch : value) {
-        if (ch == '\'') {
-            result += "'\\''";
-        } else {
-            result += ch;
-        }
-    }
-    result += "'";
-    return result;
-}
-
 fs::path executable_directory() {
     std::error_code error;
     const fs::path executable = fs::read_symlink("/proc/self/exe", error);
     return error ? fs::current_path() : executable.parent_path();
 }
 
+bool drain_pipe(int descriptor, std::string& output) {
+    std::array<char, 4096> buffer{};
+    while (true) {
+        const ssize_t count =
+            read(descriptor, buffer.data(), buffer.size());
+        if (count > 0) {
+            output.append(buffer.data(),
+                          static_cast<std::size_t>(count));
+            continue;
+        }
+        if (count == 0) {
+            return true;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return false;
+        }
+        return true;
+    }
+}
+
+void try_reap(pid_t pid, int& status, bool& reaped) {
+    if (reaped) {
+        return;
+    }
+    pid_t waited = 0;
+    do {
+        waited = waitpid(pid, &status, WNOHANG);
+    } while (waited < 0 && errno == EINTR);
+    if (waited == pid) {
+        reaped = true;
+    }
+}
+
+void signal_process_group(pid_t pid, int signal_number) {
+    if (kill(-pid, signal_number) != 0) {
+        kill(pid, signal_number);
+    }
+}
+
+void terminate_child(pid_t pid, int& status, bool& reaped) {
+    signal_process_group(pid, SIGTERM);
+    const auto grace_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!reaped &&
+           std::chrono::steady_clock::now() < grace_deadline) {
+        try_reap(pid, status, reaped);
+        if (!reaped) {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(50));
+        }
+    }
+    if (!reaped) {
+        signal_process_group(pid, SIGKILL);
+        while (!reaped) {
+            const pid_t waited = waitpid(pid, &status, 0);
+            if (waited == pid) {
+                reaped = true;
+            } else if (waited < 0 && errno != EINTR) {
+                break;
+            }
+        }
+    }
+}
+
 ProcessResult run_command(const fs::path& executable,
                           const std::vector<std::string>& arguments,
-                          bool parse_json) {
-    std::ostringstream command;
-    command << "timeout -k 10s 120s " << shell_quote(executable.string());
-    for (const std::string& argument : arguments) {
-        command << ' ' << shell_quote(argument);
-    }
-    command << " 2>&1";
-
+                          bool parse_json,
+                          bool honor_interruption = true) {
     ProcessResult result;
-    FILE* pipe = popen(command.str().c_str(), "r");
-    if (pipe == nullptr) {
-        result.raw = "popen failed";
+    if (honor_interruption && interruption_requested()) {
+        result.raw = "interrupted before starting subprocess\n";
+        result.exit_code =
+            128 + static_cast<int>(g_interruption_signal);
         return result;
     }
 
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        result.raw += buffer.data();
+    int output_pipe[2] = {-1, -1};
+    if (pipe(output_pipe) != 0) {
+        result.raw = "pipe failed";
+        return result;
     }
-    const int status = pclose(pipe);
-    result.exit_code =
-        WIFEXITED(status) ? WEXITSTATUS(status) : status;
+
+    const std::string executable_path = executable.string();
+    std::vector<char*> child_arguments;
+    child_arguments.reserve(arguments.size() + 2);
+    child_arguments.push_back(
+        const_cast<char*>(executable_path.c_str()));
+    for (const std::string& argument : arguments) {
+        child_arguments.push_back(
+            const_cast<char*>(argument.c_str()));
+    }
+    child_arguments.push_back(nullptr);
+
+    const pid_t child = fork();
+    if (child < 0) {
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        result.raw = "fork failed";
+        return result;
+    }
+    if (child == 0) {
+        setpgid(0, 0);
+        std::signal(SIGINT, SIG_DFL);
+        std::signal(SIGTERM, SIG_DFL);
+        std::signal(SIGPIPE, SIG_DFL);
+        close(output_pipe[0]);
+        dup2(output_pipe[1], STDOUT_FILENO);
+        dup2(output_pipe[1], STDERR_FILENO);
+        if (output_pipe[1] > STDERR_FILENO) {
+            close(output_pipe[1]);
+        }
+        execvp(executable_path.c_str(), child_arguments.data());
+        const char* message =
+            "exec failed for requested subprocess\n";
+        write(STDERR_FILENO, message, std::strlen(message));
+        _exit(127);
+    }
+
+    close(output_pipe[1]);
+    setpgid(child, child);
+    const int flags = fcntl(output_pipe[0], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(output_pipe[0], F_SETFL, flags | O_NONBLOCK);
+    }
+
+    const int timeout_seconds =
+        eda_fixer::subprocess_timeout_seconds();
+    const auto started = std::chrono::steady_clock::now();
+    const auto timeout_deadline =
+        started + std::chrono::seconds(timeout_seconds);
+    std::chrono::steady_clock::time_point child_exit_time{};
+    bool child_exit_seen = false;
+    int status = 0;
+    bool reaped = false;
+    bool output_closed = false;
+    bool interrupted = false;
+    bool timed_out = false;
+
+    while (true) {
+        if (!output_closed) {
+            pollfd item{};
+            item.fd = output_pipe[0];
+            item.events = POLLIN | POLLHUP;
+            const int ready = poll(&item, 1, 100);
+            if (ready > 0 &&
+                (item.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                output_closed = drain_pipe(output_pipe[0], result.raw);
+            }
+        } else {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(50));
+        }
+
+        try_reap(child, status, reaped);
+        const auto now = std::chrono::steady_clock::now();
+        if (reaped && output_closed) {
+            break;
+        }
+        if (reaped) {
+            if (!child_exit_seen) {
+                child_exit_time = now;
+                child_exit_seen = true;
+            } else if (now - child_exit_time >=
+                       std::chrono::milliseconds(250)) {
+                break;
+            }
+        }
+        if (!interrupted && honor_interruption &&
+            interruption_requested()) {
+            interrupted = true;
+            break;
+        }
+        if (now >= timeout_deadline) {
+            timed_out = true;
+            break;
+        }
+    }
+
+    if (interrupted || timed_out) {
+        terminate_child(child, status, reaped);
+    }
+    close(output_pipe[0]);
+
+    if (interrupted) {
+        result.exit_code =
+            128 + static_cast<int>(g_interruption_signal);
+    } else if (timed_out) {
+        result.exit_code = kTimeoutExitCode;
+        std::cerr << "[safe-run] subprocess timed out after "
+                  << timeout_seconds << "s: "
+                  << executable.filename().string() << '\n';
+    } else if (WIFEXITED(status)) {
+        result.exit_code = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        result.exit_code = 128 + WTERMSIG(status);
+    } else {
+        result.exit_code = 1;
+    }
 
     if (parse_json) {
         const std::size_t start = result.raw.find('{');
@@ -128,8 +312,10 @@ ProcessResult run_command(const fs::path& executable,
 }
 
 ProcessResult run_tool(const std::string& name,
-                       const std::vector<std::string>& arguments) {
-    return run_command(executable_directory() / name, arguments, true);
+                       const std::vector<std::string>& arguments,
+                       bool honor_interruption = true) {
+    return run_command(executable_directory() / name, arguments, true,
+                       honor_interruption);
 }
 
 std::size_t drc_count(const json& result) {
@@ -408,9 +594,9 @@ int recover(const Arguments& args, const json& failure) {
     run_command(fs::path(args.cli),
                 {"session", "close", "--session", args.session,
                  "--destroy"},
-                true);
+                true, false);
     if (!args.keep_server) {
-        run_command(fs::path(args.cli), {"stop"}, true);
+        run_command(fs::path(args.cli), {"stop"}, true, false);
         std::this_thread::sleep_for(std::chrono::seconds(5));
     } else {
         std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -431,7 +617,7 @@ int recover(const Arguments& args, const json& failure) {
         restore_arguments.push_back("--in-place");
     }
     for (int attempt = 0; attempt < 6; ++attempt) {
-        restore = run_tool("snapshot", restore_arguments);
+        restore = run_tool("snapshot", restore_arguments, false);
         if (restore.exit_code == 0) {
             break;
         }
@@ -444,13 +630,8 @@ int recover(const Arguments& args, const json& failure) {
 
     const auto compare =
         run_tool("snapshot", {"compare", "--project", args.project_path,
-                              "--root", args.snapshot_root});
-    if (compare.exit_code != 0 || !compare.value.is_object() ||
-        !compare.value.value("identical", false)) {
-        std::cerr << compare.raw << '\n';
-        return fail("Recovery completed but verification failed");
-    }
-
+                              "--root", args.snapshot_root},
+                 false);
     if (compare.exit_code != 0 || !compare.value.is_object() ||
         !compare.value.value("identical", false)) {
         std::cerr << compare.raw << '\n';
@@ -542,6 +723,9 @@ int main(int argc, char** argv) {
             return fail("Missing value for " + option);
         }
     }
+    std::signal(SIGINT, handle_interruption);
+    std::signal(SIGTERM, handle_interruption);
+    std::signal(SIGPIPE, SIG_IGN);
 
     if (args.session.empty() || args.project_id.empty() ||
         args.schematic.empty() || args.page.empty() ||
@@ -618,6 +802,9 @@ int main(int argc, char** argv) {
     const auto baseline =
         run_tool("snapshot", {"compare", "--project", args.project_path,
                               "--root", args.snapshot_root});
+    if (interruption_requested()) {
+        return fail("Interrupted before applying plan");
+    }
     if (baseline.exit_code != 0 || !baseline.value.is_object() ||
         !baseline.value.value("identical", false)) {
         std::cerr << baseline.raw << '\n';
@@ -652,8 +839,22 @@ int main(int argc, char** argv) {
                   << '\n';
         return 0;
     }
+    if (interruption_requested()) {
+        return fail("Interrupted before applying plan");
+    }
 
     const auto applied = run_tool("apply_plan", apply_arguments);
+    if (interruption_requested()) {
+        json failure = {
+            {"stage", "interrupted"},
+            {"signal", static_cast<int>(g_interruption_signal)},
+            {"reason", "termination signal received"},
+        };
+        if (applied.value.is_object()) {
+            failure["result"] = applied.value;
+        }
+        return recover(args, failure);
+    }
     if (applied.exit_code != 0 || !applied.value.is_object()) {
         std::cerr << applied.raw << '\n';
         json failure = {
@@ -843,6 +1044,9 @@ int main(int argc, char** argv) {
         difference =
             run_tool("snapshot", {"compare", "--project", args.project_path,
                                   "--root", args.snapshot_root});
+        if (interruption_requested()) {
+            break;
+        }
         if (difference.exit_code == 0 &&
             difference.value.is_object() &&
             !difference.value.value("identical", true)) {
@@ -851,6 +1055,16 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 
+    if (interruption_requested()) {
+        return recover(
+            args,
+            {
+                {"stage", "interrupted"},
+                {"signal", static_cast<int>(g_interruption_signal)},
+                {"reason", "termination signal received"},
+                {"result", applied.value},
+            });
+    }
     if (difference.exit_code != 0 || !difference.value.is_object()) {
         std::cerr << difference.raw << '\n';
         return recover(

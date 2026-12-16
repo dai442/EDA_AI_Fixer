@@ -44,6 +44,8 @@ AGENT_REFLECTION_SCRIPT = (
 )
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 900
+DEFAULT_CANCEL_GRACE_SECONDS = 300
 
 
 def normalize_project_path(value):
@@ -119,9 +121,73 @@ def parse_json_output(text: str):
     return None
 
 
-def run_fix(arguments: list[str], runs_root: str, timeout: int = 180):
+def configured_seconds(
+    env_name: str,
+    fallback: int,
+    *,
+    minimum: int = 1,
+    maximum: int = 86400,
+) -> int:
+    raw = str(os.environ.get(env_name, "")).strip()
+    if not raw:
+        return fallback
+    try:
+        value = int(raw)
+    except ValueError:
+        return fallback
+    if value < minimum or value > maximum:
+        return fallback
+    return value
+
+
+def subprocess_timeout_seconds() -> int:
+    return configured_seconds(
+        "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS",
+        DEFAULT_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+
+
+def web_command_timeout_seconds() -> int:
+    return configured_seconds(
+        "EDA_FIXER_WEB_COMMAND_TIMEOUT_SECONDS",
+        subprocess_timeout_seconds() + 120,
+        minimum=30,
+    )
+
+
+def web_cancel_grace_seconds() -> int:
+    return configured_seconds(
+        "EDA_FIXER_CANCEL_GRACE_SECONDS",
+        DEFAULT_CANCEL_GRACE_SECONDS,
+        minimum=10,
+        maximum=3600,
+    )
+
+
+def stop_process_group(process, grace_seconds: int):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        return process.communicate(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return process.communicate()
+
+
+def run_fix(
+    arguments: list[str],
+    runs_root: str,
+    timeout: int | None = None,
+):
     if not FIX_BIN.exists():
         raise RuntimeError(f"eda-fixer binary not found: {FIX_BIN}")
+    if timeout is None or timeout <= 0:
+        timeout = web_command_timeout_seconds()
 
     command = [
         str(FIX_BIN),
@@ -143,13 +209,12 @@ def run_fix(arguments: list[str], runs_root: str, timeout: int = 180):
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            stdout, stderr = process.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
-        stderr += f"\nCommand timed out after {timeout}s"
+        grace = web_cancel_grace_seconds()
+        stdout, stderr = stop_process_group(process, grace)
+        stderr += (
+            f"\nCommand timed out after {timeout}s; "
+            f"rollback grace was {grace}s"
+        )
 
     return {
         "ok": process.returncode == 0,
@@ -175,12 +240,7 @@ def run_binary(command: list[str], timeout: int = 300):
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            stdout, stderr = process.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
+        stdout, stderr = stop_process_group(process, 10)
         stderr += f"\nCommand timed out after {timeout}s"
     return {
         "ok": process.returncode == 0,
@@ -1528,7 +1588,7 @@ class Handler(BaseHTTPRequestHandler):
                 if page:
                     plan_args.extend(["--page", page])
 
-                plan_result = run_fix(plan_args, runs_root, timeout=600)
+                plan_result = run_fix(plan_args, runs_root)
                 plan_data = plan_result.get("data")
                 if (
                     not plan_result.get("ok")
@@ -1588,9 +1648,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 record["recordId"] = record_id
 
-                execution_result = run_fix(
-                    execution_args, runs_root, timeout=900
-                )
+                execution_result = run_fix(execution_args, runs_root)
                 execution_ok = bool(execution_result.get("ok"))
                 status = (
                     "applied_and_verified"

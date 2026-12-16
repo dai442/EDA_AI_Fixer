@@ -7,6 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 run_source = (ROOT / "src" / "run.cpp").read_text(encoding="utf-8")
 resume_source = (ROOT / "src" / "resume.cpp").read_text(encoding="utf-8")
+fix_source = (ROOT / "src" / "fix.cpp").read_text(encoding="utf-8")
+safe_run_source = (ROOT / "src" / "safe_run.cpp").read_text(encoding="utf-8")
+eda_api_source = (ROOT / "src" / "eda_api.cpp").read_text(encoding="utf-8")
+timeout_header = (ROOT / "src" / "process_timeout.hpp").read_text(
+    encoding="utf-8"
+)
 detect_all_source = (ROOT / "scripts" / "detect_all.py").read_text(
     encoding="utf-8"
 )
@@ -25,6 +31,22 @@ assert "pinned_context" in detect_all_source
 assert "--schematic-name" in detect_all_source
 assert "--page-name" in detect_all_source
 assert "projectDesignators" in detect_all_source
+
+assert "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS" in timeout_header
+for source in (
+    fix_source,
+    run_source,
+    resume_source,
+    safe_run_source,
+    eda_api_source,
+):
+    assert "process_timeout.hpp" in source
+    assert "timeout -k 10s 120s" not in source
+assert "timeout -k 5s 300s" not in eda_api_source
+assert "std::signal(SIGTERM" in safe_run_source
+assert '"interrupted"' in safe_run_source
+assert "terminate_child(" in safe_run_source
+assert "popen(" not in safe_run_source
 
 spec = importlib.util.spec_from_file_location(
     "detect_all_contract",

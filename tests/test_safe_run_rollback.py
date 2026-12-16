@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import json
 import os
+import signal
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 safe_run_source = Path(sys.argv[1]).resolve()
@@ -109,6 +111,7 @@ raise SystemExit(2)
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 mode = os.environ.get("APPLY_PLAN_TEST_MODE", "regression")
@@ -120,6 +123,10 @@ if mode == "failure":
     raise SystemExit(3)
 
 project_file.write_text('{"name":"demo","revision":2}\\n', encoding="utf-8")
+if mode == "signal":
+    (project / "apply-started").write_text("1", encoding="utf-8")
+    time.sleep(60)
+    (project / "apply-finished").write_text("1", encoding="utf-8")
 print(json.dumps({
     "ok": True,
     "beforeDrc": [],
@@ -165,26 +172,54 @@ print(json.dumps({"ok": True}))
 
     env = os.environ.copy()
     env["APPLY_PLAN_TEST_MODE"] = mode
-    result = subprocess.run(
-        [
-            str(safe_run),
-            "--plan", str(plan_path),
-            "--session", "test-session",
-            "--project-id", "test-project",
-            "--schematic", "Schematic1",
-            "--page", "P1",
-            "--project-path", str(project),
-            "--snapshot-root", str(snapshot_root),
-            "--rescue", str(rescue),
-            "--apply",
-            "--cli", str(tools / "fake-eda-cli"),
-        ],
-        text=True,
-        capture_output=True,
-        check=False,
-        env=env,
-        timeout=30,
-    )
+    command = [
+        str(safe_run),
+        "--plan", str(plan_path),
+        "--session", "test-session",
+        "--project-id", "test-project",
+        "--schematic", "Schematic1",
+        "--page", "P1",
+        "--project-path", str(project),
+        "--snapshot-root", str(snapshot_root),
+        "--rescue", str(rescue),
+        "--apply",
+        "--cli", str(tools / "fake-eda-cli"),
+    ]
+    if mode == "signal":
+        process = subprocess.Popen(
+            command,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        marker = project / "apply-started"
+        deadline = time.time() + 10
+        while not marker.exists() and time.time() < deadline:
+            if process.poll() is not None:
+                break
+            time.sleep(0.02)
+        if not marker.exists():
+            process.kill()
+            stdout, stderr = process.communicate(timeout=5)
+            raise AssertionError(
+                "signal: apply_plan did not start\n"
+                f"stdout:\n{stdout}\nstderr:\n{stderr}"
+            )
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=30)
+        result = subprocess.CompletedProcess(
+            command, process.returncode, stdout, stderr
+        )
+    else:
+        result = subprocess.run(
+            command,
+            text=True,
+            capture_output=True,
+            check=False,
+            env=env,
+            timeout=30,
+        )
 
     assert result.returncode == 1, (
         f"{mode}: unexpected return code {result.returncode}\n"
@@ -198,7 +233,11 @@ print(json.dumps({"ok": True}))
         project / project_file_name
     ).read_text(encoding="utf-8") == baseline_text
 
-    expected_stage = "drc_regression" if mode == "regression" else "apply_plan"
+    expected_stage = {
+        "regression": "drc_regression",
+        "failure": "apply_plan",
+        "signal": "interrupted",
+    }[mode]
     assert payload["failure"]["stage"] == expected_stage, payload
 
     state = json.loads((run_dir / "run-state.json").read_text(encoding="utf-8"))
@@ -212,11 +251,16 @@ print(json.dumps({"ok": True}))
     assert rollback["failure"]["stage"] == expected_stage, rollback
     if mode == "regression":
         assert rollback["failure"]["introduced"], rollback
+    if mode == "signal":
+        assert not (project / "apply-finished").exists(), (
+            "signal: interrupted apply_plan was allowed to finish"
+        )
 
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     run_case(root, "regression")
     run_case(root, "failure")
+    run_case(root, "signal")
 
 print("safe-run rollback integration tests passed")

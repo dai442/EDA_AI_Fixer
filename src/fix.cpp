@@ -19,6 +19,7 @@
 
 #include "json.hpp"
 #include "policy.hpp"
+#include "process_timeout.hpp"
 
 namespace {
 
@@ -132,9 +133,13 @@ fs::path executable_directory() {
 }
 
 ProcessResult run_process(const fs::path& executable,
-                          const std::vector<std::string>& arguments) {
+                          const std::vector<std::string>& arguments,
+                          int timeout_seconds = 0) {
     std::ostringstream command;
-    command << "timeout -k 10s 120s " << shell_quote(executable.string());
+    if (timeout_seconds > 0) {
+        command << eda_fixer::timeout_prefix(timeout_seconds);
+    }
+    command << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
         command << ' ' << shell_quote(argument);
     }
@@ -1224,9 +1229,13 @@ int rollback_run(const Arguments& args) {
     if (!session_id.empty()) {
         run_process(fs::path(args.cli),
                     {"session", "close", "--session", session_id,
-                     "--destroy"});
+                     "--destroy"},
+                    eda_fixer::subprocess_timeout_seconds(120));
     }
-    run_process(fs::path(args.cli), {"stop"});
+    run_process(
+        fs::path(args.cli),
+        {"stop"},
+        eda_fixer::subprocess_timeout_seconds(120));
     std::this_thread::sleep_for(std::chrono::seconds(3));
 
     const std::string run_id =

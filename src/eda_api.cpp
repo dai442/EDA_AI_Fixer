@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <utility>
 
+#include "process_timeout.hpp"
+
 namespace eda_fixer {
 
 using json = nlohmann::json;
@@ -104,7 +106,9 @@ CliResponse EdaCli::run(
             << " EDA_CLI_MODE=" << shell_quote(mode)
             << " EDA_CLI_SESSION=" << shell_quote(session_id_)
             << " EDA_CLI_CODE=" << shell_quote(code)
-            << " timeout -k 5s 300s powershell.exe -NoProfile -Command "
+            << ' '
+            << timeout_prefix(subprocess_timeout_seconds(), 5)
+            << "powershell.exe -NoProfile -Command "
             << shell_quote(powershell_script) << " 2>&1";
 
     FILE* pipe = popen(command.str().c_str(), "r");

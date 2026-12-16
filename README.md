@@ -57,7 +57,7 @@ tools execute only policy-approved changes and verify the result.
 | 设计意图诊断 | 网表级孤立器件和电源缺失去耦检测，仅给建议 |
 | 协同问题分析 | 同一元件的多个问题形成 `review_together` 组，提示整体评审 |
 | 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
-| 回滚回归测试 | 覆盖 `apply_plan` 失败和引入新 DRC 两条自动恢复路径 |
+| 回滚回归测试 | 覆盖 `apply_plan` 失败、引入新 DRC 与 SIGTERM 中断三条自动恢复路径 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
 | 运行指标 | 成功率、回滚率、动作分布、问题类型和选择来源统计 |
@@ -115,9 +115,25 @@ build/snapshot
 # 可选：自定义嘉立创 EDA CLI 路径
 export EDA_CLI='/mnt/d/Users/<user>/AppData/Local/Programs/lceda-pro/lceda-pro.exe'
 
+# 可选：子进程超时秒数，默认 900，可配置范围为 1..86400
+export EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS=900
+
+# 可选：Web 单次修复请求超时；默认等于子进程超时 + 120 秒
+export EDA_FIXER_WEB_COMMAND_TIMEOUT_SECONDS=1020
+
+# 可选：Web 取消请求后等待回滚完成的宽限期，默认 300 秒
+export EDA_FIXER_CANCEL_GRACE_SECONDS=300
+
 # 仅 Function Calling 示例需要，不要把密钥写入源码或提交仓库
 export DEEPSEEK_API_KEY='<your-key>'
 ```
+
+该超时用于 EDA CLI 调用、检测、快照、审批和事务执行等确定性子进程，非法
+值会回退到默认值。Web 默认请求超时会晚于内层子进程超时触发，取消后先发送
+`SIGTERM` 并等待回滚宽限期，只有宽限期耗尽才发送 `SIGKILL`。`safe_run`
+收到 `SIGINT` 或 `SIGTERM` 时会尽快终止当前子进程，关闭本次 EDA 会话，并用
+运行前快照执行回滚和一致性校验；外层不会再用固定 120 秒超时直接杀掉正在
+提交的事务。
 
 ## 使用流程
 
@@ -140,7 +156,7 @@ export DEEPSEEK_API_KEY='<your-key>'
 3. 执行选择后的动作；
 4. 运行 DRC、网表、持久化验证；
 5. 自动进入下一轮，最多 3 轮；
-6. 失败时恢复运行前快照。
+6. 失败或收到 `SIGINT`/`SIGTERM` 时恢复运行前快照。
 
 ```bash
 ./build/eda-fixer fix \
@@ -622,7 +638,7 @@ SHA-256 全量校验，不依赖重命名工程目录。
 
 ## 下一阶段
 
-1. 为所有子进程增加可配置超时、取消与更细的失败诊断。
+1. 为真实 EDA 多轮会话补充更细的取消与失败诊断；确定性子进程已有可配置超时，`safe_run` 已覆盖中断回滚。
 2. 增加更复杂的多轮运行、网表拒绝和中断恢复自动化测试。
 3. 完成未分配位号的真实工程自动分配与修复验证。
 4. 为去耦和孤立器件增加更多正反例测试与置信度评估。
@@ -811,6 +827,8 @@ ctest --test-dir build --output-on-failure
 
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、直线/铜弧/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘/覆铜与孔洞距离、隔离器件排除、配置校验、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
+- `main_pipeline_contract`：验证主流程复用多 PCB 检测、项目位号汇总和统一可配置子进程超时；
+- `safe_run_rollback`：验证动作失败、DRC 回归和 SIGTERM 中断时都能终止子进程并恢复快照；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；

@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 
 #include "json.hpp"
+#include "process_timeout.hpp"
 
 namespace {
 
@@ -80,10 +81,14 @@ fs::path executable_directory() {
 
 ProcessResult run_executable(const fs::path& executable,
                              const std::vector<std::string>& arguments,
-                             int timeout_seconds = 120) {
+                             int timeout_seconds = -1) {
+    if (timeout_seconds < 0) {
+        timeout_seconds =
+            eda_fixer::subprocess_timeout_seconds();
+    }
     std::ostringstream command;
     if (timeout_seconds > 0) {
-        command << "timeout -k 10s " << timeout_seconds << "s ";
+        command << eda_fixer::timeout_prefix(timeout_seconds);
     }
     command << shell_quote(executable.string());
     for (const std::string& argument : arguments) {
@@ -349,8 +354,7 @@ int main(int argc, char** argv) {
         document_arguments.end());
     const ProcessResult detect = run_executable(
         fs::path(python_executable()),
-        detect_arguments,
-        600);
+        detect_arguments);
     const auto detect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - detect_start)
                                .count();
