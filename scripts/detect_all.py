@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTEXT_BIN = ROOT / "build" / "context"
@@ -263,6 +264,16 @@ def first_nonempty(*values):
     return ""
 
 
+def pcb_fingerprint_scope(report, index):
+    pcb_uuid = str(report.get("pcbUuid") or "").strip()
+    if pcb_uuid:
+        return "uuid:" + quote(pcb_uuid, safe="")
+    pcb_name = str(report.get("pcbName") or "").strip()
+    if pcb_name:
+        return f"name:{quote(pcb_name, safe='')}:index:{index}"
+    return f"index:{index}"
+
+
 def merge_detections(results):
     if not results:
         raise ValueError("no detection results")
@@ -279,13 +290,23 @@ def merge_detections(results):
     for index, result in enumerate(results):
         report = dict(result.get("pcb", {}))
         board_reports.append(report)
-        pcb_name = report.get("pcbName", "")
+        pcb_name = str(report.get("pcbName") or "")
+        pcb_uuid = str(report.get("pcbUuid") or "")
+        scope = pcb_fingerprint_scope(report, index)
         for issue in result.get("issues", []):
             if issue.get("source") not in PCB_SOURCES:
                 continue
             copied = dict(issue)
             copied["pcbIndex"] = index
             copied["pcbName"] = pcb_name
+            copied["pcbUuid"] = pcb_uuid
+            copied["pcbScope"] = scope
+            fingerprint = str(issue.get("fingerprint") or "")
+            if fingerprint and not fingerprint.startswith("pcb="):
+                copied["baseFingerprint"] = fingerprint
+                copied["fingerprint"] = (
+                    f"pcb={scope}|{fingerprint}"
+                )
             merged_issues.append(copied)
 
     aggregate = dict(board_reports[0]) if board_reports else {}

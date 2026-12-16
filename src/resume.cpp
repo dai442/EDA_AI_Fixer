@@ -573,6 +573,23 @@ int main(int argc, char** argv) {
                                           json::array())},
                             {"fingerprint",
                              action.value("fingerprint", std::string{})},
+                            {"baseFingerprint",
+                             action.value(
+                                 "baseFingerprint",
+                                 std::string{})},
+                            {"pcbIndex",
+                             action.contains("pcbIndex")
+                                 ? action["pcbIndex"]
+                                 : json(nullptr)},
+                            {"pcbName",
+                             action.value(
+                                 "pcbName", std::string{})},
+                            {"pcbUuid",
+                             action.value(
+                                 "pcbUuid", std::string{})},
+                            {"pcbScope",
+                             action.value(
+                                 "pcbScope", std::string{})},
                             {"allowedActions",
                              action.value("allowedActions",
                                           json::array())},

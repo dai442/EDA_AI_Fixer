@@ -695,6 +695,10 @@ MIT
   全部 PCB、合并板级结果，并把全工程 `projectDesignators` 写入检测产物供
   `plan` 使用；直接运行 `detect_all.py --stream-progress` 或 Web 只读检测时会
   在终端输出当前 PCB 进度。
+- 多 PCB 合并时，PCB 来源问题的 `fingerprint` 会增加稳定板级作用域（优先使用
+  `pcbUuid`，缺失时使用名称和索引），原始指纹保存在 `baseFingerprint`；
+  `plan/run/resume` 同时保留 `pcbIndex`、`pcbName`、`pcbUuid` 和 `pcbScope`，
+  避免不同板上的同类问题在审批和 `--select-fingerprint` 时发生冲突。
 - 自动推断盘中孔、孤立封装等问题的设计意图，并输出意图置信度、判断依据、其他可能解释和人工复核标记。
 - 盘中孔意图结合父器件类别、焊盘网络、过孔数量和焊盘尺寸，区分电容接地回流、有源器件散热/载流、连接器载流和信号换层等用途。
 - 去耦问题结合最近电容容值、实际距离、电源网络和消费器件，区分高频本地去耦、本地旁路、储能/瞬态支撑及电源入口去耦缺失。

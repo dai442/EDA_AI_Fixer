@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 run_source = (ROOT / "src" / "run.cpp").read_text(encoding="utf-8")
 resume_source = (ROOT / "src" / "resume.cpp").read_text(encoding="utf-8")
+plan_source = (ROOT / "src" / "plan.cpp").read_text(encoding="utf-8")
 fix_source = (ROOT / "src" / "fix.cpp").read_text(encoding="utf-8")
 safe_run_source = (ROOT / "src" / "safe_run.cpp").read_text(encoding="utf-8")
 eda_api_source = (ROOT / "src" / "eda_api.cpp").read_text(encoding="utf-8")
@@ -31,6 +32,17 @@ assert "pinned_context" in detect_all_source
 assert "--schematic-name" in detect_all_source
 assert "--page-name" in detect_all_source
 assert "projectDesignators" in detect_all_source
+assert "pcb_fingerprint_scope" in detect_all_source
+assert "baseFingerprint" in detect_all_source
+for source in (plan_source, run_source, resume_source):
+    for field in (
+        "baseFingerprint",
+        "pcbIndex",
+        "pcbName",
+        "pcbUuid",
+        "pcbScope",
+    ):
+        assert field in source, (field, source[:40])
 
 assert "EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS" in timeout_header
 for source in (

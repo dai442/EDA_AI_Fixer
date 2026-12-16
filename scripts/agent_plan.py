@@ -226,10 +226,12 @@ def group_descriptor(issue: dict[str, Any]) -> tuple[str, str]:
     net = issue_net(issue)
     if net:
         return f"net:{net}", "net"
-    pcb_name = str(issue.get("pcbName") or "")
+    board_scope = str(
+        issue.get("pcbScope") or issue.get("pcbName") or ""
+    )
     code = str(issue.get("code") or "")
-    if pcb_name and code:
-        return f"board:{pcb_name}:{code}", "board-issue-type"
+    if board_scope and code:
+        return f"board:{board_scope}:{code}", "board-issue-type"
     return f"issue:{issue.get('issueId', '')}", "issue"
 
 
@@ -268,6 +270,11 @@ def issue_entry(
         "designator": issue_designator(issue),
         "net": issue_net(issue),
         "fingerprint": issue_fingerprint(issue),
+        "baseFingerprint": issue.get("baseFingerprint", ""),
+        "pcbIndex": issue.get("pcbIndex"),
+        "pcbName": issue.get("pcbName", ""),
+        "pcbUuid": issue.get("pcbUuid", ""),
+        "pcbScope": issue.get("pcbScope", ""),
         "allowedActions": allowed,
         "primitiveIds": list(issue.get("primitiveIds") or [])[:12],
     }

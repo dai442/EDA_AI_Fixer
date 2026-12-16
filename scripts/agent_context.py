@@ -125,6 +125,10 @@ def compact_issue(issue: dict[str, Any]) -> dict[str, Any]:
         compact["policy"] = issue["policy"]
     if issue.get("pcbName"):
         compact["pcbName"] = issue["pcbName"]
+    if issue.get("pcbUuid"):
+        compact["pcbUuid"] = issue["pcbUuid"]
+    if issue.get("pcbScope"):
+        compact["pcbScope"] = issue["pcbScope"]
     selected_evidence = {
         key: value
         for key, value in evidence.items()

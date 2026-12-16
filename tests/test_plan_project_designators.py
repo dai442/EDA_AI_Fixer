@@ -20,7 +20,12 @@ detection = {
             "issueId": "issue-1",
             "code": "DUPLICATE_DESIGNATOR",
             "designator": "U1",
-            "fingerprint": "duplicate-u1",
+            "fingerprint": "pcb=uuid:board-b|duplicate-u1",
+            "baseFingerprint": "duplicate-u1",
+            "pcbIndex": 1,
+            "pcbName": "PCB-B",
+            "pcbUuid": "board-b",
+            "pcbScope": "uuid:board-b",
             "primitiveIds": ["u1", "u2"],
         }
     ],
@@ -44,5 +49,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert action["status"] == "ready_for_auto", action
     assert action["selectedAction"] == "rename_designator", action
     assert action["proposedDesignator"] == "U5", action
+    assert action["fingerprint"] == "pcb=uuid:board-b|duplicate-u1"
+    assert action["baseFingerprint"] == "duplicate-u1"
+    assert action["pcbIndex"] == 1
+    assert action["pcbName"] == "PCB-B"
+    assert action["pcbUuid"] == "board-b"
+    assert action["pcbScope"] == "uuid:board-b"
 
 print("plan project designator tests passed")

@@ -341,6 +341,9 @@ def save_decide_suggestion(issue, decide_data, runs_root):
             "designator": issue.get("designator", ""),
             "fingerprint": issue.get("fingerprint", ""),
             "pcbName": issue.get("pcbName", ""),
+            "pcbUuid": issue.get("pcbUuid", ""),
+            "pcbScope": issue.get("pcbScope", ""),
+            "baseFingerprint": issue.get("baseFingerprint", ""),
         },
         "decision": decision,
         "selectedCandidateId": "",
@@ -1492,6 +1495,11 @@ class Handler(BaseHTTPRequestHandler):
                         "designator": issue.get("designator", ""),
                         "fingerprint": issue.get("fingerprint", ""),
                         "pcbName": issue.get("pcbName", ""),
+                        "pcbUuid": issue.get("pcbUuid", ""),
+                        "pcbScope": issue.get("pcbScope", ""),
+                        "baseFingerprint": issue.get(
+                            "baseFingerprint", ""
+                        ),
                     },
                     "decision": validated.get("decision", decision),
                     "selectedCandidateId": candidate_id,
