@@ -134,13 +134,13 @@ assert "--stream-progress" in detect_all_source
 
 projected = module.expected_contract("projected", nets)
 same_layer = module.expected_contract("same-layer", nets)
-assert projected["pcb"]["violatingPairs"] == 7
-assert projected["pcb"]["analyzedPairs"] == 7
+assert projected["pcb"]["violatingPairs"] == 6
+assert projected["pcb"]["analyzedPairs"] == 6
 assert projected["pcb"]["overlappingPairs"] == 1
-assert projected["pcb"]["highObjects"] == 8
-assert projected["pcb"]["lowObjects"] == 8
-assert same_layer["pcb"]["violatingPairs"] == 6
-assert same_layer["pcb"]["analyzedPairs"] == 6
+assert projected["pcb"]["highObjects"] == 7
+assert projected["pcb"]["lowObjects"] == 7
+assert same_layer["pcb"]["violatingPairs"] == 5
+assert same_layer["pcb"]["analyzedPairs"] == 5
 assert same_layer["pcb"]["layerSkippedPairs"] == 1
 assert same_layer["pcb"]["overlappingPairs"] == 0
 

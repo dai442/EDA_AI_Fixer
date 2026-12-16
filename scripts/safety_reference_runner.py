@@ -279,19 +279,6 @@ await addPad(
   ["RECT", 40, 20, 50], config.low3v3, null, false
 );
 
-// H: six-sided regular polygon pad, 1.0mm conservative gap -> violation.
-const xh = baseX + clusterSpacing * 7;
-const yh = baseY;
-await addLine(
-  "h_high_track", config.high, 1,
-  xh, yh, xh + length, yh
-);
-await addPad(
-  "h_low_3v3_regular_polygon", 1, "3",
-  xh + 100, yh + halfWidth + 20 + gapFail,
-  ["NGON", 40, 6], config.low3v3, null, false
-);
-
 return {{
   pcbIndex: 0,
   pcbUuid: pcb.uuid,
@@ -314,14 +301,14 @@ def expected_contract(
             "layerMode": "projected",
             "layerAware": False,
             "layerSkippedPairs": 0,
-            "analyzedPairs": 7,
-            "violatingPairs": 7,
+            "analyzedPairs": 6,
+            "violatingPairs": 6,
             "overlappingPairs": 1,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 16,
-            "highObjects": 8,
-            "lowObjects": 8,
+            "candidateCount": 14,
+            "highObjects": 7,
+            "lowObjects": 7,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -337,14 +324,14 @@ def expected_contract(
             "layerMode": "same-layer",
             "layerAware": True,
             "layerSkippedPairs": 1,
-            "analyzedPairs": 6,
-            "violatingPairs": 6,
+            "analyzedPairs": 5,
+            "violatingPairs": 5,
             "overlappingPairs": 0,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 16,
-            "highObjects": 8,
-            "lowObjects": 8,
+            "candidateCount": 14,
+            "highObjects": 7,
+            "lowObjects": 7,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -362,12 +349,12 @@ def expected_contract(
         "pcb": pcb,
         "groups": {
             f"{nets['high']}|{nets['low3v3']}": {
-                "violationCount": 4,
+                "violationCount": 3,
                 "overlappingPairCount": 0,
-                "reportedPairCount": 4,
+                "reportedPairCount": 3,
                 "omittedPairCount": 0,
                 "worstGapMm": FAIL_GAP_MM,
-                "requiredPadShapes": ["RECT", "NGON"],
+                "requiredPadShapes": ["RECT"],
             },
             f"{nets['high']}|{nets['lowGnd']}": gnd_group,
         },
@@ -810,7 +797,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## 说明",
         "",
         "- 本测试在临时工程副本中自动创建已知几何，不修改源工程。",
-        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘、6 边 NGON 焊盘和过孔。",
+        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘和过孔。",
+        "- 当前安装版 EasyEDA Pro 无法通过 create API 创建独立 NGON 焊盘；NGON 几何由 C++ 单测覆盖。",
         "- 该基准板用于验证检测器几何与图层模式，不代表真实产品安规认证。",
         "",
     ])
@@ -877,8 +865,8 @@ def main(argv: list[str] | None = None) -> int:
                 "passGapMm": PASS_GAP_MM,
                 "requiredClearanceMm": REQUIRED_CLEARANCE_MM,
                 "throughHolePadLayer": 12,
-                "trackLengths": 12,
-                "pads": 3,
+                "trackLengths": 11,
+                "pads": 2,
                 "vias": 1,
             },
         }, ensure_ascii=False, indent=2))
@@ -968,12 +956,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         injection = injected
         created = injection.get("created")
-        if not isinstance(created, dict) or len(created) != 16:
+        if not isinstance(created, dict) or len(created) != 14:
             raise RuntimeError(
                 "reference injection did not create the expected "
-                f"16 objects: {created}"
+                f"14 objects: {created}"
             )
-        log("已注入 16 个基准对象")
+        log("已注入 14 个基准对象")
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"

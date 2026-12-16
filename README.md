@@ -735,9 +735,11 @@ export EDA_RULES_FILE='/path/to/rules.json'
 - 同层走线铜边间距 `1.0mm`（应报错）、`2.5mm`（应报错）、`2.6mm`（应通过）；
 - 顶层与底层交叉，用于验证跨层跳过；
 - `MULTI=12` 通孔焊盘和普通过孔；
-- 圆角矩形焊盘（`round=50`）和 6 边 `NGON` 焊盘；
+- 圆角矩形焊盘（`round=50`）；
 - 固定网络对聚合、最危险间距、重叠对象对和跨层跳过数量。
 - 间距断言保留 `0.01mm` 容差，以适应 EDA 对注入坐标的网格吸附。
+
+当前安装版 EasyEDA Pro 的 `pcb_PrimitivePad.create` 无法创建独立 `NGON` 焊盘，会在 API 内部报错；自动基准板因此暂不注入 `NGON` 实体。对已有 `NGON` 焊盘的检测由 `safety_clearance` 单元测试覆盖。
 
 先做不启动 EDA 的计划预览：
 
