@@ -43,7 +43,7 @@ tools execute only policy-approved changes and verify the result.
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
-| 位号自动规划 | 根据已占用位号分配最小可用编号 |
+| 位号自动规划 | 结合当前页与全工程位号占用情况分配最小可用编号 |
 | 位号修改 | 冲突检查、格式检查、自动/手动修改和回读 |
 | 审批门禁 | 仅允许策略白名单中的动作 |
 | 审批绑定 | 绑定快照哈希、计划哈希、DRC 指纹和过期时间 |
@@ -61,6 +61,7 @@ tools execute only policy-approved changes and verify the result.
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
 | 运行指标 | 成功率、回滚率、动作分布、问题类型和选择来源统计 |
 | 变异测试 | 控制面 16 个对抗用例 + 任意 `.eprj3/.epro2` 副本 5 类结构变异，输出 JSON/Markdown 报告 |
+| 修复与回滚评测 | 在真实工程副本上执行 `detect -> plan -> approve -> safe_run -> detect`，统计修复成功率与失败回滚率 |
 
 ## 安全策略
 
@@ -576,6 +577,11 @@ introduced  新引入的问题
   - 真实工程 5 类变异全部检出（5/5），无漏检、无跳过、无错误；
   - 每个变异使用独立临时副本，源工程前后 SHA-256 一致；
   - 临时副本使用隐藏 headless 会话并自动关闭，不触碰已打开的工程窗口。
+- 对真实 `.epro2` 工作副本执行修复与回滚评测：
+  - 5 个变异中 2 个修复成功、1 个规划拦截、1 个策略拒绝、1 个因网表变化安全回滚；
+  - 修复尝试 3 个，成功 2 个，修复成功率 66.7%；
+  - 回滚检查 2 次（悬空线修复 + 显式位号冲突故障），2/2 通过，恢复后字节一致；
+  - 跨原理图位号清单已纳入自动分配，避免分配到其他图页已占用的位号。
 
 ## 当前限制
 
@@ -672,10 +678,13 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 ctest --test-dir build --output-on-failure
 ```
 
-当前测试覆盖策略门禁、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及两层变异测试契约：
+当前测试覆盖策略门禁、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
+- `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；
+- `plan_project_designators`：验证自动位号分配会避开全工程已占用位号；
+- `detect_project_designators`：验证 `.eprj3/.epro2` 全工程位号清单提取。
 
 ### 变异测试
 
@@ -774,7 +783,76 @@ build/project-mutation-report/mutation-report.json
 build/project-mutation-report/mutation-report.md
 ```
 
-真实工程变异层目前验证的是“检测是否捕获注入问题”和“临时副本是否安全隔离”；变异后工程的修复成功率、回滚成功率仍属于下一层评测，报告中的 `repairSuccess` 会标记为 `not-evaluated`。
+真实工程变异层验证的是“检测是否捕获注入问题”和“临时副本是否安全隔离”；变异后工程的修复成功率和失败回滚率由下面的修复与回滚评测单独验证，变异报告的 `repairSuccess` 仍标记为 `not-evaluated`。
+
+#### 真实工程修复与回滚评测
+
+`scripts/repair_evaluation.py` 在独立的临时工程副本上执行完整确定性链路：
+
+```text
+detect
+  -> plan
+  -> ready_for_auto 直接执行 / Confirm 走 approve
+  -> safe_run --apply
+  -> 成功：post-detect 二次确认问题消失
+  -> 失败：snapshot restore --in-place 回滚并做 SHA-256/字节一致性验证
+```
+
+同时额外注入一个“把元件改名成已占用位号”的故障，验证 `safe_run` 的失败回滚路径。
+
+dry-run（不启动 EDA）：
+
+```bash
+python3 scripts/repair_evaluation.py '/path/to/project.epro2' --dry-run
+```
+
+真实执行：
+
+```bash
+python3 -u scripts/repair_evaluation.py '/path/to/project.epro2' \
+  --timeout 240
+```
+
+只评测部分变异或跳过显式回滚故障：
+
+```bash
+python3 -u scripts/repair_evaluation.py '/path/to/project.epro2' \
+  --mutations duplicate_designator,disconnect_connected_pin \
+  --skip-rollback
+```
+
+报告会区分以下状态：
+
+| 状态 | 含义 |
+| --- | --- |
+| `repaired` | `safe_run` 成功且修复后检测确认目标问题消失 |
+| `rolled_back` | 修复被执行或拒绝，安全链检测到失败并完成回滚 |
+| `planner_blocked` | 规划器无法生成安全动作，未执行修复 |
+| `policy_refused` | 问题码或动作不在策略允许范围，主动拒绝 |
+| `error` | 评测或 EDA 执行异常 |
+
+核心指标：
+
+- `repairAttempts`、`repaired`、`repairSuccessRate`；
+- `plannerBlocked`、`policyRefused`；
+- `rollbackAttempts`、`rollbackSuccesses`、`rollbackRate`；
+- 每次回滚的 `recoveryVerified`、`bytesIdentical`、失败阶段与原因；
+- `sourceUnchanged` 和 `cleanup.sessionErrors`。
+
+安全与回滚策略：
+
+- `.epro2` 全程只读，先在临时目录转换为 `.eprj3`；`.eprj3` 也只操作临时副本；
+- 使用隐藏 headless 会话，并在结束后自动关闭；
+- `safe_run --keep-server` 在回滚时只关闭本次隐藏会话，不停止用户已经打开的 EDA；
+- `snapshot restore --in-place` 先备份到 rescue，再按文件覆盖、删除多余文件并做 SHA-256 全量校验，不依赖重命名整个工程目录；因此即使 Windows EDA 仍持有目录句柄也能安全回滚；
+- 自动位号规划通过 `detect_all` 汇总的 `projectDesignators` 避开整个工程内已占用的位号，避免跨原理图位号冲突。
+
+默认报告位置：
+
+```text
+build/project-repair-report/repair-report.json
+build/project-repair-report/repair-report.md
+```
 
 ## 多模型计划对比
 

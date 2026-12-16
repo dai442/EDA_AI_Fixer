@@ -30,6 +30,7 @@ struct Arguments {
     std::string root;
     std::string rescue;
     bool apply = false;
+    bool in_place = false;
 };
 
 void usage() {
@@ -39,7 +40,7 @@ void usage() {
         << "  snapshot verify --root DIR\n"
         << "  snapshot compare --project DIR --root DIR\n"
         << "  snapshot restore --project DIR --root DIR \\\n"
-        << "                   --rescue DIR [--apply]\n";
+        << "                   --rescue DIR [--apply] [--in-place]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -159,6 +160,78 @@ bool is_within(const fs::path& child, const fs::path& parent) {
         }
     }
     return true;
+}
+
+void copy_tree_contents(
+    const fs::path& source,
+    const fs::path& target,
+    bool overwrite) {
+    fs::create_directories(target);
+    std::vector<fs::path> relative_paths;
+    for (const auto& entry :
+         fs::recursive_directory_iterator(source)) {
+        relative_paths.push_back(
+            fs::relative(entry.path(), source));
+    }
+    for (const fs::path& relative : relative_paths) {
+        const fs::path source_path = source / relative;
+        const fs::path target_path = target / relative;
+        if (fs::is_directory(source_path)) {
+            fs::create_directories(target_path);
+        } else if (fs::is_regular_file(source_path)) {
+            fs::create_directories(target_path.parent_path());
+            fs::copy_file(
+                source_path,
+                target_path,
+                overwrite
+                    ? fs::copy_options::overwrite_existing
+                    : fs::copy_options::none);
+        }
+    }
+}
+
+std::set<std::string> relative_files(const fs::path& root) {
+    std::set<std::string> result;
+    for (const auto& entry :
+         fs::recursive_directory_iterator(root)) {
+        if (entry.is_regular_file()) {
+            result.insert(
+                fs::relative(entry.path(), root).generic_string());
+        }
+    }
+    return result;
+}
+
+void remove_unexpected_files(
+    const fs::path& root,
+    const std::set<std::string>& expected) {
+    std::vector<fs::path> removals;
+    for (const auto& entry :
+         fs::recursive_directory_iterator(root)) {
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        const std::string relative =
+            fs::relative(entry.path(), root).generic_string();
+        if (expected.find(relative) == expected.end()) {
+            removals.push_back(entry.path());
+        }
+    }
+    for (const fs::path& path : removals) {
+        fs::remove(path);
+    }
+}
+
+std::set<std::string> manifest_paths(const json& manifest) {
+    std::set<std::string> result;
+    for (const json& item : manifest["files"]) {
+        const std::string relative =
+            item.value("path", std::string{});
+        if (!relative.empty()) {
+            result.insert(relative);
+        }
+    }
+    return result;
 }
 
 int create_snapshot(const Arguments& args) {
@@ -501,6 +574,45 @@ int restore_project(const Arguments& args) {
                 return 0;
             }
 
+            if (args.in_place) {
+                bool backed_up = false;
+                try {
+                    if (fs::exists(project)) {
+                        fs::copy_file(project, rescue);
+                        backed_up = true;
+                    }
+                    fs::copy_file(
+                        snapshot_file,
+                        project,
+                        fs::copy_options::overwrite_existing);
+                    if (sha256_file(project) != expected_hash) {
+                        throw std::runtime_error(
+                            "restored archive hash does not match snapshot");
+                    }
+                    std::cout << json({
+                                     {"ok", true},
+                                     {"command", "restore"},
+                                     {"inPlace", true},
+                                     {"projectKind", project_kind},
+                                     {"project", fs::absolute(project).string()},
+                                     {"snapshot", fs::absolute(root).string()},
+                                     {"rescue", fs::absolute(rescue).string()},
+                                     {"verifiedFiles", 1},
+                                 }).dump(2)
+                              << '\n';
+                    return 0;
+                } catch (...) {
+                    if (backed_up) {
+                        std::error_code restore_error;
+                        fs::copy_file(
+                            rescue, project,
+                            fs::copy_options::overwrite_existing,
+                            restore_error);
+                    }
+                    throw;
+                }
+            }
+
             bool moved = false;
             bool created = false;
             try {
@@ -592,6 +704,63 @@ int restore_project(const Arguments& args) {
             return 0;
         }
 
+        if (args.in_place) {
+            bool backed_up = false;
+            try {
+                copy_tree_contents(project, rescue, false);
+                backed_up = true;
+                const std::set<std::string> expected =
+                    manifest_paths(manifest);
+                for (const json& item : manifest["files"]) {
+                    const std::string relative =
+                        item.value("path", std::string{});
+                    if (relative.empty()) {
+                        continue;
+                    }
+                    const fs::path source_file =
+                        root / fs::path(relative);
+                    const fs::path target_file =
+                        project / fs::path(relative);
+                    fs::create_directories(
+                        target_file.parent_path());
+                    fs::copy_file(
+                        source_file,
+                        target_file,
+                        fs::copy_options::overwrite_existing);
+                }
+                remove_unexpected_files(project, expected);
+                const json restored = build_manifest(project);
+                if (restored["files"] != manifest["files"]) {
+                    throw std::runtime_error(
+                        "restored project hashes do not match the snapshot");
+                }
+                std::cout << json({
+                                 {"ok", true},
+                                 {"command", "restore"},
+                                 {"inPlace", true},
+                                 {"projectKind", project_kind},
+                                 {"project", fs::absolute(project).string()},
+                                 {"snapshot", fs::absolute(root).string()},
+                                 {"rescue", fs::absolute(rescue).string()},
+                                 {"verifiedFiles", restored["fileCount"]},
+                             }).dump(2)
+                          << '\n';
+                return 0;
+            } catch (...) {
+                if (backed_up) {
+                    try {
+                        copy_tree_contents(
+                            rescue, project, true);
+                        remove_unexpected_files(
+                            project,
+                            relative_files(rescue));
+                    } catch (...) {
+                    }
+                }
+                throw;
+            }
+        }
+
         bool moved = false;
         try {
             fs::rename(project, rescue);
@@ -658,6 +827,8 @@ int main(int argc, char** argv) {
             return 0;
         } else if (option == "--apply") {
             args.apply = true;
+        } else if (option == "--in-place") {
+            args.in_place = true;
         } else if (option == "--project") {
             parsed = read_argument(argc, argv, i, args.project);
         } else if (option == "--target") {

@@ -34,6 +34,7 @@ struct Arguments {
     std::string snapshot_root;
     std::string rescue;
     bool apply = false;
+    bool keep_server = false;
 };
 
 struct ProcessResult {
@@ -48,7 +49,8 @@ void usage() {
         << "  safe-run --plan APPROVED_JSON --session ID \\\n"
         << "           --project-id ID --schematic NAME --page NAME \\\n"
         << "           --project-path DIR --snapshot-root DIR \\\n"
-        << "           --rescue DIR [--apply] [--cli PATH]\n";
+        << "           --rescue DIR [--apply] [--keep-server] "
+        << "[--cli PATH]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -407,15 +409,29 @@ int recover(const Arguments& args, const json& failure) {
                 {"session", "close", "--session", args.session,
                  "--destroy"},
                 true);
-    run_command(fs::path(args.cli), {"stop"}, true);
-    std::this_thread::sleep_for(std::chrono::seconds(5));
+    if (!args.keep_server) {
+        run_command(fs::path(args.cli), {"stop"}, true);
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+    } else {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
 
     ProcessResult restore;
+    std::vector<std::string> restore_arguments = {
+        "restore",
+        "--project",
+        args.project_path,
+        "--root",
+        args.snapshot_root,
+        "--rescue",
+        args.rescue,
+        "--apply",
+    };
+    if (args.keep_server) {
+        restore_arguments.push_back("--in-place");
+    }
     for (int attempt = 0; attempt < 6; ++attempt) {
-        restore = run_tool(
-            "snapshot",
-            {"restore", "--project", args.project_path, "--root",
-             args.snapshot_root, "--rescue", args.rescue, "--apply"});
+        restore = run_tool("snapshot", restore_arguments);
         if (restore.exit_code == 0) {
             break;
         }
@@ -492,6 +508,10 @@ int main(int argc, char** argv) {
         }
         if (option == "--apply") {
             args.apply = true;
+            continue;
+        }
+        if (option == "--keep-server") {
+            args.keep_server = true;
             continue;
         }
 

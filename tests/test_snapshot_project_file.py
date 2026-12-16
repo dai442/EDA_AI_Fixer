@@ -93,4 +93,65 @@ with tempfile.TemporaryDirectory() as temp:
     assert archive.read_bytes() == original_bytes
     assert rescue.read_bytes() == modified_bytes
 
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    project = root / "project"
+    project.mkdir()
+    eprj3 = project / "demo.eprj3"
+    eprj3.write_text('{"name":"demo"}\n', encoding="utf-8")
+    page = project / "sch" / "P1.esch2"
+    page.parent.mkdir()
+    page.write_text('{"page":"P1"}\n', encoding="utf-8")
+
+    target = root / "snapshot"
+    created = subprocess.run(
+        [str(snapshot_bin), "create", "--project", str(eprj3),
+         "--target", str(target)],
+        text=True, capture_output=True, check=False,
+    )
+    assert created.returncode == 0, created.stderr or created.stdout
+
+    page.write_text('{"page":"mutated"}\n', encoding="utf-8")
+    (project / "extra.txt").write_text("extra", encoding="utf-8")
+    rescue = root / "rescue-in-place"
+    restored = subprocess.run(
+        [str(snapshot_bin), "restore", "--project", str(eprj3),
+         "--root", str(target), "--rescue", str(rescue),
+         "--apply", "--in-place"],
+        text=True, capture_output=True, check=False,
+    )
+    assert restored.returncode == 0, restored.stderr or restored.stdout
+    assert json.loads(restored.stdout)["inPlace"] is True
+    assert page.read_text(encoding="utf-8") == '{"page":"P1"}\n'
+    assert not (project / "extra.txt").exists()
+    assert (rescue / "extra.txt").read_text(encoding="utf-8") == "extra"
+
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    archive = root / "demo.epro2"
+    original = b"PK-in-place-original"
+    archive.write_bytes(original)
+    target = root / "snapshot"
+    created = subprocess.run(
+        [str(snapshot_bin), "create", "--project", str(archive),
+         "--target", str(target)],
+        text=True, capture_output=True, check=False,
+    )
+    assert created.returncode == 0, created.stderr or created.stdout
+    modified = b"PK-in-place-modified"
+    archive.write_bytes(modified)
+    rescue = root / "archive-rescue"
+    restored = subprocess.run(
+        [str(snapshot_bin), "restore", "--project", str(archive),
+         "--root", str(target), "--rescue", str(rescue),
+         "--apply", "--in-place"],
+        text=True, capture_output=True, check=False,
+    )
+    assert restored.returncode == 0, restored.stderr or restored.stdout
+    assert json.loads(restored.stdout)["inPlace"] is True
+    assert archive.read_bytes() == original
+    assert rescue.read_bytes() == modified
+
 print("snapshot project-file tests passed")

@@ -325,6 +325,20 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (detection.contains("projectDesignators") &&
+            detection["projectDesignators"].is_array()) {
+            for (const json& value :
+                 detection["projectDesignators"]) {
+                if (!value.is_string()) {
+                    continue;
+                }
+                const std::string designator =
+                    value.get<std::string>();
+                if (valid_designator(designator)) {
+                    used_designators.insert(designator);
+                }
+            }
+        }
 
         std::size_t index = 0;
         for (const json& issue : detection["issues"]) {

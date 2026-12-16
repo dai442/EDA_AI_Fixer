@@ -336,3 +336,23 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eprj3_mutation_runner.py
 )
+
+add_test(
+  NAME repair_evaluation_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_repair_evaluation.py
+)
+
+add_test(
+  NAME plan_project_designators
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_plan_project_designators.py
+          $<TARGET_FILE:plan>
+)
+
+add_test(
+  NAME detect_project_designators
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_project_designators.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
+)

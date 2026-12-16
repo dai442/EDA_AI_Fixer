@@ -79,6 +79,9 @@ def _load_project_log_records(project_path):
     records = []
     max_size = 128 * 1024 * 1024
 
+    if project.is_file() and project.suffix.lower() == ".eprj3":
+        project = project.parent
+
     if project.is_file() and zipfile.is_zipfile(project):
         with zipfile.ZipFile(project) as archive:
             for info in archive.infolist():
@@ -101,6 +104,27 @@ def _load_project_log_records(project_path):
                 continue
             records.extend(_parse_log_records(data))
     return records
+
+
+def project_designator_inventory(project_path):
+    pattern = re.compile(r"^[A-Za-z]+[0-9]+$")
+    designators = set()
+    for outer, inner in _load_project_log_records(project_path):
+        if str(outer.get("type", "")) != "ATTR":
+            continue
+        if str(inner.get("key", "")) != "Designator":
+            continue
+        value = inner.get("value")
+        if isinstance(value, str) and pattern.fullmatch(value):
+            designators.add(value)
+    return sorted(designators)
+
+
+def enrich_project_designators(result, project_path):
+    result["projectDesignators"] = project_designator_inventory(
+        project_path
+    )
+    return result
 
 
 def load_project_component_metadata(project_path):
@@ -328,6 +352,7 @@ def main():
 
     merged = merge_detections(results)
     merged = enrich_pcb_orphan_metadata(merged, args.project)
+    merged = enrich_project_designators(merged, args.project)
     print(json.dumps(
         merged,
         ensure_ascii=False,
