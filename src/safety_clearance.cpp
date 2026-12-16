@@ -258,33 +258,79 @@ Point rotate_point(Point local, Point center, double rotation_deg) {
     };
 }
 
+void build_rectangle_polygon(const ClearanceCopperObject& object,
+                             std::vector<Point>* polygon) {
+    const Point center{object.x_mil, object.y_mil};
+    const double half_width = object.width_mil / 2.0;
+    const double half_height = object.height_mil / 2.0;
+    polygon->clear();
+    polygon->push_back(rotate_point(
+        {-half_width, -half_height}, center,
+        object.rotation_deg));
+    polygon->push_back(rotate_point(
+        {half_width, -half_height}, center,
+        object.rotation_deg));
+    polygon->push_back(rotate_point(
+        {half_width, half_height}, center,
+        object.rotation_deg));
+    polygon->push_back(rotate_point(
+        {-half_width, half_height}, center,
+        object.rotation_deg));
+}
+
+void build_rounded_rect_polygon(
+    const ClearanceCopperObject& object,
+    double corner_radius,
+    std::vector<Point>* polygon) {
+    constexpr int kSegmentsPerCorner = 8;
+    constexpr double kPi =
+        3.14159265358979323846;
+    const double half_width = object.width_mil / 2.0;
+    const double half_height = object.height_mil / 2.0;
+    const double inner_x = half_width - corner_radius;
+    const double inner_y = half_height - corner_radius;
+    const double corner_centers[4][2] = {
+        {inner_x, inner_y},
+        {-inner_x, inner_y},
+        {-inner_x, -inner_y},
+        {inner_x, -inner_y},
+    };
+    const double start_angles[4] = {
+        0.0, kPi / 2.0, kPi, 3.0 * kPi / 2.0,
+    };
+    const double delta =
+        (kPi / 2.0) / kSegmentsPerCorner;
+    const double tangent_scale =
+        1.0 / std::cos(delta / 2.0);
+    const Point center{object.x_mil, object.y_mil};
+
+    polygon->clear();
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int segment = 0;
+             segment < kSegmentsPerCorner;
+             ++segment) {
+            const double angle =
+                start_angles[corner] +
+                (segment + 0.5) * delta;
+            const Point local{
+                corner_centers[corner][0] +
+                    corner_radius * tangent_scale *
+                        std::cos(angle),
+                corner_centers[corner][1] +
+                    corner_radius * tangent_scale *
+                        std::sin(angle),
+            };
+            polygon->push_back(rotate_point(
+                local, center, object.rotation_deg));
+        }
+    }
+}
+
 bool make_pad_polygon(const ClearanceCopperObject& object,
                       std::vector<Point>* polygon,
                       std::string* quality) {
     const std::string shape = uppercase_ascii(object.pad_shape);
     const Point center{object.x_mil, object.y_mil};
-    if (shape == "RECT") {
-        if (object.width_mil <= 0.0 || object.height_mil <= 0.0) {
-            return false;
-        }
-        const double half_width = object.width_mil / 2.0;
-        const double half_height = object.height_mil / 2.0;
-        polygon->clear();
-        polygon->push_back(rotate_point(
-            {-half_width, -half_height}, center,
-            object.rotation_deg));
-        polygon->push_back(rotate_point(
-            {half_width, -half_height}, center,
-            object.rotation_deg));
-        polygon->push_back(rotate_point(
-            {half_width, half_height}, center,
-            object.rotation_deg));
-        polygon->push_back(rotate_point(
-            {-half_width, half_height}, center,
-            object.rotation_deg));
-        *quality = "exact-oriented-pad-rect";
-        return true;
-    }
     if (shape == "ELLIPSE") {
         if (object.width_mil <= 0.0 || object.height_mil <= 0.0) {
             return false;
@@ -352,8 +398,78 @@ bool make_shape(const ClearanceCopperObject& object,
         const std::string pad_shape =
             uppercase_ascii(object.pad_shape);
         shape->center = {object.x_mil, object.y_mil};
-        if (pad_shape == "RECT" || pad_shape == "ELLIPSE") {
-            if (pad_shape == "ELLIPSE" &&
+        if (pad_shape == "RECT") {
+            if (object.width_mil <= 0.0 ||
+                object.height_mil <= 0.0) {
+                return false;
+            }
+            const double min_dimension = std::min(
+                object.width_mil, object.height_mil);
+            double round_ratio = object.pad_corner_round;
+            if (!std::isfinite(round_ratio) ||
+                round_ratio < 0.0) {
+                round_ratio = 0.0;
+            }
+            round_ratio = std::min(round_ratio, 100.0);
+            const double corner_radius =
+                round_ratio * min_dimension / 200.0;
+            if (corner_radius <= kGeometryEpsilon) {
+                shape->kind = ShapeKind::Polygon;
+                build_rectangle_polygon(
+                    object, &shape->polygon);
+                shape->quality =
+                    "exact-oriented-pad-rect";
+            } else if (
+                corner_radius >=
+                min_dimension / 2.0 -
+                    kGeometryEpsilon) {
+                if (std::abs(
+                        object.width_mil -
+                        object.height_mil) <=
+                    kGeometryEpsilon) {
+                    shape->kind = ShapeKind::Circle;
+                    shape->radius =
+                        object.width_mil / 2.0;
+                    shape->quality =
+                        "exact-pad-rounded-rect-circle";
+                } else {
+                    const bool horizontal =
+                        object.width_mil >
+                        object.height_mil;
+                    const double major = horizontal
+                        ? object.width_mil
+                        : object.height_mil;
+                    const double minor = horizontal
+                        ? object.height_mil
+                        : object.width_mil;
+                    const double half_span =
+                        (major - minor) / 2.0;
+                    const Point offset = horizontal
+                        ? Point{half_span, 0.0}
+                        : Point{0.0, half_span};
+                    shape->kind = ShapeKind::Capsule;
+                    shape->a = rotate_point(
+                        {-offset.x, -offset.y},
+                        shape->center,
+                        object.rotation_deg);
+                    shape->b = rotate_point(
+                        offset, shape->center,
+                        object.rotation_deg);
+                    shape->radius = minor / 2.0;
+                    shape->quality =
+                        "exact-pad-rounded-rect-capsule";
+                }
+            } else {
+                shape->kind = ShapeKind::Polygon;
+                build_rounded_rect_polygon(
+                    object, corner_radius,
+                    &shape->polygon);
+                shape->quality =
+                    "conservative-polygon-"
+                    "pad-rounded-rect-32";
+            }
+        } else if (pad_shape == "ELLIPSE") {
+            if (
                 object.width_mil > 0.0 &&
                 object.height_mil > 0.0 &&
                 std::abs(object.width_mil - object.height_mil) <=
@@ -407,7 +523,15 @@ bool make_shape(const ClearanceCopperObject& object,
             }
             shape->kind = ShapeKind::Circle;
             shape->radius = object.width_mil / 2.0;
-            shape->quality = "assumed-pad-ngon-circle";
+            if (object.pad_sides > 2) {
+                shape->quality =
+                    "conservative-pad-regular-polygon-"
+                    "circle-" +
+                    std::to_string(object.pad_sides);
+            } else {
+                shape->quality =
+                    "assumed-pad-ngon-circle";
+            }
         } else {
             return false;
         }

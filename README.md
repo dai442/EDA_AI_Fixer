@@ -611,7 +611,7 @@ SHA-256 全量校验，不依赖重命名工程目录。
 2. 增加更复杂的多轮运行、网表拒绝和中断恢复自动化测试。
 3. 完成未分配位号的真实工程自动分配与修复验证。
 4. 为去耦和孤立器件增加更多正反例测试与置信度评估。
-5. 使用自动强电/弱电基准板做真实 EDA 回归，并补齐圆角矩形/正多边形焊盘、铜弧和覆铜 polygon 间距计算。
+5. 使用自动强电/弱电基准板做真实 EDA 回归，并补齐铜弧、覆铜 polygon 和特殊焊盘分层外形计算。
 6. 为 Web 运行指标增加图形化趋势看板。
 7. 增加演示视频和最终测试工程。
 
@@ -640,7 +640,7 @@ MIT
 - Via 与不同网络实际覆铜的间距。
 - 强电与弱电网络的直线走线、焊盘、过孔铜边二维间距，支持全层投影和按铜层比较；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”；同一强电/弱电网络对合并为一条问题。
 - 强电/弱电网络模式可通过 `rules.json` 配置；光耦、变压器、继电器、Y 电容、连接器等隔离器件可按位号或器件名排除。
-- 当前铜边几何范围：直线 Track 按带宽度的线段，过孔按圆，长圆（`OVAL`）焊盘按精确胶囊形；矩形（`RECT`）暂不读取圆角比例，统一按完整外接矩形保守计算；椭圆（`ELLIPSE`）使用外接 24 边形保守近似；正多边形（`NGON`）使用同直径外接圆保守处理并降低置信度。铜弧、`POLYGON` 复杂焊盘和覆铜 polygon 暂不参与计算；特殊焊盘仅按基础 `getState_Pad` 外形计算，不读取分层特殊外形。
+- 当前铜边几何范围：直线 Track 按带宽度的线段，过孔按圆，长圆（`OVAL`）焊盘按精确胶囊形；矩形（`RECT`）读取第 4 个圆角比例，无圆角按精确矩形、`round=100` 按精确胶囊/圆，中间圆角使用外接 32 边切线多边形保守近似；椭圆（`ELLIPSE`）使用外接 24 边形保守近似；正多边形（`NGON`）读取真实边数并按同直径外接圆保守处理，缺少合法边数时才降为圆假设。铜弧、`POLYGON` 复杂焊盘和覆铜 polygon 暂不参与计算；特殊焊盘仅按基础 `getState_Pad` 外形计算，不读取分层特殊外形。
 - 铜到板框边缘距离。
 - 小于 `0.15mm` 的极细走线。
 - 盘中孔等可能增加制造成本的工艺。
@@ -722,7 +722,7 @@ export EDA_RULES_FILE='/path/to/rules.json'
 - `layerMode` 支持 `projected` 和 `same-layer`，默认 `projected`。`projected` 将受支持对象的所有铜层投影到同一平面，适合作保守安规筛查；`same-layer` 只比较共享铜层的对象，可减少跨层交叉造成的误报。
 - `same-layer` 按 EasyEDA Pro 图层 ID 比较顶层 `1`、底层 `2` 和内层 `15-44`；`MULTI=12` 通孔焊盘和所有过孔按全铜层保守处理。当前没有读取盲埋孔的起止层跨度，因此盲埋孔也按全铜层比较，不会缩小到实际跨度。
 - `excludedDesignatorPatterns` 按带位号归属的焊盘排除，`excludedComponentPatterns` 按器件名称排除；没有位号归属的走线和过孔不会被位号规则排除。连接器等跨隔离边界器件建议只排除确认属于隔离边界的特定位号，避免掩盖真实违规。
-- 当前覆盖直线 Track 线段、普通焊盘（`RECT`、`ELLIPSE`、`OVAL`、`NGON`，其中矩形/正多边形采用上述保守近似）和过孔；不包含铜弧、`POLYGON` 复杂焊盘、特殊焊盘的分层外形和覆铜 polygon。问题证据中的 `layerAware` 和 `layerMode` 会明确记录本次使用的图层比较方式，且始终 `prototypeAllowed=false`。
+- 当前覆盖直线 Track 线段、普通焊盘（`RECT`、`ELLIPSE`、`OVAL`、`NGON`，圆角矩形/正多边形按上述规则处理）和过孔；不包含铜弧、`POLYGON` 复杂焊盘、特殊焊盘的分层外形和覆铜 polygon。问题证据中的 `layerAware` 和 `layerMode` 会明确记录本次使用的图层比较方式，且始终 `prototypeAllowed=false`。
 - 底层仍计算全部违规对象对；输出按强电/弱电网络对聚合，每条问题保留最危险间距、`violationCount`、`overlappingPairCount` 和最多 10 个 `worstObjectPairs`，其余对象对数量记录在 `omittedPairCount`，避免真实强电板产生数千条重复问题。
 - 报告中的 `highLowVoltageGroupCount` 是应用 `ignore` 前的网络对聚合数，`highLowVoltageDiagnostics` 是应用 `ignore` 后实际保留的问题数；`highLowVoltageViolatingPairs` 和 `highLowVoltageOverlappingPairs` 分别表示底层违规对象对总数和其中二维铜体重叠对数（`same-layer` 下只包含共享层对象）。`highLowVoltageLayerSkippedPairs` 表示 `same-layer` 模式下距离阈值内但因不共享铜层而跳过的候选对，`highLowVoltageUnsupportedObjects` 表示缺少可用形状或形状不受支持的对象数。
 - 覆铜 polygon 暂未纳入强电/弱电间距计算，报告会明确标记 `highLowVoltagePourCheck=skipped`。
@@ -735,6 +735,7 @@ export EDA_RULES_FILE='/path/to/rules.json'
 - 同层走线铜边间距 `1.0mm`（应报错）、`2.5mm`（应报错）、`2.6mm`（应通过）；
 - 顶层与底层交叉，用于验证跨层跳过；
 - `MULTI=12` 通孔焊盘和普通过孔；
+- 圆角矩形焊盘（`round=50`）和 6 边 `NGON` 焊盘；
 - 固定网络对聚合、最危险间距、重叠对象对和跨层跳过数量。
 - 间距断言保留 `0.01mm` 容差，以适应 EDA 对注入坐标的网格吸附。
 
@@ -772,7 +773,7 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 - 只有存在单一闭合板框时才执行铜到板边检查。
 - 多个独立 Layer 11 轮廓暂不自动合并，页面会明确标记板边检查已跳过。
 - 盲埋孔与铜层的重叠关系暂时需要人工确认。
-- 强电/弱电间距 v1 不包含覆铜 polygon、铜弧、`POLYGON` 复杂焊盘和特殊焊盘的分层外形；`RECT` 不读取圆角比例，`NGON` 按同直径外接圆保守处理。
+- 强电/弱电间距 v1 不包含覆铜 polygon、铜弧、`POLYGON` 复杂焊盘和特殊焊盘的分层外形；部分圆角 `RECT` 使用外接切线多边形保守近似，`NGON` 按同直径外接圆保守处理。
 - 强电/弱电间距也不做三维层叠、板材 CTI 或认证级 creepage 计算；`same-layer` 和所有过孔全层回退策略都不是过孔跨度、层间介质和表面爬电路径的认证级分析。
 
 ## 自动化测试
@@ -785,7 +786,7 @@ ctest --test-dir build --output-on-failure
 
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
-- `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转焊盘/椭圆焊盘距离、隔离器件排除、配置校验、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
+- `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘距离、隔离器件排除、配置校验、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。

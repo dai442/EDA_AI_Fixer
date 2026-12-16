@@ -59,7 +59,9 @@ ClearanceCopperObject pad(
     const std::string& shape, double x, double y,
     double width, double height, double rotation_deg = 0.0,
     const std::string& designator = {},
-    const std::string& component_name = {}) {
+    const std::string& component_name = {},
+    double corner_round = 0.0,
+    int sides = 0) {
     ClearanceCopperObject object;
     object.kind = "Pad";
     object.primitive_id = id;
@@ -74,6 +76,8 @@ ClearanceCopperObject pad(
     object.width_mil = width;
     object.height_mil = height;
     object.rotation_deg = rotation_deg;
+    object.pad_corner_round = corner_round;
+    object.pad_sides = sides;
     return object;
 }
 
@@ -359,6 +363,69 @@ int main() {
         rect_gap.geometry_quality_a !=
             "exact-oriented-pad-rect") {
         return fail("oriented rectangular pad clearance mismatch");
+    }
+
+    const ClearanceCopperObject high_rounded_capsule =
+        pad("hrc", "220V", "RECT", 0.0, 0.0,
+            40.0, 20.0, 0.0, "", "", 100.0);
+    const ClearanceCopperObject low_wide_rect =
+        pad("lwr", "3V3", "RECT",
+            40.0 + one_mm_mil, 0.0, 40.0, 20.0);
+    const auto rounded_capsule_gap =
+        eda_fixer::measure_copper_clearance(
+            high_rounded_capsule, low_wide_rect);
+    if (!nearly_equal(
+            rounded_capsule_gap.edge_gap_mm, 1.0) ||
+        rounded_capsule_gap.geometry_quality_a !=
+            "exact-pad-rounded-rect-capsule") {
+        return fail("rounded rectangle capsule mismatch");
+    }
+
+    const ClearanceCopperObject high_rounded_circle =
+        pad("hrcircle", "220V", "RECT", 0.0, 0.0,
+            20.0, 20.0, 0.0, "", "", 100.0);
+    const ClearanceCopperObject low_circle_pad =
+        pad("lcp", "3V3", "ELLIPSE",
+            20.0 + one_mm_mil, 0.0, 20.0, 20.0);
+    const auto rounded_circle_gap =
+        eda_fixer::measure_copper_clearance(
+            high_rounded_circle, low_circle_pad);
+    if (!nearly_equal(
+            rounded_circle_gap.edge_gap_mm, 1.0) ||
+        rounded_circle_gap.geometry_quality_a !=
+            "exact-pad-rounded-rect-circle") {
+        return fail("rounded square circle mismatch");
+    }
+
+    const ClearanceCopperObject high_partial_round =
+        pad("hpr", "220V", "RECT", 0.0, 0.0,
+            40.0, 20.0, 0.0, "", "", 50.0);
+    const auto partial_round_gap =
+        eda_fixer::measure_copper_clearance(
+            high_partial_round, low_wide_rect);
+    if (partial_round_gap.edge_gap_mm >
+            1.0 + 1e-6 ||
+        partial_round_gap.geometry_quality_a !=
+            "conservative-polygon-pad-rounded-rect-32" ||
+        partial_round_gap.measurement_quality !=
+            "conservative-2d-copper-edge") {
+        return fail("partial rounded rectangle mismatch");
+    }
+
+    const ClearanceCopperObject high_regular_polygon =
+        pad("hngon", "220V", "NGON", 0.0, 0.0,
+            40.0, 40.0, 0.0, "", "", 0.0, 6);
+    const ClearanceCopperObject low_ngon_circle =
+        pad("lngon", "3V3", "ELLIPSE",
+            40.0 + one_mm_mil, 0.0, 40.0, 40.0);
+    const auto regular_polygon_gap =
+        eda_fixer::measure_copper_clearance(
+            high_regular_polygon, low_ngon_circle);
+    if (!nearly_equal(
+            regular_polygon_gap.edge_gap_mm, 1.0) ||
+        regular_polygon_gap.geometry_quality_a !=
+            "conservative-pad-regular-polygon-circle-6") {
+        return fail("regular polygon pad mismatch");
     }
 
     ClearanceCopperObject multi_layer_pad = low_rect;

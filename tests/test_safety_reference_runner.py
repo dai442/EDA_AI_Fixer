@@ -45,6 +45,29 @@ def synthetic_report(mode, nets):
     issues = []
     for key, expected in contract["groups"].items():
         high_net, low_net = key.split("|", 1)
+        worst_pairs = []
+        if (
+            high_net == nets["high"]
+            and low_net == nets["low3v3"]
+        ):
+            worst_pairs = [
+                {
+                    "highVoltageObject": {"kind": "Track"},
+                    "lowVoltageObject": {
+                        "kind": "Pad",
+                        "padShape": "RECT",
+                        "padCornerRound": 50.0,
+                    },
+                },
+                {
+                    "highVoltageObject": {"kind": "Track"},
+                    "lowVoltageObject": {
+                        "kind": "Pad",
+                        "padShape": "NGON",
+                        "padSides": 6,
+                    },
+                },
+            ]
         issues.append({
             "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
             "policy": {"level": "refuse"},
@@ -61,6 +84,7 @@ def synthetic_report(mode, nets):
                 "layerMode": mode,
                 "layerAware": mode == "same-layer",
                 "prototypeAllowed": False,
+                "worstObjectPairs": worst_pairs,
             },
         })
     return {"pcb": pcb, "issues": issues}
@@ -110,9 +134,13 @@ assert "--stream-progress" in detect_all_source
 
 projected = module.expected_contract("projected", nets)
 same_layer = module.expected_contract("same-layer", nets)
-assert projected["pcb"]["violatingPairs"] == 5
+assert projected["pcb"]["violatingPairs"] == 7
+assert projected["pcb"]["analyzedPairs"] == 7
 assert projected["pcb"]["overlappingPairs"] == 1
-assert same_layer["pcb"]["violatingPairs"] == 4
+assert projected["pcb"]["highObjects"] == 8
+assert projected["pcb"]["lowObjects"] == 8
+assert same_layer["pcb"]["violatingPairs"] == 6
+assert same_layer["pcb"]["analyzedPairs"] == 6
 assert same_layer["pcb"]["layerSkippedPairs"] == 1
 assert same_layer["pcb"]["overlappingPairs"] == 0
 

@@ -972,6 +972,14 @@ eda_fixer::ClearanceCopperObject clearance_object_from_json(
         clearance_number(value, "heightMil");
     object.rotation_deg =
         clearance_number(value, "rotationDeg");
+    object.pad_corner_round =
+        clearance_number(value, "padCornerRound");
+    const double pad_sides =
+        clearance_number(value, "padSides");
+    object.pad_sides =
+        pad_sides > 0.0 && std::isfinite(pad_sides)
+            ? static_cast<int>(pad_sides)
+            : 0;
     return object;
 }
 
@@ -990,6 +998,8 @@ json clearance_object_evidence(
         {"widthMil", object.width_mil},
         {"heightMil", object.height_mil},
         {"rotationDeg", object.rotation_deg},
+        {"padCornerRound", object.pad_corner_round},
+        {"padSides", object.pad_sides},
     };
     if (object.kind == "Track") {
         evidence["endXMil"] = object.x2_mil;
@@ -3202,9 +3212,19 @@ int main(int argc, char** argv) {
         "          const padWidth = Number(rawShape[1]); "
         "          const padHeight = padShape === 'NGON' "
         "            ? padWidth : Number(rawShape[2]); "
+        "          const padSides = padShape === 'NGON' "
+        "            ? Number(rawShape[2]) : 0; "
+        "          const padCornerRound = padShape === 'RECT' "
+        "            ? Number(rawShape[3] || 0) : 0; "
         "          if (!Number.isFinite(padWidth) || "
         "              !Number.isFinite(padHeight) || "
         "              padWidth <= 0 || padHeight <= 0) { "
+        "            highLowVoltageUnsupportedObjects += 1; "
+        "            continue; "
+        "          } "
+        "          if (padShape === 'NGON' && "
+        "              (!Number.isInteger(padSides) || "
+        "               padSides <= 2)) { "
         "            highLowVoltageUnsupportedObjects += 1; "
         "            continue; "
         "          } "
@@ -3221,6 +3241,10 @@ int main(int argc, char** argv) {
         "              owner.padNumber === null "
         "              ? '' : String(owner.padNumber), "
         "            padShape, "
+        "            padCornerRound: "
+        "              Number.isFinite(padCornerRound) "
+        "              ? padCornerRound : 0, "
+        "            padSides, "
         "            xMil: pad.getState_X(), "
         "            yMil: pad.getState_Y(), "
         "            widthMil: padWidth, "

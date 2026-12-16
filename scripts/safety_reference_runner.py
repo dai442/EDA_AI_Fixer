@@ -226,6 +226,34 @@ await addLine(
   xf, yf + width + gapMid, xf + length, yf + width + gapMid
 );
 
+// G: rounded rectangle pad, 1.0mm gap -> violation.
+const xg = baseX + clusterSpacing * 6;
+const yg = baseY;
+await addLine(
+  "g_high_track", config.high, 1,
+  xg, yg, xg + length, yg
+);
+const gPad = await eda.pcb_PrimitivePad.create(
+  1, "1", xg + 100, yg + halfWidth + 10 + gapFail,
+  0, ["RECT", 40, 20, 50], config.low3v3, null,
+  0, 0, 0, true, 0
+);
+remember("g_low_3v3_rounded_rect", gPad, "PAD");
+
+// H: six-sided regular polygon pad, 1.0mm conservative gap -> violation.
+const xh = baseX + clusterSpacing * 7;
+const yh = baseY;
+await addLine(
+  "h_high_track", config.high, 1,
+  xh, yh, xh + length, yh
+);
+const hPad = await eda.pcb_PrimitivePad.create(
+  1, "1", xh + 100, yh + halfWidth + 20 + gapFail,
+  0, ["NGON", 40, 6], config.low3v3, null,
+  0, 0, 0, true, 0
+);
+remember("h_low_3v3_regular_polygon", hPad, "PAD");
+
 return {{
   pcbIndex: 0,
   pcbUuid: pcb.uuid,
@@ -248,14 +276,14 @@ def expected_contract(
             "layerMode": "projected",
             "layerAware": False,
             "layerSkippedPairs": 0,
-            "analyzedPairs": 5,
-            "violatingPairs": 5,
+            "analyzedPairs": 7,
+            "violatingPairs": 7,
             "overlappingPairs": 1,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 12,
-            "highObjects": 6,
-            "lowObjects": 6,
+            "candidateCount": 16,
+            "highObjects": 8,
+            "lowObjects": 8,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -271,14 +299,14 @@ def expected_contract(
             "layerMode": "same-layer",
             "layerAware": True,
             "layerSkippedPairs": 1,
-            "analyzedPairs": 4,
-            "violatingPairs": 4,
+            "analyzedPairs": 6,
+            "violatingPairs": 6,
             "overlappingPairs": 0,
             "groupCount": 2,
             "diagnostics": 2,
-            "candidateCount": 12,
-            "highObjects": 6,
-            "lowObjects": 6,
+            "candidateCount": 16,
+            "highObjects": 8,
+            "lowObjects": 8,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -296,11 +324,12 @@ def expected_contract(
         "pcb": pcb,
         "groups": {
             f"{nets['high']}|{nets['low3v3']}": {
-                "violationCount": 2,
+                "violationCount": 4,
                 "overlappingPairCount": 0,
-                "reportedPairCount": 2,
+                "reportedPairCount": 4,
                 "omittedPairCount": 0,
                 "worstGapMm": FAIL_GAP_MM,
+                "requiredPadShapes": ["RECT", "NGON"],
             },
             f"{nets['high']}|{nets['lowGnd']}": gnd_group,
         },
@@ -432,6 +461,53 @@ def validate_reference_report(
                 observed["worstGapMm"],
             ),
         )
+        required_pad_shapes = expected_group.get(
+            "requiredPadShapes", []
+        )
+        if required_pad_shapes:
+            issue = (observed_groups.get(key) or {}).get(
+                "issue"
+            ) or {}
+            evidence = issue.get("evidence") or {}
+            pairs = evidence.get("worstObjectPairs") or []
+            observed_pad_shapes = {
+                str(
+                    (pair.get("lowVoltageObject") or {}).get(
+                        "padShape", ""
+                    )
+                )
+                for pair in pairs
+                if isinstance(pair, dict)
+                and (pair.get("lowVoltageObject") or {}).get(
+                    "kind"
+                )
+                == "Pad"
+            }
+            for shape in required_pad_shapes:
+                add_check(
+                    f"{key}.padShape.{shape}",
+                    True,
+                    shape in observed_pad_shapes,
+                )
+            for pair in pairs:
+                if not isinstance(pair, dict):
+                    continue
+                low = pair.get("lowVoltageObject") or {}
+                if low.get("padShape") == "RECT":
+                    add_check(
+                        f"{key}.RECT.padCornerRound",
+                        50.0,
+                        low.get("padCornerRound"),
+                        _close(
+                            50.0, low.get("padCornerRound")
+                        ),
+                    )
+                if low.get("padShape") == "NGON":
+                    add_check(
+                        f"{key}.NGON.padSides",
+                        6,
+                        low.get("padSides"),
+                    )
 
     for key in contract["groups"]:
         issue = (observed_groups.get(key) or {}).get("issue") or {}
@@ -696,7 +772,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## 说明",
         "",
         "- 本测试在临时工程副本中自动创建已知几何，不修改源工程。",
-        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘和过孔。",
+        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘、6 边 NGON 焊盘和过孔。",
         "- 该基准板用于验证检测器几何与图层模式，不代表真实产品安规认证。",
         "",
     ])
@@ -763,7 +839,9 @@ def main(argv: list[str] | None = None) -> int:
                 "passGapMm": PASS_GAP_MM,
                 "requiredClearanceMm": REQUIRED_CLEARANCE_MM,
                 "throughHolePadLayer": 12,
-                "trackLengths": 6,
+                "trackLengths": 12,
+                "pads": 3,
+                "vias": 1,
             },
         }, ensure_ascii=False, indent=2))
         return 0
@@ -852,12 +930,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         injection = injected
         created = injection.get("created")
-        if not isinstance(created, dict) or len(created) != 12:
+        if not isinstance(created, dict) or len(created) != 16:
             raise RuntimeError(
                 "reference injection did not create the expected "
-                f"12 objects: {created}"
+                f"16 objects: {created}"
             )
-        log("已注入 12 个基准对象")
+        log("已注入 16 个基准对象")
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"
