@@ -214,16 +214,14 @@ const addArc = async (
 }};
 
 const createPour = async (
-  net, layer, centerX, centerY, size, name, flipY
+  net, layer, centerX, centerY, size, name
 ) => {{
   let item;
   try {{
     const polygon = eda.pcb_MathPolygon.createPolygon([
       "R",
       centerX - size / 2,
-      flipY
-        ? -(centerY + size / 2)
-        : centerY - size / 2,
+      centerY + size / 2,
       size,
       size,
       0,
@@ -378,77 +376,89 @@ await addLine(
   pourCenterX + jLength / 2,
   pourCenterY + pourSize / 2 + halfWidth + gapFail
 );
-let finalPour = null;
-let usedPourFlipY = null;
-const pourAttemptDiagnostics = [];
-for (const flipY of [true, false]) {{
-  let candidate = null;
-  try {{
-    candidate = await createPour(
-      config.pour, 1, pourCenterX, pourCenterY, pourSize,
-      "EDA_REF_POUR_" + config.pour + "_" + (flipY ? "SVG" : "RAW"),
-      flipY
+let pourBorder = null;
+let pourFillBBox = null;
+let pourFillCount = 0;
+try {{
+  const candidate = await createPour(
+    config.pour, 1, pourCenterX, pourCenterY, pourSize,
+    "EDA_REF_POUR_" + config.pour
+  );
+  const borderId = String(candidate.getState_PrimitiveId());
+  const rebuilt = asList(
+    await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1)
+  );
+  const allPoured = asList(
+    await eda.pcb_PrimitivePoured.getAll()
+  );
+  const ourPoured = allPoured.find(item =>
+    String(item.getState_PourPrimitiveId()) === borderId
+  ) || rebuilt.find(item =>
+    String(item.getState_PourPrimitiveId()) === borderId
+  );
+  if (!ourPoured) {{
+    throw new Error(
+      "rebuilt pour not found for border " + borderId
     );
-    const borderId = String(candidate.getState_PrimitiveId());
-    const rebuilt = asList(
-      await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1)
+  }}
+  const ourFills = (ourPoured.getState_PourFills() || []).filter(
+    fill => fill && fill.fill && fill.path
+  );
+  if (!ourFills.length) {{
+    throw new Error(
+      "rebuilt pour " + borderId + " produced no fills"
     );
-    const allPoured = asList(
-      await eda.pcb_PrimitivePoured.getAll()
-    );
-    const ourPoured = allPoured.find(item =>
-      String(item.getState_PourPrimitiveId()) === borderId
-    ) || rebuilt.find(item =>
-      String(item.getState_PourPrimitiveId()) === borderId
-    );
-    const ourFills = ourPoured
-      ? (ourPoured.getState_PourFills() || []).filter(
-          fill => fill && fill.fill && fill.path
-        )
-      : [];
-    pourAttemptDiagnostics.push({{
-      flipY,
-      borderId,
-      priority: typeof candidate.getState_PourPriority === "function"
-        ? candidate.getState_PourPriority() : null,
-      net: typeof candidate.getState_Net === "function"
-        ? candidate.getState_Net() : null,
-      rebuiltCount: rebuilt.length,
-      allPouredCount: allPoured.length,
-      rebuiltIds: rebuilt.slice(0, 8).map(item =>
-        String(item.getState_PourPrimitiveId())
-      ),
-      allPouredIds: allPoured.slice(0, 8).map(item =>
-        String(item.getState_PourPrimitiveId())
-      ),
-      matched: Boolean(ourPoured),
-      fillCount: ourFills.length
-    }});
-    if (ourFills.length > 0) {{
-      finalPour = candidate;
-      usedPourFlipY = flipY;
-      break;
-    }}
-    await eda.pcb_PrimitivePour.delete([borderId]);
-  }} catch (error) {{
-    if (candidate) {{
-      try {{
-        await eda.pcb_PrimitivePour.delete([
-          String(candidate.getState_PrimitiveId())
-        ]);
-      }} catch (cleanupError) {{}}
-    }} else {{
-      throw error;
+  }}
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const fill of ourFills) {{
+    try {{
+      const box = eda.sys_Math.getBBox(fill.path);
+      const boxMinX = Number(box.minX) * 10;
+      const boxMinY = Number(box.minY) * 10;
+      const boxMaxX = Number(box.maxX) * 10;
+      const boxMaxY = Number(box.maxY) * 10;
+      if ([boxMinX, boxMinY, boxMaxX, boxMaxY].every(Number.isFinite)) {{
+        minX = Math.min(minX, boxMinX);
+        minY = Math.min(minY, boxMinY);
+        maxX = Math.max(maxX, boxMaxX);
+        maxY = Math.max(maxY, boxMaxY);
+      }}
+    }} catch (error) {{}}
+  }}
+  if (Number.isFinite(minX)) {{
+    pourFillBBox = {{ minX, minY, maxX, maxY }};
+    const targetMinX = pourCenterX - pourSize / 2;
+    const targetMaxX = pourCenterX + pourSize / 2;
+    const targetMinY = pourCenterY - pourSize / 2;
+    const targetMaxY = pourCenterY + pourSize / 2;
+    const overlapsTarget =
+      maxX >= targetMinX && minX <= targetMaxX &&
+      maxY >= targetMinY && minY <= targetMaxY;
+    if (!overlapsTarget) {{
+      throw new Error(
+        "rebuilt pour fill is outside intended area: " +
+        JSON.stringify({{
+          fillBBox: pourFillBBox,
+          target: {{
+            minX: targetMinX, minY: targetMinY,
+            maxX: targetMaxX, maxY: targetMaxY
+          }}
+        }})
+      );
     }}
   }}
-}}
-if (!finalPour) {{
+  pourFillCount = ourFills.length;
+  pourBorder = candidate;
+}} catch (error) {{
   throw new Error(
-    "rebuilt pour produced no fills with either Y convention: " +
-    JSON.stringify(pourAttemptDiagnostics)
+    "rebuild copper regions: " +
+    (error && error.message ? error.message : String(error))
   );
 }}
-remember("j_low_pour", finalPour, "POUR");
+remember("j_low_pour", pourBorder, "POUR");
 
 return {{
   pcbIndex: 0,
@@ -458,7 +468,12 @@ return {{
   trackWidthMil: width,
   trackLengthMil: length,
   gapsMm: [{FAIL_GAP_MM}, {MID_GAP_MM}, {PASS_GAP_MM}],
-  pourFlipYUsed: usedPourFlipY,
+  pourPlacementMode: "pcb-y-up-times10",
+  pourCenterXMl: pourCenterX,
+  pourCenterYMl: pourCenterY,
+  pourSizeMil: pourSize,
+  pourFillBBox,
+  pourFillCount,
   nets: config,
   created
 }};
@@ -1244,6 +1259,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"19 objects: {created}"
             )
         log("已注入 19 个基准对象")
+        log(
+            "覆铜重建结果: "
+            + json.dumps({
+                "placementMode": injection.get(
+                    "pourPlacementMode"
+                ),
+                "centerX": injection.get("pourCenterXMl"),
+                "centerY": injection.get("pourCenterYMl"),
+                "size": injection.get("pourSizeMil"),
+                "fillCount": injection.get("pourFillCount"),
+                "fillBBox": injection.get("pourFillBBox"),
+            }, ensure_ascii=False)
+        )
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"

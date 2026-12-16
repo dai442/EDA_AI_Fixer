@@ -159,10 +159,28 @@ assert "pcb_PrimitiveVia.create" in js
 assert "pcb_PrimitiveArc.create" in js
 assert "pcb_PrimitivePour.create" in js
 assert "rebuildCopperRegionsByLayer" in js
+assert "centerY + size / 2" in js
+assert 'pourPlacementMode: "pcb-y-up-times10"' in js
+assert "Number(box.minX) * 10" in js
+assert "Number(box.minY) * 10" in js
+assert "flipY" not in js
 assert "12, \"1\"" in js
 assert "config.high" in js
 assert "config.low3v3" in js
 assert "config.lowGnd" in js
+
+detect_cpp_source = (root / "src/detect.cpp").read_text(
+    encoding="utf-8"
+)
+assert "x: Number(x) * 10, y: Number(y) * 10" in detect_cpp_source
+assert "highLowVoltageFromSource(x + width, y - height)" in (
+    detect_cpp_source
+)
+assert "highLowVoltageFromSource(x, y - height)" in detect_cpp_source
+assert "highLowVoltageFromSource(x + width, y + height)" not in (
+    detect_cpp_source
+)
+assert "highLowVoltageFromSvg" not in detect_cpp_source
 
 detect_all_source = (root / "scripts/detect_all.py").read_text(
     encoding="utf-8"
