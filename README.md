@@ -40,7 +40,7 @@ tools execute only policy-approved changes and verify the result.
 | 多轮推进 | 执行后自动检测/规划下一轮，自动动作可连续执行，上限 3 轮 |
 | 工程读取 | 查询元件、属性、引脚和原理图图页 |
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
-| 强电/弱电安全间距 | 可配置强电/弱电网络规则和 `projected/same-layer` 图层模式，按铜边计算走线、焊盘和过孔间距；按网络对聚合报告，低于阈值时返回 `Refuse` 并禁止打样 |
+| 强电/弱电安全间距 | 可配置强电/弱电网络规则和 `projected/same-layer` 图层模式，按铜边计算直线走线、焊盘和过孔间距（不含覆铜 polygon 和铜弧）；按网络对聚合报告，低于阈值时返回 `Refuse` 并禁止打样 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
@@ -87,11 +87,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-构建产物：
+常用构建产物：
 
 ```text
 build/eda-fixer
 build/context
+build/decide
+build/visual_capture
 build/run
 build/resume
 build/fix
@@ -510,7 +512,8 @@ introduced  新引入的问题
 
 ### 8. 恢复
 
-恢复前必须关闭编辑器会话并停止服务。
+手动恢复前建议关闭编辑器会话并停止服务；`safe_run` 自动回滚会使用
+`--in-place` 文件级恢复，可在 Windows EDA 仍持有目录句柄时执行。
 
 ```bash
 "$EDA_CLI" session close --session '<session-id>' --destroy | cat
@@ -533,10 +536,13 @@ introduced  新引入的问题
   --project '/path/to/project' \
   --root '/path/to/project-snapshot' \
   --rescue '/path/to/project-rescue' \
+  --in-place \
   --apply
 ```
 
-恢复器会先把当前工程整体移动到 rescue 目录，再重建快照内容并校验哈希。
+默认恢复会先把当前工程整体移动到 rescue 目录，再重建快照内容并校验哈希；
+传入 `--in-place` 时先在 rescue 保存当前文件，再按文件覆盖、删除多余文件并做
+SHA-256 全量校验，不依赖重命名工程目录。
 
 ## LLM 属性修改示例
 
@@ -583,32 +589,37 @@ introduced  新引入的问题
   - 修复尝试 3 个，成功 2 个，修复成功率 66.7%；
   - 回滚检查 2 次（悬空线修复 + 显式位号冲突故障），2/2 通过，恢复后字节一致；
   - 跨原理图位号清单已纳入自动分配，避免分配到其他图页已占用的位号。
+- 对真实 `.epro2` 工作副本执行强电/弱电间距只读验证：
+  - 默认网络规则下未发现强电网络，安全间距告警为 0；
+  - 使用临时测试网络映射时，`projected` 检出 2370 个对象对并聚合为 24 条网络对问题；
+  - `same-layer` 跳过 267 个跨层候选对，保留 2121 个同层违规对象对并聚合为 20 条问题，投影重叠从 15 降为 0；
+  - `projected` 运行前后源工程 SHA-256 校验一致，两轮检测均为只读操作。
 
 ## 当前限制
 
-- 重复位号和未分配位号的规划、自动改名及真实重复位号工程验证已完成。
+- 重复位号自动改名已在真实工程副本验证；未分配位号可被检测并在可推断位号前缀时尝试规划，但真实工程评测中仍可能被规划器安全拦截。
 - 去耦缺失和孤立器件已实现网表级检测，但仍是启发式建议，不能自动增删器件。
-- 电气动作执行器支持 `set_no_connect` 和定向 `remove_dangling_wire`。
+- 电气动作执行器支持 `connect_pin`、`set_no_connect`、`set_property`（当前仅 `Value`）、`rename_designator` 和定向 `remove_dangling_wire`；其它动作只作为人工建议。
 - `run/resume` 已实现持久化轮次、自动连续动作和 3 轮上限；复杂的人工审批仍需逐轮恢复。
 - Function Calling 目前仅完成 DeepSeek 实测，不声明其它厂商兼容。
 - 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
-- 尚无 Web 审批界面和完整指标看板。
+- Web 控制台已提供审批、执行、报告、回滚、多模型对比和指标面板；指标目前以文本/JSON 展示，尚无图形化趋势看板。
 
 ## 下一阶段
 
 1. 为所有子进程增加可配置超时、取消与更细的失败诊断。
-2. 增加多轮运行和网表拒绝的自动化测试；自动回滚测试已完成。
-3. 实现未分配位号的真实工程验证。
+2. 增加更复杂的多轮运行、网表拒绝和中断恢复自动化测试。
+3. 完成未分配位号的真实工程自动分配与修复验证。
 4. 为去耦和孤立器件增加更多正反例测试与置信度评估。
-5. 增加 3 个可复现测试工程和异常用例。
-6. 完成 OpenAI-compatible 多模型对比。
-7. 增加本地审批面板、报告和演示视频。
+5. 建立可复现强电/弱电基准板，补齐圆角矩形/正多边形焊盘、铜弧和覆铜 polygon 间距计算。
+6. 为 Web 运行指标增加图形化趋势看板。
+7. 增加演示视频和最终测试工程。
 
 ## 安全说明
 
 - 禁止将 API Key、SSH 私钥、本地配置和编译产物提交到仓库。
 - 快照创建和恢复使用 SHA-256 校验。
-- 恢复操作必须显式传入 `--apply`。
+- 底层 `snapshot restore` 必须显式传入 `--apply`；`fix --rollback` 和 `safe_run` 自动回滚只在用户显式发起恢复或已批准执行失败后触发。
 - 电气动作必须在上层计划中存在有效审批记录。
 
 ## License
@@ -627,9 +638,9 @@ MIT
 - 电源引脚附近的有效去耦电容。
 - 不同网络 Via 铜边间距。
 - Via 与不同网络实际覆铜的间距。
-- 强电与弱电网络的走线、焊盘、过孔铜边二维间距，支持全层投影和按铜层比较；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”；同一强电/弱电网络对合并为一条问题。
+- 强电与弱电网络的直线走线、焊盘、过孔铜边二维间距，支持全层投影和按铜层比较；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”；同一强电/弱电网络对合并为一条问题。
 - 强电/弱电网络模式可通过 `rules.json` 配置；光耦、变压器、继电器、Y 电容、连接器等隔离器件可按位号或器件名排除。
-- 铜边几何按对象形状计算：走线为带宽度的线段，过孔为圆，矩形焊盘和长圆（`OVAL`）焊盘按精确形状计算，椭圆（`ELLIPSE`）焊盘使用外接 24 边形保守近似，`NGON` 焊盘按圆假设并降低置信度。
+- 当前铜边几何范围：直线 Track 按带宽度的线段，过孔按圆，长圆（`OVAL`）焊盘按精确胶囊形；矩形（`RECT`）暂不读取圆角比例，统一按完整外接矩形保守计算；椭圆（`ELLIPSE`）使用外接 24 边形保守近似；正多边形（`NGON`）使用同直径外接圆保守处理并降低置信度。铜弧、`POLYGON` 复杂焊盘和覆铜 polygon 暂不参与计算；特殊焊盘仅按基础 `getState_Pad` 外形计算，不读取分层特殊外形。
 - 铜到板框边缘距离。
 - 小于 `0.15mm` 的极细走线。
 - 盘中孔等可能增加制造成本的工艺。
@@ -664,13 +675,16 @@ export EDA_VIA_CLEARANCE_MM=0.2
 
 ### 强电/弱电安全间距规则
 
-将示例配置复制到工程工作目录：
+在仓库根目录复制示例配置，或通过 `EDA_RULES_FILE` 指向任意配置文件：
 
 ```bash
 cp rules.example.json rules.json
+
+# 可选：不从当前工作目录读取 rules.json
+export EDA_RULES_FILE='/path/to/rules.json'
 ```
 
-`rules.json` 中的配置示例：
+`rules.json` 中的强电/弱电配置示例（与 `rules.example.json` 中的默认模式一致）：
 
 ```json
 {
@@ -683,8 +697,12 @@ cp rules.example.json rules.json
       "HV*", "*_HV", "*HIGH_VOLTAGE*"
     ],
     "lowVoltageNetPatterns": [
-      "3V3", "+3V3", "*_3V3", "5V", "+5V", "*_5V",
-      "VCC*", "VDD*", "*GND*", "SDA*", "TX*", "RX*"
+      "3V3", "+3V3", "*_3V3",
+      "3.3V", "+3.3V", "*_3.3V",
+      "5V", "+5V", "*_5V",
+      "VCC*", "VDD*", "*GND*",
+      "SDA*", "*_SDA", "SCL*", "*_SCL",
+      "TX*", "*_TX", "RX*", "*_RX"
     ],
     "excludedDesignatorPatterns": ["OK*", "OPTO*", "T1", "Y*"],
     "excludedComponentPatterns": [
@@ -700,12 +718,13 @@ cp rules.example.json rules.json
 - 同一网络若同时匹配强电和弱电规则，强电规则优先，避免把高压侧地误判为弱电地。
 - 未配置 `highLowVoltage` 时默认启用 `2.54mm` 阈值；设置 `"enabled": false` 可关闭该规则。
 - `clearanceMm` 必须大于 `0` 且不超过 `100`，默认 `2.54`。
-- `layerMode` 支持 `projected` 和 `same-layer`，默认 `projected`。`projected` 将所有铜层投影到同一平面，适合作保守安规筛查；`same-layer` 只比较共享铜层的对象，可减少跨层交叉造成的误报。
-- `same-layer` 会按 EasyEDA Pro 图层 ID 比较顶层 `1`、底层 `2` 和内层 `15-44`；`MULTI=12` 通孔焊盘、通孔/缝合孔以及无法确定层范围的盲埋孔按全铜层保守处理。
-- `excludedDesignatorPatterns` 按焊盘所属元件位号排除；`excludedComponentPatterns` 按器件名称排除。连接器等跨隔离边界器件建议只排除确认属于隔离边界的特定位号，避免掩盖真实违规。
-- v1 覆盖走线、焊盘和过孔；问题证据中的 `layerAware` 和 `layerMode` 会明确记录本次使用的图层比较方式，且始终 `prototypeAllowed=false`。
+- 内置默认的 `excludedDesignatorPatterns` 和 `excludedComponentPatterns` 均为空；配置示例中的 `OK*`、`T1` 等隔离器件模式需要按实际工程显式启用，不会自动套用。
+- `layerMode` 支持 `projected` 和 `same-layer`，默认 `projected`。`projected` 将受支持对象的所有铜层投影到同一平面，适合作保守安规筛查；`same-layer` 只比较共享铜层的对象，可减少跨层交叉造成的误报。
+- `same-layer` 按 EasyEDA Pro 图层 ID 比较顶层 `1`、底层 `2` 和内层 `15-44`；`MULTI=12` 通孔焊盘和所有过孔按全铜层保守处理。当前没有读取盲埋孔的起止层跨度，因此盲埋孔也按全铜层比较，不会缩小到实际跨度。
+- `excludedDesignatorPatterns` 按带位号归属的焊盘排除，`excludedComponentPatterns` 按器件名称排除；没有位号归属的走线和过孔不会被位号规则排除。连接器等跨隔离边界器件建议只排除确认属于隔离边界的特定位号，避免掩盖真实违规。
+- 当前覆盖直线 Track 线段、普通焊盘（`RECT`、`ELLIPSE`、`OVAL`、`NGON`，其中矩形/正多边形采用上述保守近似）和过孔；不包含铜弧、`POLYGON` 复杂焊盘、特殊焊盘的分层外形和覆铜 polygon。问题证据中的 `layerAware` 和 `layerMode` 会明确记录本次使用的图层比较方式，且始终 `prototypeAllowed=false`。
 - 底层仍计算全部违规对象对；输出按强电/弱电网络对聚合，每条问题保留最危险间距、`violationCount`、`overlappingPairCount` 和最多 10 个 `worstObjectPairs`，其余对象对数量记录在 `omittedPairCount`，避免真实强电板产生数千条重复问题。
-- 报告中的 `highLowVoltageGroupCount` 和 `highLowVoltageDiagnostics` 表示聚合后的问题数，`highLowVoltageViolatingPairs` 表示底层违规对象对总数，`highLowVoltageOverlappingPairs` 表示其中铜体投影重叠的数量，`highLowVoltageLayerSkippedPairs` 表示 `same-layer` 模式下因不共享铜层而跳过的候选对。
+- 报告中的 `highLowVoltageGroupCount` 是应用 `ignore` 前的网络对聚合数，`highLowVoltageDiagnostics` 是应用 `ignore` 后实际保留的问题数；`highLowVoltageViolatingPairs` 和 `highLowVoltageOverlappingPairs` 分别表示底层违规对象对总数和其中二维铜体重叠对数（`same-layer` 下只包含共享层对象）。`highLowVoltageLayerSkippedPairs` 表示 `same-layer` 模式下距离阈值内但因不共享铜层而跳过的候选对，`highLowVoltageUnsupportedObjects` 表示缺少可用形状或形状不受支持的对象数。
 - 覆铜 polygon 暂未纳入强电/弱电间距计算，报告会明确标记 `highLowVoltagePourCheck=skipped`。
 - 该规则计算的是铜边间距/二维电气间隙，不等同于认证级 creepage 或安规认证结论；最终量产前仍需按适用标准人工复核。
 
@@ -720,7 +739,8 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 - 只有存在单一闭合板框时才执行铜到板边检查。
 - 多个独立 Layer 11 轮廓暂不自动合并，页面会明确标记板边检查已跳过。
 - 盲埋孔与铜层的重叠关系暂时需要人工确认。
-- 强电/弱电间距 v1 不包含覆铜 polygon，也不做三维层叠、板材 CTI 或认证级 creepage 计算；`same-layer` 也不是过孔跨度、层间介质和表面爬电路径的认证级分析。
+- 强电/弱电间距 v1 不包含覆铜 polygon、铜弧、`POLYGON` 复杂焊盘和特殊焊盘的分层外形；`RECT` 不读取圆角比例，`NGON` 按同直径外接圆保守处理。
+- 强电/弱电间距也不做三维层叠、板材 CTI 或认证级 creepage 计算；`same-layer` 和所有过孔全层回退策略都不是过孔跨度、层间介质和表面爬电路径的认证级分析。
 
 ## 自动化测试
 
