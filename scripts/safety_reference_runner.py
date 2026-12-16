@@ -233,7 +233,7 @@ const createPour = async (
       throw new Error("createPolygon returned undefined");
     }}
     item = await eda.pcb_PrimitivePour.create(
-      net, layer, polygon, "solid", false, name, 0, 10, false
+      net, layer, polygon, "solid", true, name, 0, 10, false
     );
   }} catch (error) {{
     throw new Error(
@@ -380,6 +380,7 @@ await addLine(
 );
 let finalPour = null;
 let usedPourFlipY = null;
+const pourAttemptDiagnostics = [];
 for (const flipY of [true, false]) {{
   let candidate = null;
   try {{
@@ -405,6 +406,24 @@ for (const flipY of [true, false]) {{
           fill => fill && fill.fill && fill.path
         )
       : [];
+    pourAttemptDiagnostics.push({{
+      flipY,
+      borderId,
+      priority: typeof candidate.getState_PourPriority === "function"
+        ? candidate.getState_PourPriority() : null,
+      net: typeof candidate.getState_Net === "function"
+        ? candidate.getState_Net() : null,
+      rebuiltCount: rebuilt.length,
+      allPouredCount: allPoured.length,
+      rebuiltIds: rebuilt.slice(0, 8).map(item =>
+        String(item.getState_PourPrimitiveId())
+      ),
+      allPouredIds: allPoured.slice(0, 8).map(item =>
+        String(item.getState_PourPrimitiveId())
+      ),
+      matched: Boolean(ourPoured),
+      fillCount: ourFills.length
+    }});
     if (ourFills.length > 0) {{
       finalPour = candidate;
       usedPourFlipY = flipY;
@@ -425,7 +444,8 @@ for (const flipY of [true, false]) {{
 }}
 if (!finalPour) {{
   throw new Error(
-    "rebuilt pour produced no fills with either Y convention"
+    "rebuilt pour produced no fills with either Y convention: " +
+    JSON.stringify(pourAttemptDiagnostics)
   );
 }}
 remember("j_low_pour", finalPour, "POUR");
