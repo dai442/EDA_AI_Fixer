@@ -611,7 +611,7 @@ SHA-256 全量校验，不依赖重命名工程目录。
 2. 增加更复杂的多轮运行、网表拒绝和中断恢复自动化测试。
 3. 完成未分配位号的真实工程自动分配与修复验证。
 4. 为去耦和孤立器件增加更多正反例测试与置信度评估。
-5. 建立可复现强电/弱电基准板，补齐圆角矩形/正多边形焊盘、铜弧和覆铜 polygon 间距计算。
+5. 使用自动强电/弱电基准板做真实 EDA 回归，并补齐圆角矩形/正多边形焊盘、铜弧和覆铜 polygon 间距计算。
 6. 为 Web 运行指标增加图形化趋势看板。
 7. 增加演示视频和最终测试工程。
 
@@ -728,6 +728,38 @@ export EDA_RULES_FILE='/path/to/rules.json'
 - 覆铜 polygon 暂未纳入强电/弱电间距计算，报告会明确标记 `highLowVoltagePourCheck=skipped`。
 - 该规则计算的是铜边间距/二维电气间隙，不等同于认证级 creepage 或安规认证结论；最终量产前仍需按适用标准人工复核。
 
+### 自动生成强电/弱电基准板
+
+不需要手动画板。`scripts/safety_reference_runner.py` 会把现有 `.eprj3/.epro2` 复制到临时目录，打开隐藏 headless 会话，通过 EasyEDA API 自动加入以下已知几何，再分别执行 `projected` 和 `same-layer` 检测：
+
+- 同层走线铜边间距 `1.0mm`（应报错）、`2.5mm`（应报错）、`2.6mm`（应通过）；
+- 顶层与底层交叉，用于验证跨层跳过；
+- `MULTI=12` 通孔焊盘和普通过孔；
+- 固定网络对聚合、最危险间距、重叠对象对和跨层跳过数量。
+
+先做不启动 EDA 的计划预览：
+
+```bash
+python3 scripts/safety_reference_runner.py \
+  '/path/to/project.eprj3' \
+  --dry-run
+```
+
+自动生成并执行检测：
+
+```bash
+python3 -u scripts/safety_reference_runner.py \
+  '/path/to/project.epro2' \
+  --timeout 300
+```
+
+脚本只修改临时副本，运行前后会校验源工程快照；结束后关闭 headless 会话并清理副本。如需保留生成的临时 `.eprj3`，增加 `--keep-workspace`。报告写入：
+
+```text
+build/safety-reference-report/safety-reference-report.json
+build/safety-reference-report/safety-reference-report.md
+```
+
 ### Web 只读检测
 
 Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect`，不创建快照、不修改工程，适用于 `.eprj3`、`.epro2` 等工程检查。
@@ -753,6 +785,7 @@ ctest --test-dir build --output-on-failure
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转焊盘/椭圆焊盘距离、隔离器件排除、配置校验、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
+- `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；

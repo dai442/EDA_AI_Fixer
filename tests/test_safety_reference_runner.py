@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+import importlib.util
+import sys
+from pathlib import Path
+
+
+root = Path(__file__).resolve().parents[1]
+script = root / "scripts/safety_reference_runner.py"
+spec = importlib.util.spec_from_file_location(
+    "safety_reference_runner", script
+)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+
+
+def synthetic_report(mode, nets):
+    contract = module.expected_contract(mode, nets)
+    pcb_contract = contract["pcb"]
+    pcb = {
+        "highLowVoltageLayerMode": pcb_contract["layerMode"],
+        "highLowVoltageLayerAware": pcb_contract["layerAware"],
+        "highLowVoltageLayerSkippedPairs": pcb_contract[
+            "layerSkippedPairs"
+        ],
+        "highLowVoltageAnalyzedPairs": pcb_contract["analyzedPairs"],
+        "highLowVoltageViolatingPairs": pcb_contract[
+            "violatingPairs"
+        ],
+        "highLowVoltageOverlappingPairs": pcb_contract[
+            "overlappingPairs"
+        ],
+        "highLowVoltageGroupCount": pcb_contract["groupCount"],
+        "highLowVoltageDiagnostics": pcb_contract["diagnostics"],
+        "highLowVoltageCandidateCount": pcb_contract["candidateCount"],
+        "highLowVoltageHighObjects": pcb_contract["highObjects"],
+        "highLowVoltageLowObjects": pcb_contract["lowObjects"],
+        "highLowVoltageExcludedObjects": pcb_contract[
+            "excludedObjects"
+        ],
+        "highLowVoltageUnsupportedObjects": pcb_contract[
+            "unsupportedObjects"
+        ],
+    }
+    issues = []
+    for key, expected in contract["groups"].items():
+        high_net, low_net = key.split("|", 1)
+        issues.append({
+            "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
+            "policy": {"level": "refuse"},
+            "evidence": {
+                "highVoltageNet": high_net,
+                "lowVoltageNet": low_net,
+                "violationCount": expected["violationCount"],
+                "overlappingPairCount": expected[
+                    "overlappingPairCount"
+                ],
+                "reportedPairCount": expected["reportedPairCount"],
+                "omittedPairCount": expected["omittedPairCount"],
+                "copperEdgeGapMm": expected["worstGapMm"],
+                "layerMode": mode,
+                "layerAware": mode == "same-layer",
+                "prototypeAllowed": False,
+            },
+        })
+    return {"pcb": pcb, "issues": issues}
+
+
+nets = module.reference_nets("TEST1234")
+for mode in ("projected", "same-layer"):
+    result = module.validate_reference_report(
+        mode, nets, synthetic_report(mode, nets)
+    )
+    assert result["passed"], result["failures"]
+    broken = synthetic_report(mode, nets)
+    broken["pcb"]["highLowVoltageLayerSkippedPairs"] = 99
+    failed = module.validate_reference_report(mode, nets, broken)
+    assert not failed["passed"]
+    assert any(
+        item["name"] == "pcb.highLowVoltageLayerSkippedPairs"
+        for item in failed["failures"]
+    )
+
+js = module.build_injection_js(nets)
+assert "pcb_PrimitiveLine.create" in js
+assert "pcb_PrimitivePad.create" in js
+assert "pcb_PrimitiveVia.create" in js
+assert "12, \"1\"" in js
+assert "config.high" in js
+assert "config.low3v3" in js
+assert "config.lowGnd" in js
+
+projected = module.expected_contract("projected", nets)
+same_layer = module.expected_contract("same-layer", nets)
+assert projected["pcb"]["violatingPairs"] == 5
+assert projected["pcb"]["overlappingPairs"] == 1
+assert same_layer["pcb"]["violatingPairs"] == 4
+assert same_layer["pcb"]["layerSkippedPairs"] == 1
+assert same_layer["pcb"]["overlappingPairs"] == 0
+
+print("safety reference runner contract tests passed")

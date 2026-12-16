@@ -368,3 +368,9 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_project_designators.py
           ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )
+
+add_test(
+  NAME safety_reference_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safety_reference_runner.py
+)

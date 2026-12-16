@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""Generate and evaluate a temporary high/low-voltage reference PCB.
+
+The source project is never modified. The runner converts or copies it to a
+temporary .eprj3 workspace, opens a hidden EDA session, injects known copper
+geometries through the official API, runs projected and same-layer detection,
+and then removes the temporary workspace.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import eprj3_mutation_runner as runner  # noqa: E402
+
+SCHEMA_VERSION = 1
+MM_PER_MIL = 0.0254
+TRACK_WIDTH_MIL = 10.0
+TRACK_LENGTH_MIL = 200.0
+FAIL_GAP_MM = 1.0
+MID_GAP_MM = 2.5
+PASS_GAP_MM = 2.6
+REQUIRED_CLEARANCE_MM = 2.54
+
+
+def reference_nets(token: str) -> dict[str, str]:
+    return {
+        "high": f"EDA_REF_220V_{token}",
+        "low3v3": f"EDA_REF_3V3_{token}",
+        "lowGnd": f"EDA_REF_GND_{token}",
+    }
+
+
+def rules_for_mode(
+    mode: str, nets: dict[str, str]
+) -> dict[str, Any]:
+    return {
+        "highLowVoltage": {
+            "enabled": True,
+            "clearanceMm": REQUIRED_CLEARANCE_MM,
+            "layerMode": mode,
+            "highVoltageNetPatterns": [nets["high"]],
+            "lowVoltageNetPatterns": [
+                nets["low3v3"],
+                nets["lowGnd"],
+            ],
+            "excludedDesignatorPatterns": [],
+            "excludedComponentPatterns": [],
+        }
+    }
+
+
+def build_injection_js(nets: dict[str, str]) -> str:
+    config = json.dumps(nets, ensure_ascii=False)
+    width = TRACK_WIDTH_MIL
+    length = TRACK_LENGTH_MIL
+    return f"""
+const config = {config};
+const mm = value => value / {MM_PER_MIL};
+const width = {width};
+const halfWidth = width / 2;
+const length = {length};
+const gapFail = mm({FAIL_GAP_MM});
+const gapMid = mm({MID_GAP_MM});
+const gapPass = mm({PASS_GAP_MM});
+const clusterSpacing = 1000;
+
+const asList = result => Array.isArray(result)
+  ? result
+  : (result && Array.isArray(result.value) ? result.value : []);
+
+const pcbResult = await eda.dmt_Pcb.getAllPcbsInfo();
+const pcbs = asList(pcbResult).filter(item => item.parentBoardName);
+if (!pcbs.length) throw new Error("No PCB document found");
+const pcb = pcbs[0];
+const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+if (!tabId || !(await eda.dmt_EditorControl.waitForDocumentReady(tabId))) {{
+  throw new Error("PCB document did not become ready");
+}}
+
+const existingLines = asList(await eda.pcb_PrimitiveLine.getAll());
+const existingVias = asList(await eda.pcb_PrimitiveVia.getAll());
+const existingPads = asList(await eda.pcb_PrimitivePad.getAll());
+let maxX = 0;
+let maxY = 0;
+const updateMax = (x, y) => {{
+  if (Number.isFinite(x)) maxX = Math.max(maxX, x);
+  if (Number.isFinite(y)) maxY = Math.max(maxY, y);
+}};
+for (const line of existingLines) {{
+  updateMax(line.getState_StartX(), line.getState_StartY());
+  updateMax(line.getState_EndX(), line.getState_EndY());
+}}
+for (const via of existingVias) {{
+  updateMax(via.getState_X(), via.getState_Y());
+}}
+for (const pad of existingPads) {{
+  updateMax(pad.getState_X(), pad.getState_Y());
+}}
+
+const baseX = Math.ceil((maxX + 10000) / 1000) * 1000;
+const baseY = Math.ceil((maxY + 10000) / 1000) * 1000;
+const created = {{}};
+
+const remember = (key, object, expectedType) => {{
+  if (!object) throw new Error("Failed to create " + key);
+  const type = typeof object.getState_PrimitiveType === "function"
+    ? object.getState_PrimitiveType()
+    : "";
+  if (expectedType && type && String(type).toUpperCase() !== expectedType) {{
+    throw new Error(
+      "Unexpected primitive type for " + key + ": " + String(type)
+    );
+  }}
+  created[key] = String(object.getState_PrimitiveId());
+  return object;
+}};
+
+const addLine = async (key, net, layer, x1, y1, x2, y2) => {{
+  const item = await eda.pcb_PrimitiveLine.create(
+    net, layer, x1, y1, x2, y2, width, false
+  );
+  return remember(key, item, "LINE");
+}};
+
+// A: same-layer tracks, 1.0mm copper edge gap -> violation.
+const xa = baseX;
+const ya = baseY;
+await addLine(
+  "a_high_1mm", config.high, 1,
+  xa, ya, xa + length, ya
+);
+await addLine(
+  "a_low_3v3_1mm", config.low3v3, 1,
+  xa, ya + width + gapFail, xa + length, ya + width + gapFail
+);
+
+// B: same-layer tracks, 2.6mm copper edge gap -> must pass 2.54mm.
+const xb = baseX + clusterSpacing;
+const yb = baseY;
+await addLine(
+  "b_high_2_6mm", config.high, 1,
+  xb, yb, xb + length, yb
+);
+await addLine(
+  "b_low_gnd_2_6mm", config.lowGnd, 1,
+  xb, yb + width + gapPass, xb + length, yb + width + gapPass
+);
+
+// C: top-to-bottom crossing -> projected overlap, skipped by same-layer.
+const xc = baseX + clusterSpacing * 2;
+const yc = baseY;
+await addLine(
+  "c_high_top", config.high, 1,
+  xc, yc, xc + length, yc
+);
+await addLine(
+  "c_low_gnd_bottom", config.lowGnd, 2,
+  xc + 100, yc - 100, xc + 100, yc + 100
+);
+
+// D: through-hole pad (MULTI=12), 1.0mm gap -> violation in both modes.
+const xd = baseX + clusterSpacing * 3;
+const yd = baseY;
+await addLine(
+  "d_high_track", config.high, 1,
+  xd, yd, xd + length, yd
+);
+const dPad = await eda.pcb_PrimitivePad.create(
+  12, "1", xd + 100, yd + halfWidth + 20 + gapFail,
+  0, ["ELLIPSE", 40, 40], config.lowGnd, ["ROUND", 20],
+  0, 0, 0, true, 0
+);
+remember("d_low_gnd_multi_pad", dPad, "PAD");
+
+// E: all-layer via, 1.0mm gap -> violation in both modes.
+const xe = baseX + clusterSpacing * 4;
+const ye = baseY;
+await addLine(
+  "e_high_track", config.high, 1,
+  xe, ye, xe + length, ye
+);
+const eVia = await eda.pcb_PrimitiveVia.create(
+  config.low3v3, xe + 100, ye + halfWidth + 10 + gapFail,
+  10, 20, 0, null, null, false
+);
+remember("e_low_3v3_via", eVia, "VIA");
+
+// F: same-layer tracks, 2.5mm copper edge gap -> violation.
+const xf = baseX + clusterSpacing * 5;
+const yf = baseY;
+await addLine(
+  "f_high_2_5mm", config.high, 1,
+  xf, yf, xf + length, yf
+);
+await addLine(
+  "f_low_gnd_2_5mm", config.lowGnd, 1,
+  xf, yf + width + gapMid, xf + length, yf + width + gapMid
+);
+
+return {{
+  pcbIndex: 0,
+  pcbUuid: pcb.uuid,
+  baseXMl: baseX,
+  baseYMl: baseY,
+  trackWidthMil: width,
+  trackLengthMil: length,
+  gapsMm: [{FAIL_GAP_MM}, {MID_GAP_MM}, {PASS_GAP_MM}],
+  nets: config,
+  created
+}};
+"""
+
+
+def expected_contract(
+    mode: str, nets: dict[str, str]
+) -> dict[str, Any]:
+    if mode == "projected":
+        pcb = {
+            "layerMode": "projected",
+            "layerAware": False,
+            "layerSkippedPairs": 0,
+            "analyzedPairs": 5,
+            "violatingPairs": 5,
+            "overlappingPairs": 1,
+            "groupCount": 2,
+            "diagnostics": 2,
+            "candidateCount": 12,
+            "highObjects": 6,
+            "lowObjects": 6,
+            "excludedObjects": 0,
+            "unsupportedObjects": 0,
+        }
+        gnd_group = {
+            "violationCount": 3,
+            "overlappingPairCount": 1,
+            "reportedPairCount": 3,
+            "omittedPairCount": 0,
+            "worstGapMm": 0.0,
+        }
+    elif mode == "same-layer":
+        pcb = {
+            "layerMode": "same-layer",
+            "layerAware": True,
+            "layerSkippedPairs": 1,
+            "analyzedPairs": 4,
+            "violatingPairs": 4,
+            "overlappingPairs": 0,
+            "groupCount": 2,
+            "diagnostics": 2,
+            "candidateCount": 12,
+            "highObjects": 6,
+            "lowObjects": 6,
+            "excludedObjects": 0,
+            "unsupportedObjects": 0,
+        }
+        gnd_group = {
+            "violationCount": 2,
+            "overlappingPairCount": 0,
+            "reportedPairCount": 2,
+            "omittedPairCount": 0,
+            "worstGapMm": FAIL_GAP_MM,
+        }
+    else:
+        raise ValueError(f"unsupported layer mode: {mode}")
+
+    return {
+        "pcb": pcb,
+        "groups": {
+            f"{nets['high']}|{nets['low3v3']}": {
+                "violationCount": 2,
+                "overlappingPairCount": 0,
+                "reportedPairCount": 2,
+                "omittedPairCount": 0,
+                "worstGapMm": FAIL_GAP_MM,
+            },
+            f"{nets['high']}|{nets['lowGnd']}": gnd_group,
+        },
+    }
+
+
+def _close(left: Any, right: Any, tolerance: float = 1e-4) -> bool:
+    try:
+        return abs(float(left) - float(right)) <= tolerance
+    except (TypeError, ValueError):
+        return False
+
+
+def validate_reference_report(
+    mode: str,
+    nets: dict[str, str],
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    contract = expected_contract(mode, nets)
+    pcb = report.get("pcb", {})
+    checks: list[dict[str, Any]] = []
+
+    def add_check(
+        name: str,
+        expected: Any,
+        actual: Any,
+        passed: bool | None = None,
+    ) -> None:
+        checks.append({
+            "name": name,
+            "expected": expected,
+            "actual": actual,
+            "passed": bool(
+                passed if passed is not None else expected == actual
+            ),
+        })
+
+    expected_pcb = contract["pcb"]
+    mapping = {
+        "layerMode": "highLowVoltageLayerMode",
+        "layerAware": "highLowVoltageLayerAware",
+        "layerSkippedPairs": "highLowVoltageLayerSkippedPairs",
+        "analyzedPairs": "highLowVoltageAnalyzedPairs",
+        "violatingPairs": "highLowVoltageViolatingPairs",
+        "overlappingPairs": "highLowVoltageOverlappingPairs",
+        "groupCount": "highLowVoltageGroupCount",
+        "diagnostics": "highLowVoltageDiagnostics",
+        "candidateCount": "highLowVoltageCandidateCount",
+        "highObjects": "highLowVoltageHighObjects",
+        "lowObjects": "highLowVoltageLowObjects",
+        "excludedObjects": "highLowVoltageExcludedObjects",
+        "unsupportedObjects": "highLowVoltageUnsupportedObjects",
+    }
+    for key, field in mapping.items():
+        add_check(
+            f"pcb.{field}",
+            expected_pcb[key],
+            pcb.get(field),
+        )
+
+    safety_issues = [
+        item
+        for item in report.get("issues", [])
+        if isinstance(item, dict)
+        and item.get("code") == "HIGH_LOW_VOLTAGE_CLEARANCE"
+    ]
+    add_check(
+        "issueCount",
+        expected_pcb["diagnostics"],
+        len(safety_issues),
+    )
+
+    observed_groups: dict[str, dict[str, Any]] = {}
+    for issue in safety_issues:
+        evidence = issue.get("evidence") or {}
+        key = (
+            f"{evidence.get('highVoltageNet', '')}|"
+            f"{evidence.get('lowVoltageNet', '')}"
+        )
+        observed_groups[key] = {
+            "issue": issue,
+            "violationCount": evidence.get("violationCount"),
+            "overlappingPairCount": evidence.get(
+                "overlappingPairCount"
+            ),
+            "reportedPairCount": evidence.get("reportedPairCount"),
+            "omittedPairCount": evidence.get("omittedPairCount"),
+            "worstGapMm": evidence.get("copperEdgeGapMm"),
+        }
+
+    for key, expected_group in contract["groups"].items():
+        observed = observed_groups.get(key)
+        if observed is None:
+            for field in (
+                "violationCount",
+                "overlappingPairCount",
+                "reportedPairCount",
+                "omittedPairCount",
+                "worstGapMm",
+            ):
+                add_check(
+                    f"{key}.{field}",
+                    expected_group[field],
+                    None,
+                    False,
+                )
+            continue
+        for field in (
+            "violationCount",
+            "overlappingPairCount",
+            "reportedPairCount",
+            "omittedPairCount",
+        ):
+            add_check(
+                f"{key}.{field}",
+                expected_group[field],
+                observed[field],
+            )
+        add_check(
+            f"{key}.worstGapMm",
+            expected_group["worstGapMm"],
+            observed["worstGapMm"],
+            _close(
+                expected_group["worstGapMm"],
+                observed["worstGapMm"],
+            ),
+        )
+
+    for key in contract["groups"]:
+        issue = (observed_groups.get(key) or {}).get("issue") or {}
+        evidence = issue.get("evidence") or {}
+        policy = issue.get("policy") or {}
+        add_check(
+            f"{key}.policy",
+            "refuse",
+            policy.get("level"),
+        )
+        add_check(
+            f"{key}.layerMode",
+            mode,
+            evidence.get("layerMode"),
+        )
+        add_check(
+            f"{key}.layerAware",
+            mode == "same-layer",
+            evidence.get("layerAware"),
+        )
+        add_check(
+            f"{key}.prototypeAllowed",
+            False,
+            evidence.get("prototypeAllowed"),
+        )
+
+    failures = [
+        item for item in checks if not item["passed"]
+    ]
+    return {
+        "mode": mode,
+        "passed": not failures,
+        "checks": checks,
+        "failures": failures,
+        "observedGroups": {
+            key: {
+                field: value
+                for field, value in item.items()
+                if field != "issue"
+            }
+            for key, item in observed_groups.items()
+        },
+    }
+
+
+def run_detection(
+    layout: runner.ProjectLayout,
+    cli_path: str,
+    session_id: str,
+    rules_path: Path,
+    timeout: int,
+) -> dict[str, Any]:
+    env = os.environ.copy()
+    env["EDA_CLI"] = cli_path
+    env["EDA_FIXER_SESSION_ID"] = session_id
+    env["EDA_RULES_FILE"] = str(rules_path)
+    command = [
+        sys.executable,
+        str(runner.DETECT_ALL),
+        "--project",
+        str(layout.index_path),
+        "--schematic",
+        layout.schematic_name,
+        "--page",
+        layout.page_name,
+        "--skip-drc",
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=timeout,
+    )
+    payload = runner.parse_json_output(completed.stdout)
+    if completed.returncode != 0 or payload is None:
+        raise RuntimeError(
+            "detect_all.py failed\n"
+            f"stdout:\n{completed.stdout[-4000:]}\n"
+            f"stderr:\n{completed.stderr[-4000:]}"
+        )
+    return payload
+
+
+def copy_for_reference(
+    layout: runner.ProjectLayout,
+    run_root: Path,
+    token: str,
+) -> runner.ProjectLayout:
+    if layout.kind == "epro2":
+        return runner.convert_epro2_to_eprj3(
+            layout,
+            run_root / "converted-source",
+            f"source_{token}",
+        )
+    new_index = runner.prepare_project_copy(
+        layout,
+        run_root / "copied-source",
+        f"source_{token}",
+    )
+    return runner.ProjectLayout(
+        kind="eprj3",
+        source_root=new_index.parent,
+        index_path=new_index,
+        schematic_name=layout.schematic_name,
+        page_name=layout.page_name,
+        sheet_uuid=layout.sheet_uuid,
+        source_relpath=layout.source_relpath,
+    )
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    summary = report["summary"]
+    lines = [
+        "# 强电/弱电自动基准板报告",
+        "",
+        f"- 生成时间："
+        f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(report['generatedAtUnix']))}",
+        f"- 工程：`{report['project']['sourcePath']}`",
+        f"- 源工程保持不变：`{summary['sourceUnchanged']}`",
+        f"- 会话关闭：`{summary['sessionClosed']}`",
+        f"- 结果：`{'passed' if summary['passed'] else 'failed'}`",
+        "",
+        "## 模式结果",
+        "",
+        "| 模式 | 结果 | 违规对象对 | 跨层跳过 | 聚合问题 | 重叠对象对 |",
+        "| --- | --- | ---: | ---: | ---: | ---: |",
+    ]
+    for mode in ("projected", "same-layer"):
+        result = report["modes"][mode]
+        observed = result["observed"]
+        lines.append(
+            "| "
+            + " | ".join([
+                mode,
+                "passed" if result["passed"] else "failed",
+                str(observed.get("violatingPairs")),
+                str(observed.get("layerSkippedPairs")),
+                str(observed.get("groupCount")),
+                str(observed.get("overlappingPairs")),
+            ])
+            + " |"
+        )
+    lines.extend(["", "## 失败项", ""])
+    failures = [
+        failure
+        for mode in ("projected", "same-layer")
+        for failure in report["modes"][mode]["failures"]
+    ]
+    if not failures:
+        lines.append("无。")
+    else:
+        for failure in failures:
+            lines.append(
+                f"- `{failure['name']}`：预期 "
+                f"`{failure['expected']}`，实际 `{failure['actual']}`"
+            )
+    lines.extend([
+        "",
+        "## 说明",
+        "",
+        "- 本测试在临时工程副本中自动创建已知几何，不修改源工程。",
+        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘和过孔。",
+        "- 该基准板用于验证检测器几何与图层模式，不代表真实产品安规认证。",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def parse_arguments(
+    argv: list[str] | None = None,
+) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Automatically generate and evaluate a temporary "
+            "high/low-voltage safety reference PCB"
+        )
+    )
+    parser.add_argument(
+        "project_path",
+        nargs="?",
+        default="",
+        help=".eprj3 folder/index or .epro2 archive",
+    )
+    parser.add_argument("--schematic", default="")
+    parser.add_argument("--page", default="")
+    parser.add_argument("--cli", default="")
+    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument(
+        "--work-root",
+        default="",
+        help="Windows-accessible temporary directory root",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=str(ROOT / "build" / "safety-reference-report"),
+    )
+    parser.add_argument("--keep-workspace", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    if not args.project_path:
+        raise ValueError("project path is required")
+
+    layout = runner.resolve_project_layout(
+        args.project_path, args.schematic, args.page
+    )
+    token = uuid.uuid4().hex[:8].upper()
+    nets = reference_nets(token)
+    if args.dry_run:
+        print(json.dumps({
+            "mode": "dry-run",
+            "project": str(layout.index_path),
+            "nets": nets,
+            "expected": {
+                mode: expected_contract(mode, nets)
+                for mode in ("projected", "same-layer")
+            },
+            "geometries": {
+                "trackWidthMil": TRACK_WIDTH_MIL,
+                "trackLengthMil": TRACK_LENGTH_MIL,
+                "failGapMm": FAIL_GAP_MM,
+                "midGapMm": MID_GAP_MM,
+                "passGapMm": PASS_GAP_MM,
+                "requiredClearanceMm": REQUIRED_CLEARANCE_MM,
+                "throughHolePadLayer": 12,
+                "trackLengths": 6,
+            },
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    cli_path = runner.discover_eda_cli(args.cli)
+    work_parent = (
+        Path(args.work_root).expanduser().resolve()
+        if args.work_root
+        else runner.default_work_root()
+    )
+    runner.ensure_safe_work_root(work_parent, layout)
+    work_parent.mkdir(parents=True, exist_ok=True)
+    run_root = work_parent / f"safety-reference-{token.lower()}"
+    if run_root.exists():
+        raise FileExistsError(run_root)
+
+    source_before = runner.source_snapshot(layout)
+    cleanup_errors: list[str] = []
+    session_id = ""
+    session_closed = False
+    injection: dict[str, Any] = {}
+    mode_results: dict[str, Any] = {}
+    source_after = source_before
+
+    try:
+        execution_layout = copy_for_reference(
+            layout, run_root, token
+        )
+        open_timeout = max(60, min(args.timeout, 180))
+        opened = runner.run_windows_cli(
+            cli_path,
+            [
+                "open",
+                "--path",
+                runner.to_windows_path(
+                    execution_layout.index_path
+                ),
+                "--headless",
+            ],
+            timeout=open_timeout,
+        )
+        opened_value = opened.get("value")
+        session_id = (
+            str(opened_value.get("sessionId") or "")
+            if isinstance(opened_value, dict)
+            else ""
+        )
+        if not session_id:
+            raise RuntimeError(
+                "EDA open did not return a sessionId"
+            )
+
+        injection_js = run_root / "inject-reference.js"
+        injection_js.write_text(
+            build_injection_js(nets), encoding="utf-8"
+        )
+        invoke_timeout = min(args.timeout, 180)
+        invoked = runner.run_windows_cli(
+            cli_path,
+            [
+                "invoke",
+                "--session",
+                session_id,
+                "--timeout",
+                str(invoke_timeout * 1000),
+                "--code-file",
+                runner.to_windows_path(injection_js),
+            ],
+            timeout=invoke_timeout + 30,
+        )
+        injected = invoked.get("value")
+        if not isinstance(injected, dict):
+            raise RuntimeError(
+                "EDA reference injection returned no object"
+            )
+        injection = injected
+        created = injection.get("created")
+        if not isinstance(created, dict) or len(created) != 12:
+            raise RuntimeError(
+                "reference injection did not create the expected "
+                f"12 objects: {created}"
+            )
+
+        for mode in ("projected", "same-layer"):
+            rules_path = run_root / f"rules-{mode}.json"
+            rules_path.write_text(
+                json.dumps(
+                    rules_for_mode(mode, nets),
+                    ensure_ascii=False,
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            detection = run_detection(
+                execution_layout,
+                cli_path,
+                session_id,
+                rules_path,
+                args.timeout,
+            )
+            validation = validate_reference_report(
+                mode, nets, detection
+            )
+            observed_pcb = detection.get("pcb", {})
+            mode_results[mode] = {
+                **validation,
+                "observed": {
+                    "layerMode": observed_pcb.get(
+                        "highLowVoltageLayerMode"
+                    ),
+                    "layerAware": observed_pcb.get(
+                        "highLowVoltageLayerAware"
+                    ),
+                    "layerSkippedPairs": observed_pcb.get(
+                        "highLowVoltageLayerSkippedPairs"
+                    ),
+                    "analyzedPairs": observed_pcb.get(
+                        "highLowVoltageAnalyzedPairs"
+                    ),
+                    "violatingPairs": observed_pcb.get(
+                        "highLowVoltageViolatingPairs"
+                    ),
+                    "overlappingPairs": observed_pcb.get(
+                        "highLowVoltageOverlappingPairs"
+                    ),
+                    "groupCount": observed_pcb.get(
+                        "highLowVoltageGroupCount"
+                    ),
+                    "diagnostics": observed_pcb.get(
+                        "highLowVoltageDiagnostics"
+                    ),
+                    "candidateCount": observed_pcb.get(
+                        "highLowVoltageCandidateCount"
+                    ),
+                    "highObjects": observed_pcb.get(
+                        "highLowVoltageHighObjects"
+                    ),
+                    "lowObjects": observed_pcb.get(
+                        "highLowVoltageLowObjects"
+                    ),
+                    "excludedObjects": observed_pcb.get(
+                        "highLowVoltageExcludedObjects"
+                    ),
+                    "unsupportedObjects": observed_pcb.get(
+                        "highLowVoltageUnsupportedObjects"
+                    ),
+                },
+                "detection": detection,
+            }
+    finally:
+        if session_id:
+            try:
+                runner.run_windows_cli(
+                    cli_path,
+                    [
+                        "session",
+                        "close",
+                        "--session",
+                        session_id,
+                        "--destroy",
+                    ],
+                    timeout=60,
+                )
+                session_closed = True
+            except Exception as error:  # noqa: BLE001
+                cleanup_errors.append(str(error))
+
+        source_after = runner.source_snapshot(layout)
+        if not args.keep_workspace and run_root.exists():
+            try:
+                shutil.rmtree(run_root)
+            except OSError as error:
+                cleanup_errors.append(str(error))
+
+    source_unchanged = source_before == source_after
+    modes_passed = (
+        set(mode_results) == {"projected", "same-layer"}
+        and all(item["passed"] for item in mode_results.values())
+    )
+    report = {
+        "schemaVersion": SCHEMA_VERSION,
+        "generatedAtUnix": int(time.time()),
+        "project": {
+            "kind": layout.kind,
+            "sourcePath": str(layout.index_path),
+            "schematicName": layout.schematic_name,
+            "pageName": layout.page_name,
+        },
+        "reference": {
+            "token": token,
+            "nets": nets,
+            "injection": injection,
+        },
+        "modes": mode_results,
+        "summary": {
+            "passed": (
+                modes_passed
+                and source_unchanged
+                and session_closed
+                and not cleanup_errors
+            ),
+            "sourceUnchanged": source_unchanged,
+            "sessionClosed": session_closed,
+        },
+        "cleanup": {
+            "errors": cleanup_errors,
+            "keptWorkspace": (
+                str(run_root)
+                if args.keep_workspace and run_root.exists()
+                else ""
+            ),
+        },
+        "limitations": [
+            "Reference geometry is generated only in a temporary project copy.",
+            "The generated board tests detector geometry and layer rules; it is not a safety certification sample.",
+            "Copper pours, arcs, POLYGON pads and special pad layer shapes are not covered by this generator.",
+        ],
+    }
+
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    json_path = output_dir / "safety-reference-report.json"
+    md_path = output_dir / "safety-reference-report.md"
+    json_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    md_path.write_text(render_markdown(report), encoding="utf-8")
+
+    summary_output = {
+        "passed": report["summary"]["passed"],
+        "sourceUnchanged": source_unchanged,
+        "sessionClosed": session_closed,
+        "cleanupErrors": cleanup_errors,
+        "modes": {
+            mode: {
+                "passed": item["passed"],
+                "observed": item["observed"],
+                "failures": item["failures"],
+            }
+            for mode, item in mode_results.items()
+        },
+        "reportJson": str(json_path),
+        "reportMarkdown": str(md_path),
+    }
+    print(json.dumps(summary_output, ensure_ascii=False, indent=2))
+    return 0 if report["summary"]["passed"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"[safety-reference] {error}", file=sys.stderr)
+        raise SystemExit(1)
