@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+from http.cookies import SimpleCookie
+import html as html_lib
+import ipaddress
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +42,8 @@ AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
 AGENT_REFLECTION_SCRIPT = (
     REPO_ROOT / "scripts" / "agent_reflection.py"
 )
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def normalize_project_path(value):
@@ -48,6 +55,55 @@ def normalize_project_path(value):
     ):
         text = text[1:-1].strip()
     return text
+
+
+def is_loopback_host(value):
+    host = str(value or "").strip().lower().strip("[]")
+    if host in LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def request_hostname(host_header):
+    raw = str(host_header or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse("//" + raw)
+    except ValueError:
+        return ""
+    return str(parsed.hostname or "").strip("[]").lower()
+
+
+def allowed_hosts_for(host, extra_hosts=()):
+    allowed = set(LOOPBACK_HOSTS)
+    for value in extra_hosts:
+        normalized = str(value or "").strip().lower().strip("[]")
+        if normalized:
+            allowed.add(normalized)
+    normalized_host = str(host or "").strip().lower().strip("[]")
+    if normalized_host and normalized_host not in {"0.0.0.0", "::"}:
+        allowed.add(normalized_host)
+    return allowed
+
+
+def configure_server(
+    server,
+    *,
+    host,
+    runs_root,
+    auth_token="",
+    allowed_hosts=(),
+):
+    server.runs_root = str(resolve_runs_root(runs_root))
+    server.auth_token = str(auth_token or "")
+    server.allow_network = not is_loopback_host(host)
+    server.allowed_hosts = allowed_hosts_for(host, allowed_hosts)
+    server.csrf_token = secrets.token_urlsafe(32)
+    server.operation_lock = threading.Lock()
 
 
 def parse_json_output(text: str):
@@ -783,9 +839,7 @@ def run_visual_review(payload, runs_root):
             json.dump(issue, handle, ensure_ascii=False)
             issue_path = Path(handle.name)
 
-        root = resolve_runs_root(
-            str(payload.get("runsRoot", "runs"))
-        )
+        root = resolve_runs_root(runs_root)
         visual_dir = root / "ai-visual"
         visual_dir.mkdir(parents=True, exist_ok=True)
         output_path = (
@@ -874,45 +928,210 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, value, status=200):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header(
+                "Content-Type", "application/json; charset=utf-8"
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def send_text(self, value: str, status=200, content_type="text/plain; charset=utf-8"):
         body = value.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _host_allowed(self) -> bool:
+        hostname = request_hostname(self.headers.get("Host", ""))
+        if not hostname:
+            return False
+        if not self.server.allow_network:  # type: ignore[attr-defined]
+            return is_loopback_host(hostname)
+        if hostname in self.server.allowed_hosts:  # type: ignore[attr-defined]
+            return True
+        try:
+            ipaddress.ip_address(hostname)
+            return True
+        except ValueError:
+            return False
+
+    def require_host(self) -> bool:
+        if self._host_allowed():
+            return True
+        self.send_json({"ok": False, "error": "Host not allowed"}, 403)
+        return False
+
+    def _auth_ok(self) -> bool:
+        token = str(
+            getattr(self.server, "auth_token", "") or ""
+        )
+        if not token:
+            return True
+        authorization = str(
+            self.headers.get("Authorization", "") or ""
+        )
+        if authorization.startswith("Bearer "):
+            supplied = authorization[7:].strip()
+            if supplied and secrets.compare_digest(supplied, token):
+                return True
+        raw_cookie = str(self.headers.get("Cookie", "") or "")
+        if raw_cookie:
+            try:
+                cookies = SimpleCookie()
+                cookies.load(raw_cookie)
+                morsel = cookies.get("eda_web_auth")
+                if morsel and secrets.compare_digest(morsel.value, token):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def require_auth(self) -> bool:
+        if self._auth_ok():
+            return True
+        self.send_json({"ok": False, "error": "Unauthorized"}, 401)
+        return False
+
+    def _csrf_ok(self) -> bool:
+        sec_fetch_site = str(
+            self.headers.get("Sec-Fetch-Site", "") or ""
+        ).strip().lower()
+        if sec_fetch_site and sec_fetch_site not in {
+            "same-origin",
+            "none",
+        }:
+            return False
+        origin = str(self.headers.get("Origin", "") or "").strip()
+        if origin:
+            try:
+                parsed_origin = urlparse(origin)
+            except ValueError:
+                return False
+            if parsed_origin.scheme not in {"http", "https"}:
+                return False
+            host_header = str(
+                self.headers.get("Host", "") or ""
+            ).strip().lower()
+            if parsed_origin.netloc.lower() != host_header:
+                return False
+        supplied = str(
+            self.headers.get("X-EDA-CSRF-Token", "") or ""
+        )
+        expected = str(
+            getattr(self.server, "csrf_token", "") or ""
+        )
+        return bool(
+            supplied
+            and expected
+            and secrets.compare_digest(supplied, expected)
+        )
+
+    def require_csrf(self) -> bool:
+        if self._csrf_ok():
+            return True
+        self.send_json({"ok": False, "error": "Forbidden"}, 403)
+        return False
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
-            return {}
+        raw_length = self.headers.get("Content-Length", "0")
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            length = int(raw_length or "0")
+        except ValueError as error:
+            raise ValueError("Invalid Content-Length") from error
+        if length < 0 or length > MAX_JSON_BODY_BYTES:
+            raise ValueError("Request body is too large")
+        if length == 0:
+            return {}
+        content_type = str(
+            self.headers.get("Content-Type", "") or ""
+        ).split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            raise ValueError(
+                "Content-Type must be application/json"
+            )
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError("Incomplete request body")
+        try:
+            return json.loads(data.decode("utf-8"))
         except json.JSONDecodeError as error:
             raise ValueError(f"Invalid JSON: {error}") from error
 
     def do_GET(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
-        runs_root = query.get("runsRoot", [self.runs_root])[0]
+        runs_root = self.runs_root
 
         try:
+            if not self.require_host():
+                return
+
             if parsed.path == "/":
+                if self.server.auth_token:  # type: ignore[attr-defined]
+                    supplied_token = query.get("token", [""])[0]
+                    if supplied_token:
+                        if secrets.compare_digest(
+                            supplied_token,
+                            self.server.auth_token,  # type: ignore[attr-defined]
+                        ):
+                            self.send_response(302)
+                            self.send_header(
+                                "Set-Cookie",
+                                "eda_web_auth="
+                                + self.server.auth_token  # type: ignore[attr-defined]
+                                + "; HttpOnly; SameSite=Strict; Path=/",
+                            )
+                            self.send_header("Location", "/")
+                            self.send_header("Cache-Control", "no-store")
+                            self.end_headers()
+                            return
+                        self.send_json(
+                            {"ok": False, "error": "Unauthorized"},
+                            401,
+                        )
+                        return
+                    if not self.require_auth():
+                        return
+                html_text = (WEB_DIR / "index.html").read_text(
+                    encoding="utf-8"
+                )
+                meta = (
+                    '<meta name="eda-csrf-token" content="'
+                    + html_lib.escape(self.server.csrf_token, quote=True)
+                    + '">'
+                )
+                if "</head>" in html_text:
+                    html_text = html_text.replace(
+                        "</head>", meta + "\n</head>", 1
+                    )
+                else:
+                    html_text = meta + "\n" + html_text
                 self.send_text(
-                    (WEB_DIR / "index.html").read_text(encoding="utf-8"),
+                    html_text,
                     content_type="text/html; charset=utf-8",
                 )
                 return
 
             if parsed.path == "/api/health":
-                self.send_json({"ok": True, "repoRoot": str(REPO_ROOT)})
+                self.send_json({"ok": True})
                 return
+
+            if parsed.path.startswith("/api/"):
+                if not self.require_auth() or not self.require_csrf():
+                    return
 
             if parsed.path == "/api/status":
                 args = ["--status"]
@@ -969,8 +1188,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        lock_acquired = False
         try:
+            if not self.require_host():
+                return
+            if not self.require_auth():
+                return
+            if not self.require_csrf():
+                return
             payload = self.read_json()
+            self.server.operation_lock.acquire()  # type: ignore[attr-defined]
+            lock_acquired = True
 
             if parsed.path == "/api/models":
                 self.send_json(
@@ -1026,9 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("issue.code is required")
                 request_text = str(payload.get("request", "")).strip()
                 model_name = str(payload.get("model", "")).strip()
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 with tempfile.NamedTemporaryFile(
                     mode="w",
                     suffix=".json",
@@ -1084,18 +1310,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/agent-plan":
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 self.send_json(
                     run_agent_plan(payload, runs_root)
                 )
                 return
 
             if parsed.path == "/api/agent-plan-fill":
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 self.send_json(
                     fill_missing_agent_decisions(
                         payload, runs_root
@@ -1104,18 +1326,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/agent-reflection":
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 self.send_json(
                     run_agent_reflection(payload, runs_root)
                 )
                 return
 
             if parsed.path == "/api/visual-review":
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 self.send_json(
                     run_visual_review(payload, runs_root)
                 )
@@ -1176,9 +1394,7 @@ class Handler(BaseHTTPRequestHandler):
                             project,
                             schematic,
                             page,
-                            str(payload.get(
-                                "runsRoot", self.runs_root
-                            )),
+                            self.runs_root,
                         )
                     )
                 except OSError as error:
@@ -1207,9 +1423,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not action:
                     raise ValueError("selected candidate has no action")
 
-                runs_root = str(
-                    payload.get("runsRoot", self.runs_root)
-                )
+                runs_root = self.runs_root
                 record = {
                     "recordId": None,
                     "createdAtUnix": int(time.time()),
@@ -1452,9 +1666,11 @@ class Handler(BaseHTTPRequestHandler):
                     args.extend(["--schematic", schematic])
                 if page:
                     args.extend(["--page", page])
-                runs_root = str(payload.get("runsRoot", self.runs_root))
+                runs_root = self.runs_root
                 result = run_fix(args, runs_root)
                 data = result.get("data")
+                run_dir = None
+                state = {}
                 if isinstance(data, dict) and data.get("runDirectory"):
                     run_dir = Path(data["runDirectory"])
                     state_path = run_dir / "run-state.json"
@@ -1466,19 +1682,20 @@ class Handler(BaseHTTPRequestHandler):
                             plan = json.loads(plan_path.read_text(encoding="utf-8"))
                             data["planActions"] = plan.get("actions", [])
                             data["netImpacts"] = plan.get("netImpacts", {})
-                detect_name = state.get(
-                    "detectArtifact", "round-1-detect.json"
-                )
-                detect_path = run_dir / detect_name
-                if detect_path.exists():
-                    detect = json.loads(
-                        detect_path.read_text(encoding="utf-8")
+                if isinstance(data, dict) and run_dir is not None:
+                    detect_name = state.get(
+                        "detectArtifact", "round-1-detect.json"
                     )
-                    data["designReport"] = detect.get("design", {})
-                    data["pcbReport"] = detect.get("pcb", {})
-                    data["ignoredDiagnostics"] = detect.get(
-                        "ignoredDiagnostics", []
-                    )
+                    detect_path = run_dir / detect_name
+                    if detect_path.exists():
+                        detect = json.loads(
+                            detect_path.read_text(encoding="utf-8")
+                        )
+                        data["designReport"] = detect.get("design", {})
+                        data["pcbReport"] = detect.get("pcb", {})
+                        data["ignoredDiagnostics"] = detect.get(
+                            "ignoredDiagnostics", []
+                        )
                 self.send_json(result)
                 return
 
@@ -1511,13 +1728,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("set_property requires a property and value")
                     args.extend(["--property", property_name, "--value", value])
 
-                runs_root = str(payload.get("runsRoot", self.runs_root))
+                runs_root = self.runs_root
                 self.send_json(run_fix(args, runs_root))
                 return
 
             if parsed.path == "/api/rollback":
                 run_id = str(payload.get("runId", "latest")).strip() or "latest"
-                runs_root = str(payload.get("runsRoot", self.runs_root))
+                runs_root = self.runs_root
                 self.send_json(
                     run_fix(["--rollback", run_id], runs_root)
                 )
@@ -1526,6 +1743,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": "Not found"}, 404)
         except Exception as error:
             self.send_json({"ok": False, "error": str(error)}, 400)
+        finally:
+            if lock_acquired:
+                self.server.operation_lock.release()  # type: ignore[attr-defined]
 
 
 def main():
@@ -1536,13 +1756,57 @@ def main():
         "--runs-root",
         default=os.environ.get("EDA_RUNS_ROOT", str(REPO_ROOT / "runs")),
     )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("EDA_WEB_TOKEN", ""),
+        help=(
+            "Bearer/cookie token required when listening on a "
+            "non-loopback address"
+        ),
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help=(
+            "Additional allowed Host header value for non-loopback "
+            "listeners; may be repeated or supplied through "
+            "EDA_WEB_ALLOWED_HOSTS"
+        ),
+    )
     args = parser.parse_args()
+    env_allowed_hosts = [
+        value.strip()
+        for value in os.environ.get(
+            "EDA_WEB_ALLOWED_HOSTS", ""
+        ).split(",")
+        if value.strip()
+    ]
+    if not is_loopback_host(args.host) and not args.token:
+        parser.error(
+            "non-loopback --host requires --token or EDA_WEB_TOKEN"
+        )
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    server.runs_root = args.runs_root  # type: ignore[attr-defined]
+    configure_server(
+        server,
+        host=args.host,
+        runs_root=args.runs_root,
+        auth_token=args.token,
+        allowed_hosts=[
+            *args.allowed_host,
+            *env_allowed_hosts,
+        ],
+    )
     print(f"EDA Fixer web console: http://{args.host}:{args.port}")
     print(f"Repository: {REPO_ROOT}")
-    print(f"Runs root: {args.runs_root}")
+    print(f"Runs root: {server.runs_root}")  # type: ignore[attr-defined]
+    if server.allow_network:  # type: ignore[attr-defined]
+        print(
+            "Network access enabled with token authentication. "
+            "Open the console with ?token=<EDA_WEB_TOKEN> once to "
+            "establish the HttpOnly session cookie."
+        )
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

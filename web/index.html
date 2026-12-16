@@ -467,8 +467,9 @@
         <input id="page" value="P1">
       </div>
       <div class="field narrow">
-        <label for="runsRoot">运行目录</label>
-        <input id="runsRoot" value="runs">
+        <label for="runsRoot">运行目录（服务端）</label>
+        <input id="runsRoot" value="runs" readonly
+          title="由服务端 --runs-root 配置">
       </div>
     </div>
     <div class="toolbar">
@@ -1472,10 +1473,22 @@ function setBusy(value) {
   }
 }
 
+function csrfToken() {
+  const meta = document.querySelector('meta[name="eda-csrf-token"]');
+  return meta ? String(meta.getAttribute("content") || "") : "";
+}
+
 async function request(path, options = {}) {
   let response;
   try {
-    response = await fetch(path, options);
+    const headers = new Headers(options.headers || {});
+    const token = csrfToken();
+    if (token) headers.set("X-EDA-CSRF-Token", token);
+    response = await fetch(path, {
+      ...options,
+      headers,
+      credentials: "same-origin",
+    });
   } catch (error) {
     throw new Error(
       "Web 后端不可达。请在 WSL 中运行 ./web/start.sh，然后刷新页面。"
@@ -1516,9 +1529,7 @@ function planArgs() {
 }
 
 function withRunsRoot(path) {
-  const runsRoot = $("runsRoot").value.trim() || "runs";
-  const separator = path.includes("?") ? "&" : "?";
-  return `${path}${separator}runsRoot=${encodeURIComponent(runsRoot)}`;
+  return path;
 }
 
 function pendingFrom(result) {

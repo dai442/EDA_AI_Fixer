@@ -200,6 +200,11 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_localization.py
 )
+add_test(
+  NAME web_server_security
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_server_security.py
+)
 
 
 add_test(
