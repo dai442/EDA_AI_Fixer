@@ -3342,6 +3342,13 @@ int main(int argc, char** argv) {
         {"highLowVoltageCheckPerformed", false},
         {"highLowVoltageClearanceMm",
          safety_clearance_config.clearance_mm},
+        {"highLowVoltageLayerMode",
+         eda_fixer::high_low_voltage_layer_mode_name(
+             safety_clearance_config.layer_mode)},
+        {"highLowVoltageLayerAware",
+         safety_clearance_config.layer_mode ==
+             eda_fixer::HighLowVoltageLayerMode::SameLayer},
+        {"highLowVoltageLayerSkippedPairs", 0},
         {"highLowVoltageDiagnostics", 0},
         {"highLowVoltageGroupCount", 0},
         {"highLowVoltageViolatingPairs", 0},
@@ -3518,6 +3525,8 @@ int main(int argc, char** argv) {
                 safety.low_object_count;
             pcb_report["highLowVoltageAnalyzedPairs"] =
                 safety.analyzed_pairs;
+            pcb_report["highLowVoltageLayerSkippedPairs"] =
+                safety.layer_skipped_pairs;
             pcb_report["highLowVoltageExcludedObjects"] =
                 safety.excluded_object_count;
             const std::size_t unsupported =
@@ -3619,9 +3628,19 @@ int main(int argc, char** argv) {
                     {"geometryQualityB",
                      worst.measurement
                          .geometry_quality_b},
-                    {"layerAware", false},
+                    {"layerAware",
+                     safety_clearance_config.layer_mode ==
+                         eda_fixer::HighLowVoltageLayerMode::
+                             SameLayer},
+                    {"layerMode",
+                     eda_fixer::high_low_voltage_layer_mode_name(
+                         safety_clearance_config.layer_mode)},
                     {"clearanceType",
-                     "2d-projected-copper-edge-clearance"},
+                     safety_clearance_config.layer_mode ==
+                             eda_fixer::HighLowVoltageLayerMode::
+                                 SameLayer
+                         ? "2d-same-layer-copper-edge-clearance"
+                         : "2d-projected-copper-edge-clearance"},
                     {"prototypeAllowed", false},
                     {"coordinateUnit", "mil"},
                     {"scopeNote",

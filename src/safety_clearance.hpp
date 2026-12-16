@@ -8,9 +8,16 @@
 
 namespace eda_fixer {
 
+enum class HighLowVoltageLayerMode {
+    Projected,
+    SameLayer,
+};
+
 struct HighLowVoltageConfig {
     bool enabled = true;
     double clearance_mm = 2.54;
+    HighLowVoltageLayerMode layer_mode =
+        HighLowVoltageLayerMode::Projected;
     std::vector<std::string> high_voltage_net_patterns = {
         "*220V*", "AC_L*", "AC_N*", "L_IN*", "*_L_IN",
         "HV*", "*_HV", "*HIGH_VOLTAGE*",
@@ -68,6 +75,7 @@ struct HighLowVoltageEvaluation {
     std::size_t high_object_count = 0;
     std::size_t low_object_count = 0;
     std::size_t analyzed_pairs = 0;
+    std::size_t layer_skipped_pairs = 0;
     std::size_t excluded_object_count = 0;
     std::size_t unsupported_object_count = 0;
 };
@@ -83,6 +91,14 @@ struct HighLowVoltageGroup {
 
 HighLowVoltageConfig parse_high_low_voltage_config(
     const nlohmann::json& rules_config);
+
+std::string high_low_voltage_layer_mode_name(
+    HighLowVoltageLayerMode mode);
+
+bool clearance_objects_share_layer(
+    const HighLowVoltageConfig& config,
+    const ClearanceCopperObject& a,
+    const ClearanceCopperObject& b);
 
 bool wildcard_match_ci(const std::string& pattern,
                        const std::string& value);

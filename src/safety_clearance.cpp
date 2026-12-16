@@ -57,6 +57,15 @@ std::string uppercase_ascii(std::string value) {
     return value;
 }
 
+std::string lowercase_ascii(std::string value) {
+    std::transform(
+        value.begin(), value.end(), value.begin(),
+        [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+    return value;
+}
+
 double distance(Point a, Point b) {
     return std::hypot(a.x - b.x, a.y - b.y);
 }
@@ -573,6 +582,25 @@ HighLowVoltageConfig parse_high_low_voltage_config(
         }
         config.clearance_mm = clearance;
     }
+    if (section.contains("layerMode")) {
+        if (!section["layerMode"].is_string()) {
+            throw std::runtime_error(
+                "highLowVoltage.layerMode must be a string");
+        }
+        const std::string layer_mode = lowercase_ascii(
+            section["layerMode"].get<std::string>());
+        if (layer_mode == "projected") {
+            config.layer_mode =
+                HighLowVoltageLayerMode::Projected;
+        } else if (layer_mode == "same-layer") {
+            config.layer_mode =
+                HighLowVoltageLayerMode::SameLayer;
+        } else {
+            throw std::runtime_error(
+                "highLowVoltage.layerMode must be projected or "
+                "same-layer");
+        }
+    }
     config.high_voltage_net_patterns = pattern_list(
         section, "highVoltageNetPatterns",
         config.high_voltage_net_patterns);
@@ -586,6 +614,39 @@ HighLowVoltageConfig parse_high_low_voltage_config(
         section, "excludedComponentPatterns",
         config.excluded_component_patterns);
     return config;
+}
+
+std::string high_low_voltage_layer_mode_name(
+    HighLowVoltageLayerMode mode) {
+    switch (mode) {
+        case HighLowVoltageLayerMode::Projected:
+            return "projected";
+        case HighLowVoltageLayerMode::SameLayer:
+            return "same-layer";
+    }
+    return "projected";
+}
+
+bool clearance_objects_share_layer(
+    const HighLowVoltageConfig& config,
+    const ClearanceCopperObject& a,
+    const ClearanceCopperObject& b) {
+    if (config.layer_mode ==
+        HighLowVoltageLayerMode::Projected) {
+        return true;
+    }
+    const auto all_layers = [](const std::string& raw_layer) {
+        const std::string layer = uppercase_ascii(raw_layer);
+        return layer.empty() || layer == "12" ||
+               layer == "MULTI" ||
+               layer == "MULTI-LAYER" ||
+               layer == "MULTI_LAYER";
+    };
+    if (all_layers(a.layer) || all_layers(b.layer)) {
+        return true;
+    }
+    return uppercase_ascii(a.layer) ==
+           uppercase_ascii(b.layer);
 }
 
 bool wildcard_match_ci(const std::string& pattern,
@@ -803,6 +864,12 @@ HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
                             high.shape.bounds,
                             low.shape.bounds) >=
                         threshold_mil) {
+                        continue;
+                    }
+                    if (!clearance_objects_share_layer(
+                            config, high.object,
+                            low.object)) {
+                        ++result.layer_skipped_pairs;
                         continue;
                     }
                     ++result.analyzed_pairs;

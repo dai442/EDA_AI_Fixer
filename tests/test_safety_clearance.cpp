@@ -11,6 +11,7 @@ using json = nlohmann::json;
 using eda_fixer::ClearanceCopperObject;
 using eda_fixer::HighLowVoltageConfig;
 using eda_fixer::HighLowVoltageFinding;
+using eda_fixer::HighLowVoltageLayerMode;
 using eda_fixer::VoltageDomain;
 
 namespace {
@@ -140,6 +141,7 @@ int main() {
          {
              {"enabled", true},
              {"clearanceMm", 1.2},
+             {"layerMode", "same-layer"},
              {"highVoltageNetPatterns", {"PRI*"}},
              {"lowVoltageNetPatterns", {"SEC*"}},
              {"excludedDesignatorPatterns", {"OK*"}},
@@ -149,6 +151,8 @@ int main() {
     const HighLowVoltageConfig custom =
         eda_fixer::parse_high_low_voltage_config(custom_rules);
     if (!nearly_equal(custom.clearance_mm, 1.2) ||
+        custom.layer_mode !=
+            HighLowVoltageLayerMode::SameLayer ||
         eda_fixer::classify_voltage_domain(
             custom, "PRI_L") != VoltageDomain::High ||
         eda_fixer::classify_voltage_domain(
@@ -165,6 +169,17 @@ int main() {
     }
     if (!rejected) {
         return fail("invalid clearance threshold was accepted");
+    }
+    rejected = false;
+    try {
+        eda_fixer::parse_high_low_voltage_config({
+            {"highLowVoltage", {{"layerMode", "unknown"}}},
+        });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        return fail("invalid layer mode was accepted");
     }
 
     const double one_mm_mil = 1.0 / 0.0254;
@@ -201,6 +216,25 @@ int main() {
             defaults, {high_track, safe_low_track});
     if (!evaluation.findings.empty()) {
         return fail("2.6mm track spacing should pass 2.54mm");
+    }
+
+    ClearanceCopperObject bottom_low_track = low_track;
+    bottom_low_track.layer = "2";
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_track, bottom_low_track});
+    if (evaluation.findings.size() != 1) {
+        return fail("projected mode should compare different layers");
+    }
+    HighLowVoltageConfig same_layer = defaults;
+    same_layer.layer_mode =
+        HighLowVoltageLayerMode::SameLayer;
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            same_layer, {high_track, bottom_low_track});
+    if (!evaluation.findings.empty() ||
+        evaluation.layer_skipped_pairs != 1) {
+        return fail("same-layer mode did not skip cross-layer pair");
     }
 
     evaluation =
@@ -325,6 +359,23 @@ int main() {
         rect_gap.geometry_quality_a !=
             "exact-oriented-pad-rect") {
         return fail("oriented rectangular pad clearance mismatch");
+    }
+
+    ClearanceCopperObject multi_layer_pad = low_rect;
+    multi_layer_pad.layer = "12";
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            same_layer, {high_rect, multi_layer_pad});
+    if (evaluation.findings.size() != 1 ||
+        evaluation.layer_skipped_pairs != 0) {
+        return fail("same-layer mode should include MULTI pads");
+    }
+
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            same_layer, {high_via, low_track_from_via});
+    if (evaluation.findings.size() != 1) {
+        return fail("same-layer mode should include through vias");
     }
 
     ClearanceCopperObject rotated_rect = low_rect;

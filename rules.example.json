@@ -14,6 +14,7 @@
   "highLowVoltage": {
     "enabled": true,
     "clearanceMm": 2.54,
+    "layerMode": "projected",
     "highVoltageNetPatterns": [
       "*220V*",
       "AC_L*",

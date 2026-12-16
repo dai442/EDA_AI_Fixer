@@ -25,6 +25,7 @@ SUM_FIELDS = {
     "highLowVoltageDiagnostics", "highLowVoltageGroupCount",
     "highLowVoltageViolatingPairs",
     "highLowVoltageOverlappingPairs",
+    "highLowVoltageLayerSkippedPairs",
     "highLowVoltageCandidateCount",
     "highLowVoltageHighObjects", "highLowVoltageLowObjects",
     "highLowVoltageAnalyzedPairs", "highLowVoltageExcludedObjects",
