@@ -998,6 +998,26 @@ json clearance_object_evidence(
     return evidence;
 }
 
+json clearance_pair_evidence(
+    const eda_fixer::HighLowVoltageFinding& finding) {
+    return {
+        {"highVoltageObject",
+         clearance_object_evidence(finding.high)},
+        {"lowVoltageObject",
+         clearance_object_evidence(finding.low)},
+        {"copperEdgeGapMm",
+         finding.measurement.edge_gap_mm},
+        {"copperOverlap",
+         finding.measurement.overlap},
+        {"measurementQuality",
+         finding.measurement.measurement_quality},
+        {"geometryQualityA",
+         finding.measurement.geometry_quality_a},
+        {"geometryQualityB",
+         finding.measurement.geometry_quality_b},
+    };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3323,6 +3343,9 @@ int main(int argc, char** argv) {
         {"highLowVoltageClearanceMm",
          safety_clearance_config.clearance_mm},
         {"highLowVoltageDiagnostics", 0},
+        {"highLowVoltageGroupCount", 0},
+        {"highLowVoltageViolatingPairs", 0},
+        {"highLowVoltageOverlappingPairs", 0},
         {"highLowVoltageCandidateCount", 0},
         {"highLowVoltageHighObjects", 0},
         {"highLowVoltageLowObjects", 0},
@@ -3506,51 +3529,95 @@ int main(int argc, char** argv) {
             pcb_report["highLowVoltageUnsupportedObjects"] =
                 unsupported;
 
-            for (const auto& finding :
-                 safety.findings) {
+            constexpr std::size_t kMaxWorstFindings = 10;
+            const auto safety_groups =
+                eda_fixer::group_high_low_voltage_findings(
+                    safety.findings, kMaxWorstFindings);
+            std::size_t overlap_pair_count = 0;
+            for (const auto& group : safety_groups) {
+                overlap_pair_count += group.overlap_count;
+            }
+            pcb_report["highLowVoltageGroupCount"] =
+                safety_groups.size();
+            pcb_report["highLowVoltageViolatingPairs"] =
+                safety.findings.size();
+            pcb_report["highLowVoltageOverlappingPairs"] =
+                overlap_pair_count;
+
+            for (const auto& group : safety_groups) {
+                if (group.worst_findings.empty()) {
+                    continue;
+                }
                 const std::string high_net =
-                    finding.high.net;
+                    group.high_net;
                 const std::string low_net =
-                    finding.low.net;
+                    group.low_net;
                 const std::string net_pair =
                     high_net < low_net
                         ? high_net + "|" + low_net
                         : low_net + "|" + high_net;
+                std::set<std::string> primitive_ids;
+                json worst_pairs = json::array();
+                for (const auto& finding :
+                     group.worst_findings) {
+                    if (!finding.high.primitive_id.empty()) {
+                        primitive_ids.insert(
+                            finding.high.primitive_id);
+                    }
+                    if (!finding.low.primitive_id.empty()) {
+                        primitive_ids.insert(
+                            finding.low.primitive_id);
+                    }
+                    worst_pairs.push_back(
+                        clearance_pair_evidence(finding));
+                }
+                const auto& worst =
+                    group.worst_findings.front();
                 json item = issue(
                     "HIGH_LOW_VOLTAGE_CLEARANCE",
                     "error",
                     "强电与弱电安全间距不足，禁止打样",
-                    {finding.high.primitive_id,
-                     finding.low.primitive_id});
+                    std::vector<std::string>(
+                        primitive_ids.begin(),
+                        primitive_ids.end()));
                 item["source"] = "pcb";
                 item["category"] = "safety";
                 item["fingerprint"] =
                     semantic_fingerprint(
                         "HIGH_LOW_VOLTAGE_CLEARANCE",
-                        net_pair,
-                        {finding.high.primitive_id,
-                         finding.low.primitive_id});
+                        net_pair, {});
                 item["evidence"] = {
+                    {"highVoltageNet", high_net},
+                    {"lowVoltageNet", low_net},
                     {"highVoltageObject",
                      clearance_object_evidence(
-                         finding.high)},
+                         worst.high)},
                     {"lowVoltageObject",
                      clearance_object_evidence(
-                         finding.low)},
+                         worst.low)},
                     {"copperEdgeGapMm",
-                     finding.measurement.edge_gap_mm},
+                     worst.measurement.edge_gap_mm},
                     {"requiredClearanceMm",
                      safety_clearance_config.clearance_mm},
                     {"copperOverlap",
-                     finding.measurement.overlap},
+                     worst.measurement.overlap},
+                    {"violationCount",
+                     group.violation_count},
+                    {"overlappingPairCount",
+                     group.overlap_count},
+                    {"reportedPairCount",
+                     group.worst_findings.size()},
+                    {"omittedPairCount",
+                     group.violation_count -
+                         group.worst_findings.size()},
                     {"measurementQuality",
-                     finding.measurement
+                     worst.measurement
                          .measurement_quality},
                     {"geometryQualityA",
-                     finding.measurement
+                     worst.measurement
                          .geometry_quality_a},
                     {"geometryQualityB",
-                     finding.measurement
+                     worst.measurement
                          .geometry_quality_b},
                     {"layerAware", false},
                     {"clearanceType",
@@ -3560,9 +3627,10 @@ int main(int argc, char** argv) {
                     {"scopeNote",
                      "Two-dimensional copper clearance, not "
                      "certified creepage or clearance."},
+                    {"worstObjectPairs", worst_pairs},
                 };
                 const std::string quality =
-                    finding.measurement.measurement_quality;
+                    worst.measurement.measurement_quality;
                 item["confidence"] =
                     quality == "exact-2d-copper-edge"
                         ? "high"
@@ -3574,7 +3642,9 @@ int main(int argc, char** argv) {
                 item["manualReviewRequired"] = true;
                 item["recommendation"] =
                     "强电与弱电安全间距不足，禁止打样。"
-                    "请增大铜边间距或确认隔离边界后重新检测";
+                    "共检出 " +
+                    std::to_string(group.violation_count) +
+                    " 处对象对，请先增大铜边间距或确认隔离边界后重新检测";
                 issues.push_back(std::move(item));
                 ++pcb_diagnostic_count;
                 ++high_low_diagnostic_count;

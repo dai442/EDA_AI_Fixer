@@ -72,6 +72,15 @@ struct HighLowVoltageEvaluation {
     std::size_t unsupported_object_count = 0;
 };
 
+struct HighLowVoltageGroup {
+    std::string high_net;
+    std::string low_net;
+    std::size_t violation_count = 0;
+    std::size_t overlap_count = 0;
+    ClearanceMeasurement worst_measurement;
+    std::vector<HighLowVoltageFinding> worst_findings;
+};
+
 HighLowVoltageConfig parse_high_low_voltage_config(
     const nlohmann::json& rules_config);
 
@@ -93,5 +102,10 @@ ClearanceMeasurement measure_copper_clearance(
 HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
     const HighLowVoltageConfig& config,
     const std::vector<ClearanceCopperObject>& objects);
+
+std::vector<HighLowVoltageGroup>
+group_high_low_voltage_findings(
+    const std::vector<HighLowVoltageFinding>& findings,
+    std::size_t max_findings_per_group = 10);
 
 }  // namespace eda_fixer

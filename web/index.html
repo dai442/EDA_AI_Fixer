@@ -658,7 +658,7 @@ Object.assign(issueExplanations, {
   VIA_CLEARANCE_CONFLICT: "不同网络的过孔铜边距离小于规则要求。",
   VIA_PLANE_CLEARANCE_CONFLICT: "过孔与不同网络覆铜之间的距离小于规则要求。",
   HIGH_LOW_VOLTAGE_CLEARANCE:
-    "强电网络与弱电网络的走线、焊盘或过孔铜边间距小于配置阈值，禁止打样。该检查是二维铜间距，不等同于认证级 creepage/clearance。",
+    "强电网络与弱电网络的走线、焊盘或过孔铜边间距小于配置阈值，禁止打样。同一强电/弱电网络对已合并为一条问题，证据保留最危险间距和对象对。该检查是二维铜间距，不等同于认证级 creepage/clearance。",
   COPPER_BOARD_EDGE_CLEARANCE: "铜箔、焊盘或过孔与板框边缘的距离小于规则要求。",
   DFM_VIA_IN_PAD: "过孔位于焊盘铜面内，可能需要树脂塞孔、电镀填孔或特殊压合工艺。",
   DFM_THIN_TRACE: "走线宽度小于 0.15mm，可能触发高精度工艺和额外制造成本。",
@@ -688,7 +688,14 @@ const localizedEvidenceLabels = {
   via: "过孔",
   highVoltageObject: "强电铜对象",
   lowVoltageObject: "弱电铜对象",
+  highVoltageNet: "强电网络",
+  lowVoltageNet: "弱电网络",
   copperOverlap: "铜体是否重叠",
+  violationCount: "违规对象对数",
+  overlappingPairCount: "重叠对象对数",
+  reportedPairCount: "报告对象对数",
+  omittedPairCount: "省略对象对数",
+  worstObjectPairs: "最危险对象对（Top-N）",
   clearanceType: "检查类型",
   prototypeAllowed: "是否允许打样",
   geometryQualityA: "强电对象测量方式",
@@ -808,7 +815,7 @@ Object.assign(recommendationLabels, {
   VIA_CLEARANCE_CONFLICT: "请调整不同网络过孔的间距或检查过孔层次关系。",
   VIA_PLANE_CLEARANCE_CONFLICT: "请检查过孔与不同网络覆铜之间的间距和层次关系。",
   HIGH_LOW_VOLTAGE_CLEARANCE:
-    "强电与弱电安全间距不足，禁止打样。请先增大铜边间距或确认隔离边界，再重新运行检测复核。",
+    "强电与弱电安全间距不足，禁止打样。请优先处理证据中的最危险对象对，增大铜边间距或确认隔离边界后重新检测。",
   COPPER_BOARD_EDGE_CLEARANCE: "请检查铜箔、焊盘或过孔与板框之间的安全距离。",
 });
 
@@ -1234,6 +1241,14 @@ function issueDesignators(issue) {
   }
   if (evidence.lowVoltageObject?.designator) {
     values.push(evidence.lowVoltageObject.designator);
+  }
+  for (const pair of evidence.worstObjectPairs || []) {
+    if (pair?.highVoltageObject?.designator) {
+      values.push(pair.highVoltageObject.designator);
+    }
+    if (pair?.lowVoltageObject?.designator) {
+      values.push(pair.lowVoltageObject.designator);
+    }
   }
   if (typeof evidence.powerPin === "string") {
     values.push(evidence.powerPin.split(".")[0]);

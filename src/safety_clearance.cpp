@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -845,6 +847,111 @@ HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
                    right.low.primitive_id;
         });
     return result;
+}
+
+std::vector<HighLowVoltageGroup>
+group_high_low_voltage_findings(
+    const std::vector<HighLowVoltageFinding>& findings,
+    std::size_t max_findings_per_group) {
+    const auto finding_better = [](
+                                    const HighLowVoltageFinding& left,
+                                    const HighLowVoltageFinding& right) {
+        if (std::abs(
+                left.measurement.edge_gap_mm -
+                right.measurement.edge_gap_mm) >
+            1e-12) {
+            return left.measurement.edge_gap_mm <
+                   right.measurement.edge_gap_mm;
+        }
+        if (left.high.primitive_id !=
+            right.high.primitive_id) {
+            return left.high.primitive_id <
+                   right.high.primitive_id;
+        }
+        if (left.low.primitive_id !=
+            right.low.primitive_id) {
+            return left.low.primitive_id <
+                   right.low.primitive_id;
+        }
+        if (left.high.kind != right.high.kind) {
+            return left.high.kind < right.high.kind;
+        }
+        return left.low.kind < right.low.kind;
+    };
+
+    std::map<std::pair<std::string, std::string>,
+             HighLowVoltageGroup>
+        grouped;
+    for (const HighLowVoltageFinding& finding : findings) {
+        const auto key = std::make_pair(
+            finding.high.net, finding.low.net);
+        auto [iterator, inserted] =
+            grouped.try_emplace(key);
+        HighLowVoltageGroup& group = iterator->second;
+        if (inserted) {
+            group.high_net = finding.high.net;
+            group.low_net = finding.low.net;
+            group.worst_measurement =
+                finding.measurement;
+        } else if (
+            finding.measurement.edge_gap_mm <
+            group.worst_measurement.edge_gap_mm) {
+            group.worst_measurement =
+                finding.measurement;
+        }
+        ++group.violation_count;
+        if (finding.measurement.overlap) {
+            ++group.overlap_count;
+        }
+        if (max_findings_per_group == 0) {
+            continue;
+        }
+        if (group.worst_findings.size() <
+            max_findings_per_group) {
+            group.worst_findings.push_back(finding);
+        } else {
+            auto worst = std::max_element(
+                group.worst_findings.begin(),
+                group.worst_findings.end(),
+                finding_better);
+            if (worst != group.worst_findings.end() &&
+                finding_better(finding, *worst)) {
+                *worst = finding;
+            }
+        }
+    }
+
+    std::vector<HighLowVoltageGroup> groups;
+    groups.reserve(grouped.size());
+    for (auto& entry : grouped) {
+        HighLowVoltageGroup& group = entry.second;
+        std::sort(
+            group.worst_findings.begin(),
+            group.worst_findings.end(),
+            finding_better);
+        if (!group.worst_findings.empty()) {
+            group.worst_measurement =
+                group.worst_findings.front().measurement;
+        }
+        groups.push_back(std::move(group));
+    }
+    std::sort(
+        groups.begin(), groups.end(),
+        [](const HighLowVoltageGroup& left,
+           const HighLowVoltageGroup& right) {
+            if (std::abs(
+                    left.worst_measurement.edge_gap_mm -
+                    right.worst_measurement.edge_gap_mm) >
+                1e-12) {
+                return left.worst_measurement.edge_gap_mm <
+                       right.worst_measurement.edge_gap_mm;
+            }
+            return std::tie(
+                       left.high_net, left.low_net) <
+                   std::tie(
+                       right.high_net, right.low_net);
+        });
+    return groups;
 }
 
 }  // namespace eda_fixer

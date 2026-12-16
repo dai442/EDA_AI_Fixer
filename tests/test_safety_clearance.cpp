@@ -10,6 +10,7 @@
 using json = nlohmann::json;
 using eda_fixer::ClearanceCopperObject;
 using eda_fixer::HighLowVoltageConfig;
+using eda_fixer::HighLowVoltageFinding;
 using eda_fixer::VoltageDomain;
 
 namespace {
@@ -78,6 +79,31 @@ ClearanceCopperObject pad(
 int fail(const std::string& message) {
     std::cerr << message << '\n';
     return 1;
+}
+
+HighLowVoltageFinding safety_finding(
+    const std::string& high_net,
+    const std::string& low_net,
+    const std::string& high_id,
+    const std::string& low_id,
+    double edge_gap_mm,
+    bool overlap = false) {
+    HighLowVoltageFinding finding;
+    finding.high.kind = "Track";
+    finding.high.primitive_id = high_id;
+    finding.high.net = high_net;
+    finding.low.kind = "Track";
+    finding.low.primitive_id = low_id;
+    finding.low.net = low_net;
+    finding.measurement.edge_gap_mm = edge_gap_mm;
+    finding.measurement.overlap = overlap;
+    finding.measurement.measurement_quality =
+        "exact-2d-copper-edge";
+    finding.measurement.geometry_quality_a =
+        "exact-track-capsule";
+    finding.measurement.geometry_quality_b =
+        "exact-track-capsule";
+    return finding;
 }
 
 }  // namespace
@@ -217,6 +243,59 @@ int main() {
             high_track, overlapping_low);
     if (!overlap.overlap || overlap.edge_gap_mm != 0.0) {
         return fail("copper overlap was not reported");
+    }
+
+    std::vector<HighLowVoltageFinding> grouped_findings;
+    for (int index = 0; index < 12; ++index) {
+        const double gap = index < 2
+            ? 0.0
+            : 0.10 + index * 0.05;
+        grouped_findings.push_back(safety_finding(
+            "220V", "3V3",
+            "h" + std::to_string(index),
+            "l" + std::to_string(index),
+            gap, index < 2));
+    }
+    grouped_findings.push_back(safety_finding(
+        "220V", "GND", "hg1", "lg1", 0.02));
+    grouped_findings.push_back(safety_finding(
+        "220V", "GND", "hg2", "lg2", 0.03));
+    grouped_findings.push_back(safety_finding(
+        "HV_B", "GND", "hb1", "lb1", 0.50));
+
+    const auto groups =
+        eda_fixer::group_high_low_voltage_findings(
+            grouped_findings, 3);
+    if (groups.size() != 3 ||
+        groups[0].high_net != "220V" ||
+        groups[0].low_net != "3V3" ||
+        groups[0].violation_count != 12 ||
+        groups[0].overlap_count != 2 ||
+        groups[0].worst_findings.size() != 3 ||
+        groups[0].worst_findings[0].measurement
+                .edge_gap_mm != 0.0 ||
+        groups[0].worst_findings[1].measurement
+                .edge_gap_mm >
+            groups[0].worst_findings[2].measurement
+                .edge_gap_mm ||
+        groups[1].high_net != "220V" ||
+        groups[1].low_net != "GND" ||
+        groups[1].violation_count != 2 ||
+        groups[2].high_net != "HV_B" ||
+        groups[2].low_net != "GND") {
+        return fail("network-pair grouping mismatch");
+    }
+
+    const auto groups_without_details =
+        eda_fixer::group_high_low_voltage_findings(
+            grouped_findings, 0);
+    if (groups_without_details.size() != 3 ||
+        !groups_without_details[0].worst_findings.empty() ||
+        !nearly_equal(
+            groups_without_details[0]
+                .worst_measurement.edge_gap_mm,
+            0.0)) {
+        return fail("zero-detail grouping mismatch");
     }
 
     const ClearanceCopperObject high_via =

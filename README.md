@@ -40,7 +40,7 @@ tools execute only policy-approved changes and verify the result.
 | 多轮推进 | 执行后自动检测/规划下一轮，自动动作可连续执行，上限 3 轮 |
 | 工程读取 | 查询元件、属性、引脚和原理图图页 |
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
-| 强电/弱电安全间距 | 可配置强电/弱电网络规则，按铜边计算走线、焊盘和过孔间距；低于阈值时报告 `Refuse` 并禁止打样 |
+| 强电/弱电安全间距 | 可配置强电/弱电网络规则，按铜边计算走线、焊盘和过孔间距；按网络对聚合报告，低于阈值时返回 `Refuse` 并禁止打样 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
@@ -627,7 +627,7 @@ MIT
 - 电源引脚附近的有效去耦电容。
 - 不同网络 Via 铜边间距。
 - Via 与不同网络实际覆铜的间距。
-- 强电与弱电网络的走线、焊盘、过孔铜边二维投影间距；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”。
+- 强电与弱电网络的走线、焊盘、过孔铜边二维投影间距；默认阈值 `2.54mm`，不足时输出 `HIGH_LOW_VOLTAGE_CLEARANCE`，策略固定为 `Refuse`，提示“强电与弱电安全间距不足，禁止打样”；同一强电/弱电网络对合并为一条问题。
 - 强电/弱电网络模式可通过 `rules.json` 配置；光耦、变压器、继电器、Y 电容、连接器等隔离器件可按位号或器件名排除。
 - 铜边几何按对象形状计算：走线为带宽度的线段，过孔为圆，矩形焊盘和长圆（`OVAL`）焊盘按精确形状计算，椭圆（`ELLIPSE`）焊盘使用外接 24 边形保守近似，`NGON` 焊盘按圆假设并降低置信度。
 - 铜到板框边缘距离。
@@ -701,6 +701,8 @@ cp rules.example.json rules.json
 - `clearanceMm` 必须大于 `0` 且不超过 `100`，默认 `2.54`。
 - `excludedDesignatorPatterns` 按焊盘所属元件位号排除；`excludedComponentPatterns` 按器件名称排除。连接器等跨隔离边界器件建议只排除确认属于隔离边界的特定位号，避免掩盖真实违规。
 - v1 覆盖走线、焊盘和过孔，并按全层二维投影计算，证据中 `layerAware=false`、`prototypeAllowed=false`。
+- 底层仍计算全部违规对象对；输出按强电/弱电网络对聚合，每条问题保留最危险间距、`violationCount`、`overlappingPairCount` 和最多 10 个 `worstObjectPairs`，其余对象对数量记录在 `omittedPairCount`，避免真实强电板产生数千条重复问题。
+- 报告中的 `highLowVoltageGroupCount` 和 `highLowVoltageDiagnostics` 表示聚合后的问题数，`highLowVoltageViolatingPairs` 表示底层违规对象对总数，`highLowVoltageOverlappingPairs` 表示其中铜体投影重叠的数量。
 - 覆铜 polygon 暂未纳入强电/弱电间距计算，报告会明确标记 `highLowVoltagePourCheck=skipped`。
 - 该规则计算的是铜边间距/二维电气间隙，不等同于认证级 creepage 或安规认证结论；最终量产前仍需按适用标准人工复核。
 
@@ -727,7 +729,7 @@ ctest --test-dir build --output-on-failure
 
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
-- `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转焊盘/椭圆焊盘距离、隔离器件排除和配置校验；
+- `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、走线/过孔/旋转焊盘/椭圆焊盘距离、隔离器件排除、配置校验，以及按网络对聚合、Top-N 截断和告警排序；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；
