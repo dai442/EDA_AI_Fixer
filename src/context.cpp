@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "eda_api.hpp"
+#include "eda_cli.hpp"
 #include "json.hpp"
 
 namespace {
@@ -17,8 +18,7 @@ namespace {
 using json = nlohmann::json;
 
 struct Arguments {
-    std::string cli =
-        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string cli = eda_fixer::default_eda_cli();
     std::string project;
     std::string schematic;
     std::string page;
@@ -140,10 +140,6 @@ std::string string_field(const json& object, const char* key,
 
 int main(int argc, char** argv) {
     Arguments args;
-
-    if (const char* cli = std::getenv("EDA_CLI")) {
-        args.cli = cli;
-    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];

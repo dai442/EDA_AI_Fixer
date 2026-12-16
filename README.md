@@ -119,7 +119,7 @@ build/snapshot
 
 ```bash
 # 可选：自定义嘉立创 EDA CLI 路径
-export EDA_CLI='/mnt/d/Users/<user>/AppData/Local/Programs/lceda-pro/lceda-pro.exe'
+export EDA_CLI='/mnt/c/Users/<user>/AppData/Local/Programs/lceda-pro/lceda-pro.exe'
 
 # 可选：子进程超时秒数，默认 900，可配置范围为 1..86400
 export EDA_FIXER_SUBPROCESS_TIMEOUT_SECONDS=900
@@ -133,6 +133,11 @@ export EDA_FIXER_CANCEL_GRACE_SECONDS=300
 # 仅 Function Calling 示例需要，不要把密钥写入源码或提交仓库
 export DEEPSEEK_API_KEY='<your-key>'
 ```
+
+未设置 `EDA_CLI` 时，所有 C++ 程序使用同一解析逻辑：依次检查 `PATH` 中的
+`lceda-pro`/`easyeda-pro`、`LOCALAPPDATA`、WSL 下常见的 Windows 安装目录，
+最后回退到 `lceda-pro` 命令名。源码和构建配置中不包含个人用户名或固定
+Windows 盘符路径。
 
 该超时用于 EDA CLI 调用、检测、快照、审批和事务执行等确定性子进程，非法
 值会回退到默认值。Web 默认请求超时会晚于内层子进程超时触发，取消后先发送
@@ -836,6 +841,8 @@ ctest --test-dir build --output-on-failure
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
 - `main_pipeline_contract`：验证主流程复用多 PCB 检测、项目位号汇总和统一可配置子进程超时；
 - `safe_run_rollback`：验证动作失败、DRC 回归和 SIGTERM 中断时都能终止子进程并恢复快照；
+- `safety_chain_contract`：验证默认构建不包含旧写入原型，且 `propose`、`set_value`、`rename_designator` 拒绝直接写入；
+- `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；

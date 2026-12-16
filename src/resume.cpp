@@ -12,6 +12,7 @@
 
 #include <sys/wait.h>
 
+#include "eda_cli.hpp"
 #include "json.hpp"
 #include "process_timeout.hpp"
 
@@ -21,8 +22,7 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 struct Arguments {
-    std::string cli =
-        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string cli = eda_fixer::default_eda_cli();
     std::string runs_root = "runs";
     std::string run_id;
     std::string run_dir;
@@ -212,10 +212,6 @@ bool plan_has_executable_actions(const json& plan) {
 
 int main(int argc, char** argv) {
     Arguments args;
-
-    if (const char* cli = std::getenv("EDA_CLI")) {
-        args.cli = cli;
-    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];

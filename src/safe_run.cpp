@@ -21,8 +21,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "json.hpp"
 #include "drc_fingerprint.hpp"
+#include "eda_cli.hpp"
+#include "json.hpp"
 #include "process_timeout.hpp"
 
 namespace {
@@ -41,8 +42,7 @@ bool interruption_requested() {
 }
 
 struct Arguments {
-    std::string cli =
-        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string cli = eda_fixer::default_eda_cli();
     std::string session;
     std::string project_id;
     std::string schematic;
@@ -675,10 +675,6 @@ int recover(const Arguments& args, const json& failure) {
 
 int main(int argc, char** argv) {
     Arguments args;
-
-    if (const char* cli = std::getenv("EDA_CLI")) {
-        args.cli = cli;
-    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];

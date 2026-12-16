@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "json.hpp"
+#include "eda_cli.hpp"
 #include "policy.hpp"
 #include "process_timeout.hpp"
 
@@ -29,8 +30,7 @@ using json = nlohmann::json;
 constexpr const char* kSnapshotManifest = ".eda_fixer_snapshot.json";
 
 struct Arguments {
-    std::string cli =
-        "/mnt/d/Users/23012/AppData/Local/Programs/lceda-pro/lceda-pro.exe";
+    std::string cli = eda_fixer::default_eda_cli();
     std::string project;
     std::string schematic;
     std::string page;
@@ -1825,10 +1825,6 @@ int resume_run(const Arguments& args) {
 
 int main(int argc, char** argv) {
     Arguments args;
-
-    if (const char* cli = std::getenv("EDA_CLI")) {
-        args.cli = cli;
-    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];

@@ -385,3 +385,16 @@ add_test(
           $<TARGET_FILE:set_value>
           $<TARGET_FILE:rename_designator>
 )
+
+add_executable(test_eda_cli tests/test_eda_cli.cpp)
+target_include_directories(
+  test_eda_cli
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_test(
+  NAME eda_cli_resolution
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eda_cli_resolution.py
+          $<TARGET_FILE:test_eda_cli>
+)
