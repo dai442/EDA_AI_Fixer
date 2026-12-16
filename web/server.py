@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 from http.cookies import SimpleCookie
 import html as html_lib
 import ipaddress
@@ -37,13 +38,11 @@ PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
 VISUAL_CAPTURE_BIN = REPO_ROOT / "build" / "visual_capture"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
-STUDIO_EVIDENCE_DIR = (
-    REPO_ROOT / "build" / "safety-reference-report"
-)
 STUDIO_EVIDENCE_MODES = (
     ("projected", "跨层投影检查"),
     ("same-layer", "同层间距检查"),
 )
+STUDIO_EVIDENCE_MODE_LABELS = dict(STUDIO_EVIDENCE_MODES)
 MAX_STUDIO_EVIDENCE_BYTES = 5 * 1024 * 1024
 AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
 AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
@@ -989,39 +988,68 @@ def run_visual_review(payload, runs_root):
             issue_path.unlink(missing_ok=True)
 
 
-def load_studio_evidence(directory=None):
-    evidence_dir = Path(
-        directory if directory is not None else STUDIO_EVIDENCE_DIR
-    ).resolve()
-    report_path = evidence_dir / "safety-reference-report.json"
-    report = {}
-    report_size = 0
+def studio_project_key(project):
+    text = normalize_project_path(project)
+    path = Path(text).expanduser()
     try:
-        if report_path.is_file():
-            report_size = report_path.stat().st_size
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        resolved = path
+    fingerprint = str(resolved)
+    try:
+        info = resolved.stat()
+        fingerprint += f"|{info.st_size}|{info.st_mtime_ns}"
     except OSError:
-        report_size = 0
-    if 0 < report_size <= 8 * 1024 * 1024:
-        try:
-            loaded = json.loads(
-                report_path.read_text(encoding="utf-8")
-            )
-            if isinstance(loaded, dict):
-                report = loaded
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            report = {}
+        pass
+    return hashlib.sha256(
+        fingerprint.encode("utf-8")
+    ).hexdigest()[:24]
 
-    visual = report.get("visualEvidence")
-    visual_items = (
-        visual.get("items")
-        if isinstance(visual, dict)
-        else {}
-    )
-    if not isinstance(visual_items, dict):
-        visual_items = {}
 
+def studio_evidence_directory(project, runs_root):
+    root = resolve_runs_root(runs_root)
+    return root / "studio-evidence" / studio_project_key(project)
+
+
+def empty_studio_evidence():
+    return {
+        "ok": True,
+        "available": False,
+        "source": "studio-capture",
+        "generatedAtUnix": None,
+        "project": {},
+        "items": [],
+    }
+
+
+def read_studio_evidence_directory(evidence_dir, project_key):
+    evidence_dir = Path(evidence_dir).resolve()
+    manifest_path = evidence_dir / "manifest.json"
+    try:
+        if not manifest_path.is_file():
+            return empty_studio_evidence()
+        if manifest_path.stat().st_size > 512 * 1024:
+            return empty_studio_evidence()
+        manifest = json.loads(
+            manifest_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return empty_studio_evidence()
+    if not isinstance(manifest, dict):
+        return empty_studio_evidence()
+    if str(manifest.get("projectKey") or "") != project_key:
+        return empty_studio_evidence()
+
+    entries = manifest.get("items")
+    if not isinstance(entries, list):
+        entries = []
     items = []
-    for mode, label in STUDIO_EVIDENCE_MODES:
+    for metadata in entries:
+        if not isinstance(metadata, dict):
+            continue
+        mode = str(metadata.get("layerMode") or "").strip()
+        if mode not in STUDIO_EVIDENCE_MODE_LABELS:
+            continue
         filename = f"safety-evidence-{mode}.png"
         candidate = (evidence_dir / filename).resolve()
         if candidate.parent != evidence_dir or not candidate.is_file():
@@ -1038,15 +1066,12 @@ def load_studio_evidence(directory=None):
             continue
         if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
             continue
-        metadata = visual_items.get(mode)
-        if not isinstance(metadata, dict):
-            metadata = {}
         gap = metadata.get("copperEdgeGapMm")
         required = metadata.get("requiredClearanceMm")
         overlap = metadata.get("copperOverlap")
         items.append({
             "id": mode,
-            "label": label,
+            "label": STUDIO_EVIDENCE_MODE_LABELS[mode],
             "layerMode": mode,
             "imageFile": filename,
             "imageDataUrl": (
@@ -1076,18 +1101,18 @@ def load_studio_evidence(directory=None):
             ),
         })
 
-    project = report.get("project")
+    project = manifest.get("project")
     safe_project = {}
     if isinstance(project, dict):
         for key in ("kind", "schematicName", "pageName"):
             value = project.get(key)
             if isinstance(value, str) and value:
                 safe_project[key] = value
-    generated = report.get("generatedAtUnix")
+    generated = manifest.get("generatedAtUnix")
     return {
         "ok": True,
         "available": bool(items),
-        "source": "safety-reference-report",
+        "source": "studio-capture",
         "generatedAtUnix": (
             generated
             if isinstance(generated, (int, float))
@@ -1096,6 +1121,192 @@ def load_studio_evidence(directory=None):
         "project": safe_project,
         "items": items,
     }
+
+
+def load_studio_evidence(project, runs_root="runs"):
+    normalized = normalize_project_path(project)
+    if not normalized:
+        raise ValueError("project is required for Studio evidence")
+    key = studio_project_key(normalized)
+    directory = resolve_runs_root(runs_root) / "studio-evidence" / key
+    return read_studio_evidence_directory(directory, key)
+
+
+def capture_studio_evidence(payload, runs_root):
+    project = normalize_project_path(payload.get("project", ""))
+    if not project:
+        raise ValueError("project is required for visual evidence")
+    issue = payload.get("issue")
+    if (
+        not isinstance(issue, dict)
+        or issue.get("code") != "HIGH_LOW_VOLTAGE_CLEARANCE"
+    ):
+        raise ValueError(
+            "HIGH_LOW_VOLTAGE_CLEARANCE issue is required for visual evidence"
+        )
+    evidence = issue.get("evidence")
+    if (
+        not isinstance(evidence, dict)
+        or not isinstance(evidence.get("highVoltageObject"), dict)
+        or not isinstance(evidence.get("lowVoltageObject"), dict)
+    ):
+        raise ValueError("safety evidence geometry is missing")
+    mode = str(evidence.get("layerMode") or "").strip()
+    if mode not in STUDIO_EVIDENCE_MODE_LABELS:
+        raise ValueError("unsupported safety layer mode")
+    if not CONTEXT_BIN.is_file():
+        raise RuntimeError("context binary is missing")
+    if not VISUAL_CAPTURE_BIN.is_file():
+        raise RuntimeError("visual_capture binary is missing")
+
+    schematic = str(payload.get("schematic", "")).strip()
+    page = str(payload.get("page", "")).strip()
+    context_command = [
+        str(CONTEXT_BIN),
+        "--project",
+        project,
+    ]
+    if schematic:
+        context_command.extend(["--schematic", schematic])
+    if page:
+        context_command.extend(["--page", page])
+    context_result = run_binary(
+        context_command,
+        timeout=web_command_timeout_seconds(),
+    )
+    context_data = context_result.get("data")
+    if (
+        not context_result.get("ok")
+        or not isinstance(context_data, dict)
+    ):
+        detail = (
+            context_result.get("stderr")
+            or context_result.get("stdout")
+            or "EDA context failed"
+        )
+        raise RuntimeError(
+            "failed to read EDA context for visual evidence: "
+            + str(detail)[:500]
+        )
+
+    key = studio_project_key(project)
+    evidence_dir = (
+        resolve_runs_root(runs_root) / "studio-evidence" / key
+    )
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    final_path = evidence_dir / f"safety-evidence-{mode}.png"
+    capture_path = evidence_dir / f".capture-{uuid.uuid4().hex}.png"
+    manifest_path = evidence_dir / "manifest.json"
+    manifest_tmp = evidence_dir / f".manifest-{uuid.uuid4().hex}.json"
+    issue_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-studio-evidence-issue.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            json.dump(issue, handle, ensure_ascii=False)
+            issue_path = Path(handle.name)
+        capture_command = [
+            str(VISUAL_CAPTURE_BIN),
+            "--session",
+            str(context_data.get("sessionId", "")),
+            "--project-id",
+            str(context_data.get("projectId", "")),
+            "--schematic",
+            str(context_data.get("schematicName", "")),
+            "--page",
+            str(context_data.get("pageName", "")),
+            "--issue-file",
+            str(issue_path),
+            "--output",
+            str(capture_path),
+        ]
+        pcb_name = str(
+            payload.get("pcbName")
+            or issue.get("pcbName")
+            or ""
+        ).strip()
+        if pcb_name:
+            capture_command.extend(["--pcb-name", pcb_name])
+        capture_result = run_binary(
+            capture_command,
+            timeout=min(300, max(60, web_command_timeout_seconds())),
+        )
+        if (
+            not capture_result.get("ok")
+            or not capture_path.is_file()
+        ):
+            detail = (
+                capture_result.get("stderr")
+                or capture_result.get("stdout")
+                or "visual capture failed"
+            )
+            raise RuntimeError(str(detail)[:700])
+        image_bytes = capture_path.read_bytes()
+        if (
+            len(image_bytes) > MAX_STUDIO_EVIDENCE_BYTES
+            or not image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        ):
+            raise RuntimeError("visual capture returned an invalid PNG")
+        os.replace(capture_path, final_path)
+
+        overlap = evidence.get("copperOverlap")
+        gap = evidence.get("copperEdgeGapMm")
+        required = evidence.get("requiredClearanceMm")
+        manifest = {
+            "schemaVersion": 1,
+            "projectKey": key,
+            "generatedAtUnix": int(time.time()),
+            "project": {
+                "kind": Path(project).suffix.lstrip(".").lower(),
+                "schematicName": str(
+                    context_data.get("schematicName")
+                    or schematic
+                    or ""
+                ),
+                "pageName": str(
+                    context_data.get("pageName")
+                    or page
+                    or ""
+                ),
+            },
+            "items": [{
+                "layerMode": mode,
+                "pcbName": pcb_name,
+                "highVoltageNet": str(
+                    evidence.get("highVoltageNet") or ""
+                ),
+                "lowVoltageNet": str(
+                    evidence.get("lowVoltageNet") or ""
+                ),
+                "copperEdgeGapMm": (
+                    float(gap)
+                    if isinstance(gap, (int, float))
+                    else None
+                ),
+                "requiredClearanceMm": (
+                    float(required)
+                    if isinstance(required, (int, float))
+                    else None
+                ),
+                "copperOverlap": (
+                    overlap if isinstance(overlap, bool) else None
+                ),
+            }],
+        }
+        manifest_tmp.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(manifest_tmp, manifest_path)
+        return read_studio_evidence_directory(evidence_dir, key)
+    finally:
+        if issue_path is not None:
+            issue_path.unlink(missing_ok=True)
+        capture_path.unlink(missing_ok=True)
+        manifest_tmp.unlink(missing_ok=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1336,10 +1547,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.require_auth() or not self.require_csrf():
                     return
 
-            if parsed.path == "/api/studio-evidence":
-                self.send_json(load_studio_evidence())
-                return
-
             if parsed.path == "/api/status":
                 args = ["--status"]
                 run_id = query.get("runId", [""])[0]
@@ -1406,6 +1613,21 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
             self.server.operation_lock.acquire()  # type: ignore[attr-defined]
             lock_acquired = True
+
+            if parsed.path == "/api/studio-evidence":
+                project = normalize_project_path(
+                    payload.get("project", "")
+                )
+                self.send_json(
+                    load_studio_evidence(project, self.runs_root)
+                )
+                return
+
+            if parsed.path == "/api/studio-evidence/capture":
+                self.send_json(
+                    capture_studio_evidence(payload, self.runs_root)
+                )
+                return
 
             if parsed.path == "/api/models":
                 self.send_json(

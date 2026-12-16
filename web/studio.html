@@ -374,10 +374,29 @@
     .evidence-item strong { display: block; margin-top: 5px; font-size: 13px; word-break: break-word; }
     .evidence-section { padding: 22px 24px; }
     .evidence-summary { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .evidence-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .evidence-empty {
+      color: var(--muted);
+      border: 1px dashed var(--line);
+      border-radius: 12px;
+      padding: 16px 18px;
+      background: rgba(7, 17, 31, 0.46);
+      line-height: 1.7;
+    }
     .evidence-gallery {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
+    }
+    .evidence-gallery.single {
+      grid-template-columns: minmax(0, 640px);
+      justify-content: center;
     }
     .evidence-card {
       background: rgba(7, 17, 31, 0.62);
@@ -629,17 +648,6 @@
 
     <section id="errorBox" class="error-box hidden"></section>
 
-    <section id="evidenceSection" class="panel evidence-section hidden">
-      <div class="section-title">
-        <div>
-          <h3>真实安全证据截图</h3>
-          <div id="evidenceMeta" class="evidence-summary"></div>
-        </div>
-        <span class="pill ok">EDA 原图 · 确定性标注</span>
-      </div>
-      <div id="evidenceGallery" class="evidence-gallery"></div>
-    </section>
-
     <section id="results" class="results hidden">
       <div id="dangerBanner" class="danger-banner"></div>
       <div id="stats" class="stats"></div>
@@ -659,6 +667,26 @@
           <div id="projectMetrics" class="metric-list"></div>
         </article>
       </div>
+      <section id="evidenceSection" class="panel evidence-section">
+        <div class="section-title">
+          <div>
+            <h3>当前工程安全证据</h3>
+            <div id="evidenceMeta" class="evidence-summary">
+              证据图与当前工程绑定，不会显示其他工程的图片。
+            </div>
+          </div>
+          <div class="evidence-actions">
+            <span id="evidenceState" class="pill">未生成</span>
+            <button id="generateEvidenceButton" class="primary" type="button" disabled>
+              生成安全证据图
+            </button>
+          </div>
+        </div>
+        <div id="evidenceEmpty" class="evidence-empty">
+          检测完成后，可点击“生成安全证据图”，为当前工程生成真实 EDA 标注截图。
+        </div>
+        <div id="evidenceGallery" class="evidence-gallery hidden"></div>
+      </section>
       <div id="boardTabs" class="board-tabs"></div>
       <div class="workbench">
         <section>
@@ -690,8 +718,12 @@
     const state = {
       busy: false,
       detection: null,
+      detectionSerial: 0,
       evidence: [],
+      evidenceBusy: false,
       groups: [],
+      primarySafetyIssue: null,
+      projectContext: null,
       selectedBoardIndex: null,
       selectedGroupIndex: -1,
       selectedIssue: null,
@@ -920,6 +952,15 @@
         showError("请先选择工程路径，或把工程拖入页面。");
         return;
       }
+      const projectContext = {
+        serial: ++state.detectionSerial,
+        project,
+        schematic: $("schematic").value.trim(),
+        page: $("page").value.trim(),
+      };
+      state.projectContext = projectContext;
+      state.evidence = [];
+      state.evidenceBusy = false;
       state.busy = true;
       $("detectButton").disabled = true;
       $("errorBox").classList.add("hidden");
@@ -948,9 +989,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            project,
-            schematic: $("schematic").value.trim(),
-            page: $("page").value.trim(),
+            ...projectContext,
             skipDrc: false,
           }),
         });
@@ -966,9 +1005,14 @@
         state.selectedBoardIndex = null;
         state.selectedGroupIndex = -1;
         state.selectedIssue = null;
+        state.primarySafetyIssue = selectPrimarySafetyIssue(
+          Array.isArray(detection.issues) ? detection.issues : []
+        );
         renderDetection();
         $("progress").classList.add("hidden");
         $("results").classList.remove("hidden");
+        prepareEvidenceState();
+        loadProjectEvidence(project, projectContext.serial);
       } catch (error) {
         $("progress").classList.add("hidden");
         showError(localizedError(error.message || error));
@@ -1561,9 +1605,54 @@
       }
     }
 
+    function selectPrimarySafetyIssue(issues) {
+      const candidates = [];
+      for (const issue of issues) {
+        if (issue?.code !== "HIGH_LOW_VOLTAGE_CLEARANCE") continue;
+        const evidence = issue.evidence || {};
+        if (
+          !evidence.highVoltageObject
+          || !evidence.lowVoltageObject
+        ) {
+          continue;
+        }
+        const gap = Number(evidence.copperEdgeGapMm);
+        candidates.push({
+          gap: Number.isFinite(gap) ? gap : Number.POSITIVE_INFINITY,
+          overlapRank: evidence.copperOverlap === true ? 0 : 1,
+          issue,
+        });
+      }
+      candidates.sort((a, b) => (
+        a.gap - b.gap
+        || a.overlapRank - b.overlapRank
+      ));
+      return candidates.length ? candidates[0].issue : null;
+    }
+
+    function setEvidenceButton(text, disabled) {
+      const button = $("generateEvidenceButton");
+      button.textContent = text;
+      button.disabled = disabled;
+    }
+
+    function prepareEvidenceState() {
+      state.evidence = [];
+      $("evidenceGallery").classList.add("hidden");
+      $("evidenceGallery").classList.remove("single");
+      $("evidenceEmpty").classList.remove("hidden");
+      $("evidenceEmpty").textContent =
+        "正在检查当前工程是否已有安全证据图...";
+      $("evidenceMeta").textContent =
+        "证据图与当前工程绑定，不会显示其他工程的图片。";
+      $("evidenceState").className = "pill";
+      $("evidenceState").textContent = "检查中";
+      setEvidenceButton("生成安全证据图", true);
+    }
+
     function renderEvidenceGallery(payload) {
       const project = payload?.project || {};
-      const meta = ["来自最近一次安全基准运行"];
+      const meta = ["当前工程专享"];
       if (project.schematicName) {
         meta.unshift(`原理图 ${project.schematicName}`);
       }
@@ -1576,6 +1665,10 @@
         }
       }
       $("evidenceMeta").textContent = meta.join(" · ");
+      $("evidenceGallery").classList.toggle(
+        "single",
+        state.evidence.length === 1
+      );
       $("evidenceGallery").innerHTML = state.evidence.map((item) => {
         const overlap = item.copperOverlap === true;
         const status = overlap ? "铜体重叠 · 禁止打样" : "间距不足";
@@ -1586,7 +1679,7 @@
             <div class="section-title" style="margin-bottom:0">
               <div>
                 <h3>${escapeHtml(item.label)}</h3>
-                <div class="evidence-summary">${escapeHtml(item.pcbName || "安全基准区域")}</div>
+                <div class="evidence-summary">${escapeHtml(item.pcbName || "当前工程")}</div>
               </div>
               <span class="tag ${tagClass}">${escapeHtml(status)}</span>
             </div>
@@ -1615,25 +1708,128 @@
       }
     }
 
-    async function loadEvidenceGallery() {
-      try {
-        const payload = await request("/api/studio-evidence");
-        const items = Array.isArray(payload?.items) ? payload.items : [];
-        state.evidence = items;
-        if (!payload?.available || !items.length) {
-          $("evidenceSection").classList.add("hidden");
-          return;
-        }
+    function renderProjectEvidence(payload) {
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      state.evidence = items;
+      const hasSafetyIssue = Boolean(state.primarySafetyIssue);
+      if (items.length) {
         renderEvidenceGallery(payload);
-        $("evidenceSection").classList.remove("hidden");
+        $("evidenceGallery").classList.remove("hidden");
+        $("evidenceEmpty").classList.add("hidden");
+        $("evidenceState").className = "pill ok";
+        $("evidenceState").textContent = "已生成";
+        setEvidenceButton("重新生成安全证据图", !hasSafetyIssue);
         if (
           state.selectedGroupIndex >= 0
           && state.groups[state.selectedGroupIndex]
         ) {
           selectGroup(state.selectedGroupIndex);
         }
+        return;
+      }
+
+      $("evidenceGallery").classList.add("hidden");
+      $("evidenceEmpty").classList.remove("hidden");
+      $("evidenceState").className = "pill";
+      $("evidenceState").textContent = "未生成";
+      $("evidenceMeta").textContent =
+        "证据图与当前工程绑定，不会显示其他工程的图片。";
+      if (hasSafetyIssue) {
+        $("evidenceEmpty").textContent =
+          "当前工程尚未生成安全证据图。点击“生成安全证据图”后，将为当前工程最危险的强电/弱电间距问题生成真实 EDA 标注截图。";
+        setEvidenceButton("生成安全证据图", false);
+      } else {
+        $("evidenceEmpty").textContent =
+          "当前工程未检测到强电/弱电安全间距问题，不需要生成安全证据图。";
+        setEvidenceButton("无需生成", true);
+      }
+    }
+
+    async function loadProjectEvidence(project, serial) {
+      try {
+        const payload = await request("/api/studio-evidence", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project }),
+        });
+        if (
+          state.projectContext?.project !== project
+          || state.projectContext?.serial !== serial
+        ) {
+          return;
+        }
+        renderProjectEvidence(payload);
       } catch (error) {
-        $("evidenceSection").classList.add("hidden");
+        if (
+          state.projectContext?.project !== project
+          || state.projectContext?.serial !== serial
+        ) {
+          return;
+        }
+        renderProjectEvidence({available: false, items: []});
+      }
+    }
+
+    async function generateEvidenceImage() {
+      if (state.evidenceBusy || !state.primarySafetyIssue) return;
+      const context = state.projectContext;
+      if (!context) return;
+      const issue = state.primarySafetyIssue;
+      const pcbName = issue.pcbName
+        || state.detection?.pcb?.pcbName
+        || "";
+      state.evidenceBusy = true;
+      $("evidenceState").className = "pill";
+      $("evidenceState").textContent = "生成中";
+      setEvidenceButton("正在生成安全证据图...", true);
+      if (!state.evidence.length) {
+        $("evidenceEmpty").classList.remove("hidden");
+        $("evidenceEmpty").textContent =
+          "正在打开 EDA 并生成当前工程的安全证据图，通常需要几十秒，请保持页面打开。";
+      }
+
+      let succeeded = false;
+      try {
+        const payload = await request("/api/studio-evidence/capture", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...context,
+            issue,
+            pcbName,
+          }),
+        });
+        if (state.projectContext?.serial !== context.serial) return;
+        succeeded = Boolean(
+          payload?.available
+          && Array.isArray(payload.items)
+          && payload.items.length
+        );
+        renderProjectEvidence(payload);
+      } catch (error) {
+        if (state.projectContext?.serial !== context.serial) return;
+        const message = localizedError(error.message || error);
+        $("evidenceState").className = "pill";
+        $("evidenceState").textContent = "生成失败";
+        if (!state.evidence.length) {
+          $("evidenceEmpty").classList.remove("hidden");
+          $("evidenceEmpty").textContent = `生成失败：${message}`;
+        } else {
+          $("evidenceMeta").textContent =
+            `重新生成失败：${message} · 仍显示当前工程上一次生成的证据图。`;
+        }
+      } finally {
+        if (state.projectContext?.serial === context.serial) {
+          state.evidenceBusy = false;
+          const hasSafetyIssue = Boolean(state.primarySafetyIssue);
+          if (succeeded && state.evidence.length) {
+            setEvidenceButton("重新生成安全证据图", !hasSafetyIssue);
+          } else if (hasSafetyIssue) {
+            setEvidenceButton("重试生成", false);
+          } else {
+            setEvidenceButton("无需生成", true);
+          }
+        }
       }
     }
 
@@ -1655,7 +1851,10 @@
       $("lightboxImage").removeAttribute("src");
     }
 
-    loadEvidenceGallery();
+    $("generateEvidenceButton").addEventListener(
+      "click",
+      generateEvidenceImage
+    );
     $("lightboxClose").addEventListener("click", closeLightbox);
     $("lightbox").addEventListener("click", (event) => {
       if (event.target === $("lightbox")) closeLightbox();

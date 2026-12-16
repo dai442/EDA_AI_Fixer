@@ -150,17 +150,42 @@ def test_loopback_security():
         )
         assert status == 403
 
-        status, _, _ = request(port, "GET", "/api/studio-evidence")
+        status, _, _ = request(
+            port,
+            "POST",
+            "/api/studio-evidence",
+            headers={"Content-Type": "application/json"},
+            body=json_body({"project": temp.name}),
+        )
         assert status == 403
 
         status, _, body = request(
             port,
-            "GET",
+            "POST",
             "/api/studio-evidence",
-            headers=csrf_headers,
+            headers={
+                **csrf_headers,
+                "Content-Type": "application/json",
+            },
+            body=json_body({"project": temp.name}),
         )
         assert status == 200
-        assert json.loads(body)["ok"] is True
+        studio_evidence = json.loads(body)
+        assert studio_evidence["ok"] is True
+        assert studio_evidence["available"] is False
+
+        status, _, body = request(
+            port,
+            "POST",
+            "/api/studio-evidence/capture",
+            headers={
+                **csrf_headers,
+                "Content-Type": "application/json",
+            },
+            body=json_body({"project": temp.name}),
+        )
+        assert status == 400
+        assert b"HIGH_LOW_VOLTAGE_CLEARANCE" in body
 
         status, _, _ = request(
             port,

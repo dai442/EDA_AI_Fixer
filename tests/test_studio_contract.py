@@ -33,7 +33,13 @@ for marker in (
     "不调用云端模型",
     "issueBoardName(issue, boards)",
     'request("/api/studio-evidence"',
-    "真实安全证据截图",
+    'request("/api/studio-evidence/capture"',
+    "当前工程安全证据",
+    "生成安全证据图",
+    "generateEvidenceButton",
+    "selectPrimarySafetyIssue",
+    "loadProjectEvidence",
+    "generateEvidenceImage",
     "真实安全证据图",
     "imageDataUrl",
     "openLightbox",
@@ -50,6 +56,13 @@ for marker in (
 
 assert STUDIO.count('request("/api/detect"') == 1
 assert STUDIO.count('request("/api/studio-evidence"') == 1
+assert STUDIO.count('request("/api/studio-evidence/capture"') == 1
+assert "loadEvidenceGallery()" not in STUDIO
+assert (
+    STUDIO.index('id="results"')
+    < STUDIO.index('id="evidenceSection"')
+    < STUDIO.index('id="boardTabs"')
+), "evidence controls must stay inside detection results"
 
 for forbidden in (
     "/api/apply",
@@ -73,7 +86,10 @@ assert (
     'parsed.path in {"/", "/studio", "/studio/"}' in SERVER
 ), "Studio route is missing"
 assert 'parsed.path == "/api/studio-evidence"' in SERVER
+assert 'parsed.path == "/api/studio-evidence/capture"' in SERVER
 assert "def load_studio_evidence(" in SERVER
+assert "def capture_studio_evidence(" in SERVER
+assert "def studio_project_key(" in SERVER
 assert '"studio.html"' in SERVER
 assert 'href="/studio"' in INDEX
 assert "Studio 可视化体检" in INDEX
@@ -95,32 +111,39 @@ PNG_BYTES = base64.b64decode(
     "AAAADUlEQVR42mNk+M/wHwAF/gL+Xc8WAAAAAElFTkSuQmCC"
 )
 with tempfile.TemporaryDirectory() as temp_dir:
-    directory = Path(temp_dir)
-    (directory / "safety-evidence-projected.png").write_bytes(PNG_BYTES)
-    (directory / "safety-reference-report.json").write_text(
+    root = Path(temp_dir)
+    project_a = root / "board-a.epro2"
+    project_b = root / "board-b.epro2"
+    project_a.write_bytes(b"board-a")
+    project_b.write_bytes(b"board-b")
+    runs_root = root / "runs"
+
+    key_a = MODULE.studio_project_key(project_a)
+    evidence_dir = runs_root / "studio-evidence" / key_a
+    evidence_dir.mkdir(parents=True)
+    (evidence_dir / "safety-evidence-projected.png").write_bytes(PNG_BYTES)
+    (evidence_dir / "manifest.json").write_text(
         json.dumps({
+            "schemaVersion": 1,
+            "projectKey": key_a,
             "generatedAtUnix": 1797412305,
             "project": {
-                "sourcePath": "/private/hidden.epro2",
                 "kind": "epro2",
                 "schematicName": "测试原理图",
             },
-            "visualEvidence": {
-                "items": {
-                    "projected": {
-                        "pcbName": "测试板",
-                        "highVoltageNet": "强电网络",
-                        "lowVoltageNet": "弱电网络",
-                        "copperEdgeGapMm": 0.0,
-                        "requiredClearanceMm": 2.54,
-                        "copperOverlap": True,
-                    },
-                },
-            },
+            "items": [{
+                "layerMode": "projected",
+                "pcbName": "测试板",
+                "highVoltageNet": "强电网络",
+                "lowVoltageNet": "弱电网络",
+                "copperEdgeGapMm": 0.0,
+                "requiredClearanceMm": 2.54,
+                "copperOverlap": True,
+            }],
         }, ensure_ascii=False),
         encoding="utf-8",
     )
-    result = MODULE.load_studio_evidence(directory)
+    result = MODULE.load_studio_evidence(str(project_a), str(runs_root))
     assert result["ok"] is True
     assert result["available"] is True
     assert len(result["items"]) == 1
@@ -132,5 +155,83 @@ with tempfile.TemporaryDirectory() as temp_dir:
         "kind": "epro2",
         "schematicName": "测试原理图",
     }
+
+    other = MODULE.load_studio_evidence(str(project_b), str(runs_root))
+    assert other["available"] is False
+    assert other["items"] == []
+
+    context_bin = root / "fake-context"
+    visual_bin = root / "fake-visual-capture"
+    context_bin.write_bytes(b"fake")
+    visual_bin.write_bytes(b"fake")
+    original_context = MODULE.CONTEXT_BIN
+    original_visual = MODULE.VISUAL_CAPTURE_BIN
+    original_run_binary = MODULE.run_binary
+
+    def fake_run_binary(command, timeout=300):
+        if "--session" not in command:
+            return {
+                "ok": True,
+                "data": {
+                    "sessionId": "session-1",
+                    "projectId": "project-1",
+                    "schematicName": "Schematic1",
+                    "pageName": "P1",
+                },
+            }
+        output = Path(command[command.index("--output") + 1])
+        output.write_bytes(PNG_BYTES)
+        return {
+            "ok": True,
+            "data": {
+                "annotationMode": "safety-copper-pair",
+                "annotation": {"layerMode": "same-layer"},
+            },
+        }
+
+    MODULE.CONTEXT_BIN = context_bin
+    MODULE.VISUAL_CAPTURE_BIN = visual_bin
+    MODULE.run_binary = fake_run_binary
+    try:
+        captured = MODULE.capture_studio_evidence({
+            "project": str(project_b),
+            "schematic": "Schematic1",
+            "page": "P1",
+            "pcbName": "控制板",
+            "issue": {
+                "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
+                "evidence": {
+                    "layerMode": "same-layer",
+                    "highVoltageObject": {"kind": "track"},
+                    "lowVoltageObject": {"kind": "pour"},
+                    "highVoltageNet": "HV",
+                    "lowVoltageNet": "GND",
+                    "copperEdgeGapMm": 1.0,
+                    "requiredClearanceMm": 2.54,
+                    "copperOverlap": False,
+                },
+            },
+        }, str(runs_root))
+        assert captured["available"] is True
+        assert len(captured["items"]) == 1
+        assert captured["items"][0]["label"] == "同层间距检查"
+        assert captured["items"][0]["imageDataUrl"].startswith(
+            "data:image/png;base64,"
+        )
+        assert captured["project"]["schematicName"] == "Schematic1"
+
+        reloaded = MODULE.load_studio_evidence(
+            str(project_b),
+            str(runs_root),
+        )
+        assert reloaded["available"] is True
+        assert MODULE.load_studio_evidence(
+            str(project_a),
+            str(runs_root),
+        )["items"][0]["label"] == "跨层投影检查"
+    finally:
+        MODULE.CONTEXT_BIN = original_context
+        MODULE.VISUAL_CAPTURE_BIN = original_visual
+        MODULE.run_binary = original_run_binary
 
 print("Studio contract tests passed")

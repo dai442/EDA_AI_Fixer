@@ -227,11 +227,16 @@ http://localhost:8787/studio
 也不会创建修复快照。
 
 Studio 会把同类问题折叠为一张问题类型卡片，在右侧切换该类问题涉及的板卡、
-位号或网络，避免数十条重复卡片铺满页面。已生成的
-`safety-evidence-projected.png` 和 `safety-evidence-same-layer.png` 会通过只读
-接口 `/api/studio-evidence` 接入页面和问题详情，支持点击查看大图；接口只从
-`build/safety-reference-report` 固定目录读取白名单 PNG，不暴露工程源路径，
-也不会因为展示截图而调用视觉模型。
+位号或网络，避免数十条重复卡片铺满页面。
+
+安全证据区不再在首页预加载固定截图，而是位于检测结果中。检测完成后，Studio
+通过 `/api/studio-evidence` 只查询当前工程是否已有证据；没有证据时显示
+“生成安全证据图”按钮。点击后 `/api/studio-evidence/capture` 会使用当前工程
+最危险的强电/弱电间距问题打开 EDA，调用 `visual_capture` 生成真实标注 PNG，
+不调用视觉决策模型。PNG 与工程路径和文件状态绑定的哈希目录保存于
+`runs/studio-evidence/`，因此换工程后不会显示其他工程的旧图，切回原工程时
+可以恢复该工程已有证据。生成的图片会同时显示在证据区和问题详情中，支持点击
+查看大图，接口不暴露工程源路径。
 
 浏览器出于安全限制，不能从拖入的文件对象读取完整本地路径。普通浏览器中请
 粘贴 WSL 可访问的工程完整路径；桌面 Studio 可通过
@@ -898,7 +903,7 @@ ctest --test-dir build --output-on-failure
 - `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `detect_safety_contract`：验证 `pcb_PrimitiveFill`、网格 `Poured`、覆铜板边检查、NGON 回退和规则回显契约，防止检测数据源再次被跳过；
 - `visual_capture_contract`：验证强电/弱电与过孔间距证据的边界回传、双对象高亮、间距标尺和安全截图返回契约；
-- `studio_contract`：验证 Studio 路由、CSRF、只读检测调用、自动启动参数、板卡筛选和禁止直接写入契约；
+- `studio_contract`：验证 Studio 路由、CSRF、只读检测调用、问题归组、工程隔离证据查询、按需截图生成、自动启动参数和禁止直接写入契约；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；
