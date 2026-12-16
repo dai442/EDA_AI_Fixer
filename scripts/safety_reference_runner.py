@@ -145,10 +145,51 @@ const remember = (key, object, expectedType) => {{
 }};
 
 const addLine = async (key, net, layer, x1, y1, x2, y2) => {{
-  const item = await eda.pcb_PrimitiveLine.create(
-    net, layer, x1, y1, x2, y2, width, false
-  );
+  let item;
+  try {{
+    item = await eda.pcb_PrimitiveLine.create(
+      net, layer, x1, y1, x2, y2, width, false
+    );
+  }} catch (error) {{
+    throw new Error(
+      "create line " + key + ": " +
+      (error && error.message ? error.message : String(error))
+    );
+  }}
   return remember(key, item, "LINE");
+}};
+
+const addPad = async (
+  key, layer, padNumber, x, y, shape, net, hole, metallization
+) => {{
+  let item;
+  try {{
+    item = await eda.pcb_PrimitivePad.create(
+      layer, padNumber, x, y, 0, shape, net, hole,
+      0, 0, 0, metallization, 0
+    );
+  }} catch (error) {{
+    throw new Error(
+      "create pad " + key + ": " +
+      (error && error.message ? error.message : String(error))
+    );
+  }}
+  return remember(key, item, "PAD");
+}};
+
+const addVia = async (key, net, x, y, holeDiameter, diameter) => {{
+  let item;
+  try {{
+    item = await eda.pcb_PrimitiveVia.create(
+      net, x, y, holeDiameter, diameter, 0, null, null, false
+    );
+  }} catch (error) {{
+    throw new Error(
+      "create via " + key + ": " +
+      (error && error.message ? error.message : String(error))
+    );
+  }}
+  return remember(key, item, "VIA");
 }};
 
 // A: same-layer tracks, 1.0mm copper edge gap -> violation.
@@ -194,12 +235,11 @@ await addLine(
   "d_high_track", config.high, 1,
   xd, yd, xd + length, yd
 );
-const dPad = await eda.pcb_PrimitivePad.create(
-  12, "1", xd + 100, yd + halfWidth + 20 + gapFail,
-  0, ["ELLIPSE", 40, 40], config.lowGnd, ["ROUND", 20],
-  0, 0, 0, true, 0
+await addPad(
+  "d_low_gnd_multi_pad", 12, "1",
+  xd + 100, yd + halfWidth + 20 + gapFail,
+  ["ELLIPSE", 40, 40], config.lowGnd, ["ROUND", 20], true
 );
-remember("d_low_gnd_multi_pad", dPad, "PAD");
 
 // E: all-layer via, 1.0mm gap -> violation in both modes.
 const xe = baseX + clusterSpacing * 4;
@@ -208,11 +248,11 @@ await addLine(
   "e_high_track", config.high, 1,
   xe, ye, xe + length, ye
 );
-const eVia = await eda.pcb_PrimitiveVia.create(
-  config.low3v3, xe + 100, ye + halfWidth + 10 + gapFail,
-  10, 20, 0, null, null, false
+await addVia(
+  "e_low_3v3_via", config.low3v3,
+  xe + 100, ye + halfWidth + 10 + gapFail,
+  10, 20
 );
-remember("e_low_3v3_via", eVia, "VIA");
 
 // F: same-layer tracks, 2.5mm copper edge gap -> violation.
 const xf = baseX + clusterSpacing * 5;
@@ -233,12 +273,11 @@ await addLine(
   "g_high_track", config.high, 1,
   xg, yg, xg + length, yg
 );
-const gPad = await eda.pcb_PrimitivePad.create(
-  1, "1", xg + 100, yg + halfWidth + 10 + gapFail,
-  0, ["RECT", 40, 20, 50], config.low3v3, null,
-  0, 0, 0, false, 0
+await addPad(
+  "g_low_3v3_rounded_rect", 1, "2",
+  xg + 100, yg + halfWidth + 10 + gapFail,
+  ["RECT", 40, 20, 50], config.low3v3, null, false
 );
-remember("g_low_3v3_rounded_rect", gPad, "PAD");
 
 // H: six-sided regular polygon pad, 1.0mm conservative gap -> violation.
 const xh = baseX + clusterSpacing * 7;
@@ -247,12 +286,11 @@ await addLine(
   "h_high_track", config.high, 1,
   xh, yh, xh + length, yh
 );
-const hPad = await eda.pcb_PrimitivePad.create(
-  1, "1", xh + 100, yh + halfWidth + 20 + gapFail,
-  0, ["NGON", 40, 6], config.low3v3, null,
-  0, 0, 0, false, 0
+await addPad(
+  "h_low_3v3_regular_polygon", 1, "3",
+  xh + 100, yh + halfWidth + 20 + gapFail,
+  ["NGON", 40, 6], config.low3v3, null, false
 );
-remember("h_low_3v3_regular_polygon", hPad, "PAD");
 
 return {{
   pcbIndex: 0,
