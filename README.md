@@ -42,7 +42,6 @@ tools execute only policy-approved changes and verify the result.
 | 原生 DRC | 打开图页、等待画布一致、运行 DRC、解析规则 |
 | 风险策略 | `auto / confirm / suggest / refuse` 四级分类 |
 | Function Calling | DeepSeek 生成受约束的结构化属性修改计划 |
-| LLM 决策候选 | CLI 与 Web 卡片针对单个问题生成候选方案、风险排序和推荐理由；支持切换选择并强制人工审批 |
 | 属性修改 | Value 修改、保留属性过滤、持久化等待和回读 |
 | 位号自动规划 | 根据已占用位号分配最小可用编号 |
 | 位号修改 | 冲突检查、格式检查、自动/手动修改和回读 |
@@ -61,6 +60,7 @@ tools execute only policy-approved changes and verify the result.
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
 | 运行指标 | 成功率、回滚率、动作分布、问题类型和选择来源统计 |
+| 变异测试 | 控制面 16 个对抗用例 + 任意 `.eprj3/.epro2` 副本 5 类结构变异，输出 JSON/Markdown 报告 |
 
 ## 安全策略
 
@@ -571,6 +571,11 @@ introduced  新引入的问题
 - 删除 DRC 指定的悬空导线后，若引脚网络发生非预期变化则自动恢复；
 - 创建 SHA-256 快照、检测文件差异并完整恢复；
 - 恢复后重新打开工程确认 Value 回到基线。
+- 对真实 `.eprj3` 与 `.epro2` 工程副本执行两层变异测试：
+  - 控制面 16 个对抗用例、2 个干净对照和快照回滚检查全部通过；
+  - 真实工程 5 类变异全部检出（5/5），无漏检、无跳过、无错误；
+  - 每个变异使用独立临时副本，源工程前后 SHA-256 一致；
+  - 临时副本使用隐藏 headless 会话并自动关闭，不触碰已打开的工程窗口。
 
 ## 当前限制
 
@@ -667,7 +672,109 @@ Web 控制台的“仅检测（只读）”入口只执行 `context` 和 `detect
 ctest --test-dir build --output-on-failure
 ```
 
-当前测试覆盖策略门禁、网络影响分类、`.eprj3` 文件工程快照与恢复、自适应熔断和 Web 中文映射。
+当前测试覆盖策略门禁、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及两层变异测试契约：
+
+- `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
+- `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
+
+### 变异测试
+
+变异测试是独立的外部评测工具，不进入 `fix/safe_run` 主执行链，也不修改源工程。
+
+#### 控制面变异测试
+
+无 EDA 环境的快速对抗测试，使用 16 个合成变异用例检查策略门禁、Agent 计划冲突、参数校验、允许动作、决策新鲜度、干净对照和快照回滚：
+
+```bash
+mkdir -p build/control-plane-mutation-report
+
+python3 scripts/mutation_runner.py \
+  --plan-bin build/plan \
+  --snapshot-bin build/snapshot \
+  --output-dir build/control-plane-mutation-report
+```
+
+输出：
+
+```text
+build/control-plane-mutation-report/mutation-report.json
+build/control-plane-mutation-report/mutation-report.md
+```
+
+该层报告中的 `detectionRecall`、`detectorFalsePositiveRate` 和 `repairSuccess` 会明确标记为 `not-evaluated`，不会把控制面契约测试冒充成真实工程检测结果。
+
+#### 真实工程变异测试
+
+`scripts/eprj3_mutation_runner.py` 支持任意 `.eprj3` 文件夹/索引文件和 `.epro2` 归档。`.epro2` 只读，测试时会读取其中的 `.epru` 日志并在临时目录转换成 `.eprj3`，后续变异和检测全部在临时副本上执行。
+
+先做不会启动 EDA 的 dry-run：
+
+```bash
+# .eprj3 工程
+python3 scripts/eprj3_mutation_runner.py '/path/to/project.eprj3' --dry-run
+
+# .epro2 工程
+python3 scripts/eprj3_mutation_runner.py '/path/to/project.epro2' --dry-run
+```
+
+真实执行：
+
+```bash
+python3 scripts/eprj3_mutation_runner.py '/path/to/project.epro2'
+```
+
+多原理图、多图页时指定目标：
+
+```bash
+python3 scripts/eprj3_mutation_runner.py '/path/to/project.epro2' \
+  --schematic '可调电源' \
+  --page 'Sheet_1'
+```
+
+当前目录只含一个 `.eprj3/.epro2` 工程时，可省略工程路径：
+
+```bash
+cd '/path/to/project-dir'
+python3 /path/to/EDA_AI_Fixer/scripts/eprj3_mutation_runner.py
+```
+
+脚本会自动查找 `lceda-pro` / `easyeda-pro`，也可以通过 `--cli` 或环境变量 `EDA_CLI` 显式指定。其他常用参数：
+
+- `--baseline-detect FILE`：复用已有基线检测 JSON；
+- `--mutations a,b,c`：只运行指定变异；
+- `--timeout 600`：单次检测超时时间；
+- `--work-root DIR`：指定临时副本目录；
+- `--keep-workspace`：保留临时副本用于排查；
+- `--visible-sessions`：显示临时窗口；默认使用隐藏 headless 会话。
+
+当前内置 5 类真实工程变异：
+
+| 变异器 | 预期问题码 | 注入方式 |
+| --- | --- | --- |
+| `duplicate_designator` | `DUPLICATE_DESIGNATOR` / `REPEATREFDES` | 将一个普通元件改成另一个已有位号 |
+| `unassigned_designator` | `UNASSIGNED_DESIGNATOR` / `AUTOREFDES` | 清空一个普通元件的位号 |
+| `disconnect_connected_pin` | `PIN_NO_NET_NO_NC` / `FLOATING_PIN` / `CHECKFLOATPIN` | 删除接触已连接引脚的导线线段 |
+| `inject_dangling_wire` | `DANGLING_WIRE` / `SHOWDANDLING` | 移除引脚原连接，再创建一条带唯一网络名的单端开放导线 |
+| `inject_floating_wire` | `SHOWFLOATING` | 在空白区域创建不带网络名的孤立导线 |
+
+执行规则：
+
+- 每个变异复制到独立临时名称，修改只写入副本；
+- `.eprj3` 使用唯一索引名，`.epro2` 使用唯一外层文件名；
+- 先 `open --headless` 创建隐藏会话，再通过 `EDA_FIXER_SESSION_ID` 强制 `context` 使用该准确会话；
+- 检测结束后自动 `session close --destroy`；
+- 运行前后对源工程做 SHA-256 校验，报告中的 `sourceUnchanged` 必须为 `true`；
+- 报告区分 `caught`、`missed`、`skipped`、`error`，并输出新增问题、命中问题、基线/变异问题码统计、会话清理状态；
+- 当所有变异都执行但漏检为 0 时命令返回 0；存在漏检、错误或源工程被改动时返回非 0。
+
+默认报告位置：
+
+```text
+build/project-mutation-report/mutation-report.json
+build/project-mutation-report/mutation-report.md
+```
+
+真实工程变异层目前验证的是“检测是否捕获注入问题”和“临时副本是否安全隔离”；变异后工程的修复成功率、回滚成功率仍属于下一层评测，报告中的 `repairSuccess` 会标记为 `not-evaluated`。
 
 ## 多模型计划对比
 
