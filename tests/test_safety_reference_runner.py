@@ -168,6 +168,16 @@ assert "12, \"1\"" in js
 assert "config.high" in js
 assert "config.low3v3" in js
 assert "config.lowGnd" in js
+assert "pcb_Document.save" in js
+assert "dmt_Project.save" in js
+assert "persistedToDisk" in js
+runner_source = script.read_text(encoding="utf-8")
+assert "--export-project" in runner_source
+assert "exportedProject" in runner_source
+assert (
+    "exported project is missing injected reference"
+    in runner_source
+)
 
 detect_cpp_source = (root / "src/detect.cpp").read_text(
     encoding="utf-8"
@@ -220,6 +230,12 @@ assert module.select_visual_issue({"issues": []}) is None
 assert module.parse_arguments([
     "project.eprj3", "--visual-evidence",
 ]).visual_evidence is True
+export_args = module.parse_arguments([
+    "project.eprj3",
+    "--export-project",
+    "demo-board",
+])
+assert export_args.export_project == "demo-board"
 
 visual_report = {
     "generatedAtUnix": 1,

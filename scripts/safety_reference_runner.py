@@ -460,6 +460,45 @@ try {{
 }}
 remember("j_low_pour", pourBorder, "POUR");
 
+let persistedToDisk = false;
+let persistWarning = "";
+try {{
+  if (
+    eda.pcb_Document
+    && typeof eda.pcb_Document.save === "function"
+  ) {{
+    const saved = await eda.pcb_Document.save();
+    persistedToDisk = saved !== false;
+    if (!persistedToDisk) {{
+      persistWarning = "pcb_Document.save returned false";
+    }}
+  }}
+}} catch (error) {{
+  persistWarning = error && error.message
+    ? String(error.message)
+    : String(error);
+}}
+if (
+  !persistedToDisk
+  && eda.dmt_Project
+  && typeof eda.dmt_Project.save === "function"
+) {{
+  try {{
+    const saved = await eda.dmt_Project.save();
+    persistedToDisk = saved !== false;
+    if (!persistedToDisk && !persistWarning) {{
+      persistWarning = "dmt_Project.save returned false";
+    }}
+  }} catch (error) {{
+    persistWarning = error && error.message
+      ? String(error.message)
+      : String(error);
+  }}
+}}
+if (!persistedToDisk && !persistWarning) {{
+  persistWarning = "no PCB or project save API available";
+}}
+
 return {{
   pcbIndex: 0,
   pcbUuid: pcb.uuid,
@@ -475,7 +514,9 @@ return {{
   pourFillBBox,
   pourFillCount,
   nets: config,
-  created
+  created,
+  persistedToDisk,
+  persistWarning
 }};
 """
 
@@ -1320,6 +1361,14 @@ def parse_arguments(
         "--output-dir",
         default=str(ROOT / "build" / "safety-reference-report"),
     )
+    parser.add_argument(
+        "--export-project",
+        default="",
+        help=(
+            "Export the saved injected project to this directory for "
+            "reuse in Studio"
+        ),
+    )
     parser.add_argument("--keep-workspace", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
@@ -1388,6 +1437,8 @@ def main(argv: list[str] | None = None) -> int:
     mode_results: dict[str, Any] = {}
     visual_evidence: dict[str, Any] = {}
     source_after = source_before
+    execution_layout: Any = None
+    exported_project = ""
 
     try:
         log(f"准备临时工程: {layout.index_path}")
@@ -1591,6 +1642,104 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as error:  # noqa: BLE001
                 cleanup_errors.append(str(error))
 
+        if (
+            args.export_project
+            and execution_layout is not None
+            and run_root.exists()
+        ):
+            log("导出强电/弱电安全演示板...")
+            try:
+                if not bool(injection.get("persistedToDisk")):
+                    raise RuntimeError(
+                        "EDA did not confirm saving injected geometry: "
+                        + str(
+                            injection.get("persistWarning")
+                            or "unknown save error"
+                        )
+                    )
+                destination = Path(
+                    args.export_project
+                ).expanduser().resolve()
+                if destination.exists():
+                    raise FileExistsError(
+                        f"export destination already exists: "
+                        f"{destination}"
+                    )
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(
+                    execution_layout.source_root,
+                    destination,
+                )
+                missing_nets = set(nets.values())
+                for exported_file in destination.rglob("*"):
+                    if not exported_file.is_file():
+                        continue
+                    try:
+                        if exported_file.stat().st_size > 50 * 1024 * 1024:
+                            continue
+                        exported_bytes = exported_file.read_bytes()
+                    except OSError:
+                        continue
+                    for net_name in list(missing_nets):
+                        if net_name.encode("utf-8") in exported_bytes:
+                            missing_nets.remove(net_name)
+                    if not missing_nets:
+                        break
+                if missing_nets:
+                    shutil.rmtree(destination, ignore_errors=True)
+                    raise RuntimeError(
+                        "exported project is missing injected reference "
+                        "nets: "
+                        + ", ".join(sorted(missing_nets))
+                    )
+                index_candidates = sorted(
+                    destination.glob("*.eprj3")
+                )
+                if len(index_candidates) == 1:
+                    original_index = index_candidates[0]
+                    desired_index = (
+                        destination / f"{destination.name}.eprj3"
+                    )
+                    if original_index != desired_index:
+                        try:
+                            index_document = json.loads(
+                                original_index.read_text(
+                                    encoding="utf-8"
+                                )
+                            )
+                            if isinstance(index_document, dict):
+                                index_document["name"] = destination.name
+                                desired_index.write_text(
+                                    json.dumps(
+                                        index_document,
+                                        ensure_ascii=False,
+                                        indent=2,
+                                    ) + "\n",
+                                    encoding="utf-8",
+                                )
+                                original_index.unlink()
+                                exported_project = str(desired_index)
+                            else:
+                                exported_project = str(original_index)
+                        except (
+                            OSError,
+                            UnicodeDecodeError,
+                            json.JSONDecodeError,
+                        ):
+                            exported_project = str(original_index)
+                    else:
+                        exported_project = str(original_index)
+                else:
+                    exported_project = str(destination)
+                log(
+                    "强电/弱电安全演示板已导出: "
+                    f"{exported_project}"
+                )
+            except Exception as error:  # noqa: BLE001
+                cleanup_errors.append(
+                    f"export project failed: {error}"
+                )
+
         source_after = runner.source_snapshot(layout)
         if not args.keep_workspace and run_root.exists():
             log("清理临时工程副本...")
@@ -1653,6 +1802,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.keep_workspace and run_root.exists()
                 else ""
             ),
+            "exportedProject": exported_project,
         },
         "limitations": [
             "Reference geometry is generated only in a temporary project copy.",
@@ -1685,6 +1835,7 @@ def main(argv: list[str] | None = None) -> int:
             for mode, item in mode_results.items()
         },
         "visualEvidence": report["visualEvidence"],
+        "exportedProject": exported_project,
         "reportJson": str(json_path),
         "reportMarkdown": str(md_path),
     }

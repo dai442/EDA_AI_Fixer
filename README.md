@@ -867,6 +867,20 @@ build/safety-reference-report/safety-evidence-projected.png
 build/safety-reference-report/safety-evidence-same-layer.png
 ```
 
+如需生成一块可反复用于 Studio 演示的安全问题板，可增加 `--export-project`
+指定新的导出目录。脚本会通过 EDA API 保存注入后的 PCB，再把完整 `.eprj3`
+工程复制到该目录，并在结果 JSON 的 `exportedProject` 字段打印可粘贴到 Studio
+的工程路径。导出目录内的 `.eprj3` 索引会改成与目录同名，因此路径可预测：
+
+```bash
+python3 -u scripts/safety_reference_runner.py \
+  '/path/to/project.epro2' \
+  --export-project '/mnt/c/Users/23012/Desktop/EDA_FIXER_强弱电安全演示板' \
+  --timeout 300
+```
+
+导出目录必须尚不存在；该操作不会修改原始工程。
+
 ### Web 只读检测
 
 Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `context` 与
