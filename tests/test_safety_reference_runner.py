@@ -41,6 +41,7 @@ def synthetic_report(mode, nets):
         "highLowVoltageUnsupportedObjects": pcb_contract[
             "unsupportedObjects"
         ],
+        "highLowVoltagePourCheck": "included",
     }
     issues = []
     for key, expected in contract["groups"].items():
@@ -88,6 +89,17 @@ def synthetic_report(mode, nets):
                     "lowVoltageObject": {"kind": "Track"},
                 },
             ]
+        if (
+            high_net == nets["high"]
+            and low_net == nets["pour"]
+        ):
+            worst_pairs = [{
+                "highVoltageObject": {"kind": "Track"},
+                "lowVoltageObject": {
+                    "kind": "Pour",
+                    "pourId": "border1",
+                },
+            }]
         issues.append({
             "code": "HIGH_LOW_VOLTAGE_CLEARANCE",
             "policy": {"level": "refuse"},
@@ -100,7 +112,9 @@ def synthetic_report(mode, nets):
                 ],
                 "reportedPairCount": expected["reportedPairCount"],
                 "omittedPairCount": expected["omittedPairCount"],
-                "copperEdgeGapMm": expected["worstGapMm"],
+                "copperEdgeGapMm": expected.get(
+                    "worstGapMm", 0.5
+                ),
                 "layerMode": mode,
                 "layerAware": mode == "same-layer",
                 "prototypeAllowed": False,
@@ -143,6 +157,8 @@ assert "pcb_PrimitiveLine.create" in js
 assert "pcb_PrimitivePad.create" in js
 assert "pcb_PrimitiveVia.create" in js
 assert "pcb_PrimitiveArc.create" in js
+assert "pcb_PrimitivePour.create" in js
+assert "rebuildCopperRegionsByLayer" in js
 assert "12, \"1\"" in js
 assert "config.high" in js
 assert "config.low3v3" in js
@@ -155,15 +171,17 @@ assert "--stream-progress" in detect_all_source
 
 projected = module.expected_contract("projected", nets)
 same_layer = module.expected_contract("same-layer", nets)
-assert projected["pcb"]["candidateCount"] == 16
-assert projected["pcb"]["highObjects"] == 8
-assert projected["pcb"]["lowObjects"] == 8
-assert projected["pcb"]["violatingPairs"] == 7
-assert projected["pcb"]["analyzedPairs"] == 7
+assert projected["pcb"]["candidateCount"] == 19
+assert projected["pcb"]["highObjects"] == 9
+assert projected["pcb"]["lowObjects"] == 10
+assert projected["pcb"]["violatingPairs"] == 8
+assert projected["pcb"]["analyzedPairs"] == 8
 assert projected["pcb"]["overlappingPairs"] == 1
-assert same_layer["pcb"]["candidateCount"] == 16
-assert same_layer["pcb"]["violatingPairs"] == 6
-assert same_layer["pcb"]["analyzedPairs"] == 6
+assert projected["pcb"]["groupCount"] == 3
+assert same_layer["pcb"]["candidateCount"] == 19
+assert same_layer["pcb"]["violatingPairs"] == 7
+assert same_layer["pcb"]["analyzedPairs"] == 7
+assert same_layer["pcb"]["groupCount"] == 3
 assert same_layer["pcb"]["layerSkippedPairs"] == 1
 assert same_layer["pcb"]["overlappingPairs"] == 0
 

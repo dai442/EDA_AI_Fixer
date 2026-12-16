@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "json.hpp"
@@ -99,6 +100,26 @@ ClearanceCopperObject pad(
     object.rotation_deg = rotation_deg;
     object.pad_corner_round = corner_round;
     object.pad_sides = sides;
+    return object;
+}
+
+ClearanceCopperObject pour(
+    const std::string& id, const std::string& net,
+    const std::string& layer,
+    const std::vector<std::vector<std::pair<double, double>>>& rings) {
+    ClearanceCopperObject object;
+    object.kind = "Pour";
+    object.primitive_id = id;
+    object.pour_id = "border-" + id;
+    object.net = net;
+    object.layer = layer;
+    for (const auto& source_ring : rings) {
+        std::vector<eda_fixer::ClearancePoint> ring;
+        for (const auto& point : source_ring) {
+            ring.push_back({point.first, point.second});
+        }
+        object.pour_rings.push_back(std::move(ring));
+    }
     return object;
 }
 
@@ -434,6 +455,90 @@ int main() {
     if (!evaluation.findings.empty() ||
         evaluation.unsupported_object_count != 1) {
         return fail("full-circle arc should be unsupported");
+    }
+
+    const ClearanceCopperObject high_pour =
+        pour("pour1", "220V", "1", {
+            {{0.0, 0.0}, {100.0, 0.0},
+             {100.0, 100.0}, {0.0, 100.0}},
+        });
+    const ClearanceCopperObject low_above_pour =
+        track(
+            "lpour", "3V3",
+            10.0, 100.0 + 5.0 + one_mm_mil,
+            90.0, 100.0 + 5.0 + one_mm_mil,
+            10.0);
+    const auto pour_gap =
+        eda_fixer::measure_copper_clearance(
+            high_pour, low_above_pour);
+    if (!nearly_equal(pour_gap.edge_gap_mm, 1.0) ||
+        pour_gap.overlap ||
+        pour_gap.geometry_quality_a !=
+            "conservative-sampled-pour-boundary-step-2mil" ||
+        pour_gap.measurement_quality !=
+            "conservative-2d-copper-edge") {
+        return fail("pour-to-track clearance mismatch");
+    }
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            defaults, {high_pour, low_above_pour});
+    if (evaluation.findings.size() != 1) {
+        return fail("pour-to-track pair was not detected");
+    }
+    ClearanceCopperObject bottom_pour_track =
+        low_above_pour;
+    bottom_pour_track.layer = "2";
+    evaluation =
+        eda_fixer::evaluate_high_low_voltage_clearance(
+            same_layer, {high_pour, bottom_pour_track});
+    if (!evaluation.findings.empty() ||
+        evaluation.layer_skipped_pairs != 1) {
+        return fail("same-layer mode did not skip cross-layer pour");
+    }
+
+    const ClearanceCopperObject holed_pour =
+        pour("pour-hole", "220V", "1", {
+            {{0.0, 0.0}, {100.0, 0.0},
+             {100.0, 100.0}, {0.0, 100.0}},
+            {{30.0, 30.0}, {30.0, 70.0},
+             {70.0, 70.0}, {70.0, 30.0}},
+        });
+    const ClearanceCopperObject track_in_hole =
+        track(
+            "lhole", "3V3",
+            40.0, 50.0, 60.0, 50.0, 10.0);
+    const auto hole_gap =
+        eda_fixer::measure_copper_clearance(
+            holed_pour, track_in_hole);
+    if (hole_gap.overlap ||
+        !nearly_equal(hole_gap.edge_gap_mm, 0.127)) {
+        return fail("pour hole winding mismatch");
+    }
+
+    const ClearanceCopperObject via_inside_pour =
+        via("vinside", "3V3", 50.0, 50.0, 10.0);
+    const auto pour_via_overlap =
+        eda_fixer::measure_copper_clearance(
+            high_pour, via_inside_pour);
+    if (!pour_via_overlap.overlap ||
+        pour_via_overlap.edge_gap_mm != 0.0) {
+        return fail("via inside pour was not reported as overlap");
+    }
+
+    const double second_pour_left = 100.0 + one_mm_mil;
+    const ClearanceCopperObject low_pour =
+        pour("pour2", "3V3", "1", {
+            {{second_pour_left, 0.0},
+             {second_pour_left + 50.0, 0.0},
+             {second_pour_left + 50.0, 50.0},
+             {second_pour_left, 50.0}},
+        });
+    const auto pour_pour_gap =
+        eda_fixer::measure_copper_clearance(
+            high_pour, low_pour);
+    if (!nearly_equal(pour_pour_gap.edge_gap_mm, 1.0) ||
+        pour_pour_gap.overlap) {
+        return fail("pour-to-pour clearance mismatch");
     }
 
     const ClearanceCopperObject high_rect =

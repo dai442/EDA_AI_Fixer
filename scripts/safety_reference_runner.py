@@ -47,6 +47,7 @@ def reference_nets(token: str) -> dict[str, str]:
         "high": f"EDA_REF_220V_{token}",
         "low3v3": f"EDA_REF_3V3_{token}",
         "lowGnd": f"EDA_REF_GND_{token}",
+        "pour": f"EDA_REF_POUR_{token}",
     }
 
 
@@ -62,6 +63,7 @@ def rules_for_mode(
             "lowVoltageNetPatterns": [
                 nets["low3v3"],
                 nets["lowGnd"],
+                nets["pour"],
             ],
             "excludedDesignatorPatterns": [],
             "excludedComponentPatterns": [],
@@ -211,6 +213,35 @@ const addArc = async (
   return remember(key, item, "ARC");
 }};
 
+const addPour = async (
+  key, net, layer, centerX, centerY, size, name
+) => {{
+  let item;
+  try {{
+    const polygon = eda.pcb_MathPolygon.createPolygon([
+      "R",
+      centerX - size / 2,
+      centerY - size / 2,
+      size,
+      size,
+      0,
+      0
+    ]);
+    if (!polygon) {{
+      throw new Error("createPolygon returned undefined");
+    }}
+    item = await eda.pcb_PrimitivePour.create(
+      net, layer, polygon, "solid", false, name, 99, 10, false
+    );
+  }} catch (error) {{
+    throw new Error(
+      "create pour " + key + ": " +
+      (error && error.message ? error.message : String(error))
+    );
+  }}
+  return remember(key, item, "POUR");
+}};
+
 // A: same-layer tracks, 1.0mm copper edge gap -> violation.
 const xa = baseX;
 const ya = baseY;
@@ -311,6 +342,73 @@ await addLine(
   xi + 300, yi - width - gapFail
 );
 
+// J: real rebuilt copper pour inside the board outline.
+const existingOutlines = asList(
+  await eda.pcb_PrimitivePolyline.getAll()
+);
+let outlineMinX = Infinity;
+let outlineMinY = Infinity;
+let outlineMaxX = -Infinity;
+let outlineMaxY = -Infinity;
+for (const outline of existingOutlines) {{
+  if (outline.getState_Layer() !== 11) continue;
+  try {{
+    const polygon = outline.getState_Polygon();
+    const points = polygon && typeof polygon.discretize === "function"
+      ? polygon.discretize({{ step: 20 }})
+      : [];
+    for (const point of points) {{
+      const px = Number(point.x);
+      const py = Number(point.y);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+      outlineMinX = Math.min(outlineMinX, px);
+      outlineMinY = Math.min(outlineMinY, py);
+      outlineMaxX = Math.max(outlineMaxX, px);
+      outlineMaxY = Math.max(outlineMaxY, py);
+    }}
+  }} catch (error) {{}}
+}}
+const boardWidth = outlineMaxX - outlineMinX;
+const boardHeight = outlineMaxY - outlineMinY;
+let pourSize = 400;
+let pourCenterX = baseX;
+let pourCenterY = baseY + 3000;
+if (
+  Number.isFinite(boardWidth) && Number.isFinite(boardHeight) &&
+  boardWidth > 120 && boardHeight > 120
+) {{
+  pourSize = Math.min(
+    400, Math.max(80, Math.min(boardWidth, boardHeight) * 0.2)
+  );
+  pourCenterX = (outlineMinX + outlineMaxX) / 2;
+  pourCenterY = (outlineMinY + outlineMaxY) / 2;
+}}
+const jLength = Math.max(20, Math.min(length, pourSize - 20));
+await addLine(
+  "j_anchor_pour_net", config.pour, 1,
+  baseX, baseY + 2000, baseX + 10, baseY + 2000
+);
+await addLine(
+  "j_high_track", config.high, 1,
+  pourCenterX - jLength / 2,
+  pourCenterY + pourSize / 2 + halfWidth + gapFail,
+  pourCenterX + jLength / 2,
+  pourCenterY + pourSize / 2 + halfWidth + gapFail
+);
+await addPour(
+  "j_low_pour", config.pour, 1,
+  pourCenterX, pourCenterY, pourSize,
+  "EDA_REF_POUR_" + config.pour
+);
+try {{
+  await eda.pcb_PrimitivePour.rebuildCopperRegionsByLayer(1);
+}} catch (error) {{
+  throw new Error(
+    "rebuild copper regions: " +
+    (error && error.message ? error.message : String(error))
+  );
+}}
+
 return {{
   pcbIndex: 0,
   pcbUuid: pcb.uuid,
@@ -333,14 +431,14 @@ def expected_contract(
             "layerMode": "projected",
             "layerAware": False,
             "layerSkippedPairs": 0,
-            "analyzedPairs": 7,
-            "violatingPairs": 7,
+            "analyzedPairs": 8,
+            "violatingPairs": 8,
             "overlappingPairs": 1,
-            "groupCount": 2,
-            "diagnostics": 2,
-            "candidateCount": 16,
-            "highObjects": 8,
-            "lowObjects": 8,
+            "groupCount": 3,
+            "diagnostics": 3,
+            "candidateCount": 19,
+            "highObjects": 9,
+            "lowObjects": 10,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -357,14 +455,14 @@ def expected_contract(
             "layerMode": "same-layer",
             "layerAware": True,
             "layerSkippedPairs": 1,
-            "analyzedPairs": 6,
-            "violatingPairs": 6,
+            "analyzedPairs": 7,
+            "violatingPairs": 7,
             "overlappingPairs": 0,
-            "groupCount": 2,
-            "diagnostics": 2,
-            "candidateCount": 16,
-            "highObjects": 8,
-            "lowObjects": 8,
+            "groupCount": 3,
+            "diagnostics": 3,
+            "candidateCount": 19,
+            "highObjects": 9,
+            "lowObjects": 10,
             "excludedObjects": 0,
             "unsupportedObjects": 0,
         }
@@ -391,6 +489,14 @@ def expected_contract(
                 "requiredPadShapes": ["RECT"],
             },
             f"{nets['high']}|{nets['lowGnd']}": gnd_group,
+            f"{nets['high']}|{nets['pour']}": {
+                "violationCount": 1,
+                "overlappingPairCount": 0,
+                "reportedPairCount": 1,
+                "omittedPairCount": 0,
+                "worstGapLessThanMm": REQUIRED_CLEARANCE_MM,
+                "requiredLowKinds": ["Pour"],
+            },
         },
     }
 
@@ -452,6 +558,11 @@ def validate_reference_report(
             expected_pcb[key],
             pcb.get(field),
         )
+    add_check(
+        "pcb.highLowVoltagePourCheck",
+        "included",
+        pcb.get("highLowVoltagePourCheck"),
+    )
 
     safety_issues = [
         item
@@ -511,15 +622,31 @@ def validate_reference_report(
                 expected_group[field],
                 observed[field],
             )
-        add_check(
-            f"{key}.worstGapMm",
-            expected_group["worstGapMm"],
-            observed["worstGapMm"],
-            _close(
+        if "worstGapMm" in expected_group:
+            add_check(
+                f"{key}.worstGapMm",
                 expected_group["worstGapMm"],
                 observed["worstGapMm"],
-            ),
-        )
+                _close(
+                    expected_group["worstGapMm"],
+                    observed["worstGapMm"],
+                ),
+            )
+        if "worstGapLessThanMm" in expected_group:
+            limit = expected_group["worstGapLessThanMm"]
+            actual_gap = observed["worstGapMm"]
+            try:
+                gap_ok = (
+                    0.0 <= float(actual_gap) < float(limit)
+                )
+            except (TypeError, ValueError):
+                gap_ok = False
+            add_check(
+                f"{key}.worstGapLessThanMm",
+                limit,
+                actual_gap,
+                gap_ok,
+            )
         required_pad_shapes = expected_group.get(
             "requiredPadShapes", []
         )
@@ -604,6 +731,30 @@ def validate_reference_report(
                             90.0, high.get("arcAngleDeg")
                         ),
                     )
+        required_low_kinds = expected_group.get(
+            "requiredLowKinds", []
+        )
+        if required_low_kinds:
+            issue = (observed_groups.get(key) or {}).get(
+                "issue"
+            ) or {}
+            evidence = issue.get("evidence") or {}
+            pairs = evidence.get("worstObjectPairs") or []
+            observed_low_kinds = {
+                str(
+                    (pair.get("lowVoltageObject") or {}).get(
+                        "kind", ""
+                    )
+                )
+                for pair in pairs
+                if isinstance(pair, dict)
+            }
+            for kind in required_low_kinds:
+                add_check(
+                    f"{key}.lowKind.{kind}",
+                    True,
+                    kind in observed_low_kinds,
+                )
 
     for key in contract["groups"]:
         issue = (observed_groups.get(key) or {}).get("issue") or {}
@@ -868,7 +1019,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## 说明",
         "",
         "- 本测试在临时工程副本中自动创建已知几何，不修改源工程。",
-        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘、过孔和 90 度铜弧。",
+        "- 临时对象包含 1.0mm、2.5mm、2.6mm 同层间距、跨层交叉、MULTI 通孔焊盘、圆角矩形焊盘、过孔、90 度铜弧和真实重建覆铜。",
         "- 当前安装版 EasyEDA Pro 无法通过 create API 创建独立 NGON 焊盘；NGON 几何由 C++ 单测覆盖。",
         "- 该基准板用于验证检测器几何与图层模式，不代表真实产品安规认证。",
         "",
@@ -936,10 +1087,11 @@ def main(argv: list[str] | None = None) -> int:
                 "passGapMm": PASS_GAP_MM,
                 "requiredClearanceMm": REQUIRED_CLEARANCE_MM,
                 "throughHolePadLayer": 12,
-                "trackLengths": 12,
+                "trackLengths": 14,
                 "pads": 2,
                 "vias": 1,
                 "arcs": 1,
+                "pourBorders": 1,
             },
         }, ensure_ascii=False, indent=2))
         return 0
@@ -1028,12 +1180,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         injection = injected
         created = injection.get("created")
-        if not isinstance(created, dict) or len(created) != 16:
+        if not isinstance(created, dict) or len(created) != 19:
             raise RuntimeError(
                 "reference injection did not create the expected "
-                f"16 objects: {created}"
+                f"19 objects: {created}"
             )
-        log("已注入 16 个基准对象")
+        log("已注入 19 个基准对象")
 
         for mode in ("projected", "same-layer"):
             rules_path = run_root / f"rules-{mode}.json"
@@ -1172,7 +1324,7 @@ def main(argv: list[str] | None = None) -> int:
         "limitations": [
             "Reference geometry is generated only in a temporary project copy.",
             "The generated board tests detector geometry and layer rules; it is not a safety certification sample.",
-            "Copper pours, arcs, POLYGON pads and special pad layer shapes are not covered by this generator.",
+            "POLYGON pads, special pad layer shapes, standalone NGON creation, and unmapped internal-plane pours are not covered by this generator.",
             "Gap assertions allow a 0.01mm tolerance for EDA coordinate grid snapping.",
         ],
     }

@@ -37,6 +37,7 @@ enum class ShapeKind {
     Capsule,
     Polygon,
     CapsuleChain,
+    Pour,
 };
 
 struct Shape {
@@ -47,6 +48,7 @@ struct Shape {
     double radius = 0.0;
     std::vector<Point> polygon;
     std::vector<std::pair<Point, Point>> segments;
+    std::vector<std::vector<Point>> rings;
     Bounds bounds;
     std::string quality;
 };
@@ -223,6 +225,186 @@ double polygon_polygon_distance(
     return best;
 }
 
+bool point_in_complex_polygon(
+    Point point,
+    const std::vector<std::vector<Point>>& rings) {
+    int winding = 0;
+    for (const auto& ring : rings) {
+        if (ring.size() < 3) {
+            continue;
+        }
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Point& a = ring[i];
+            const Point& b = ring[(i + 1) % ring.size()];
+            if (std::abs(cross(a, b, point)) <= 1e-8 &&
+                on_segment(a, b, point)) {
+                return true;
+            }
+            if (a.y <= point.y) {
+                if (b.y > point.y &&
+                    cross(a, b, point) > 1e-8) {
+                    ++winding;
+                }
+            } else if (
+                b.y <= point.y &&
+                cross(a, b, point) < -1e-8) {
+                --winding;
+            }
+        }
+    }
+    return winding != 0;
+}
+
+double point_rings_boundary_distance(
+    Point point,
+    const std::vector<std::vector<Point>>& rings) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& ring : rings) {
+        if (ring.size() < 2) {
+            continue;
+        }
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Point& a = ring[i];
+            const Point& b = ring[(i + 1) % ring.size()];
+            best = std::min(
+                best, point_segment_distance(point, a, b));
+        }
+    }
+    return best;
+}
+
+double segment_rings_boundary_distance(
+    Point start,
+    Point end,
+    const std::vector<std::vector<Point>>& rings) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& ring : rings) {
+        if (ring.size() < 2) {
+            continue;
+        }
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Point& a = ring[i];
+            const Point& b = ring[(i + 1) % ring.size()];
+            best = std::min(
+                best, segment_segment_distance(
+                          start, end, a, b));
+            if (best <= kGeometryEpsilon) {
+                return 0.0;
+            }
+        }
+    }
+    return best;
+}
+
+double polygon_rings_boundary_distance(
+    const std::vector<Point>& polygon,
+    const std::vector<std::vector<Point>>& rings) {
+    double best = std::numeric_limits<double>::infinity();
+    if (polygon.empty()) {
+        return best;
+    }
+    for (std::size_t i = 0; i < polygon.size(); ++i) {
+        const Point& start = polygon[i];
+        const Point& end =
+            polygon[(i + 1) % polygon.size()];
+        best = std::min(
+            best,
+            segment_rings_boundary_distance(
+                start, end, rings));
+        if (best <= kGeometryEpsilon) {
+            return 0.0;
+        }
+    }
+    return best;
+}
+
+double rings_boundary_distance(
+    const std::vector<std::vector<Point>>& a,
+    const std::vector<std::vector<Point>>& b) {
+    struct BoundarySegment {
+        Point start;
+        Point end;
+        double min_x = 0.0;
+        double max_x = 0.0;
+        double min_y = 0.0;
+        double max_y = 0.0;
+    };
+    const auto collect_segments =
+        [](const std::vector<std::vector<Point>>& rings) {
+            std::vector<BoundarySegment> segments;
+            for (const auto& ring : rings) {
+                if (ring.size() < 2) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < ring.size(); ++i) {
+                    const Point& start = ring[i];
+                    const Point& end =
+                        ring[(i + 1) % ring.size()];
+                    segments.push_back({
+                        start,
+                        end,
+                        std::min(start.x, end.x),
+                        std::max(start.x, end.x),
+                        std::min(start.y, end.y),
+                        std::max(start.y, end.y),
+                    });
+                }
+            }
+            return segments;
+        };
+    const std::vector<BoundarySegment> first =
+        collect_segments(a);
+    std::vector<BoundarySegment> second =
+        collect_segments(b);
+    if (first.empty() || second.empty()) {
+        return std::numeric_limits<double>::infinity();
+    }
+    std::sort(
+        second.begin(), second.end(),
+        [](const BoundarySegment& left,
+           const BoundarySegment& right) {
+            return left.max_x > right.max_x;
+        });
+    double best = std::numeric_limits<double>::infinity();
+    for (const BoundarySegment& left : first) {
+        for (std::size_t index = 0;
+             index < second.size();
+             ++index) {
+            const BoundarySegment& right = second[index];
+            if (std::isfinite(best) &&
+                right.max_x < left.min_x - best) {
+                break;
+            }
+            if (std::isfinite(best) &&
+                (right.min_x > left.max_x + best ||
+                 right.max_y < left.min_y - best ||
+                 right.min_y > left.max_y + best)) {
+                continue;
+            }
+            best = std::min(
+                best, segment_segment_distance(
+                          left.start, left.end,
+                          right.start, right.end));
+            if (best <= kGeometryEpsilon) {
+                return 0.0;
+            }
+        }
+    }
+    return best;
+}
+
+bool ring_point_inside_polygon(
+    const std::vector<std::vector<Point>>& rings,
+    const std::vector<Point>& polygon) {
+    for (const auto& ring : rings) {
+        if (!ring.empty() &&
+            point_in_polygon(ring.front(), polygon)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Bounds compute_bounds(const Shape& shape) {
     Bounds bounds{
         shape.center.x - shape.radius,
@@ -264,6 +446,25 @@ Bounds compute_bounds(const Shape& shape) {
                 bounds.max_y,
                 std::max(segment.first.y, segment.second.y) +
                     shape.radius);
+        }
+    } else if (shape.kind == ShapeKind::Pour &&
+               !shape.rings.empty()) {
+        bool initialized = false;
+        for (const auto& ring : shape.rings) {
+            for (const Point& point : ring) {
+                if (!initialized) {
+                    bounds = {
+                        point.x, point.y,
+                        point.x, point.y,
+                    };
+                    initialized = true;
+                    continue;
+                }
+                bounds.min_x = std::min(bounds.min_x, point.x);
+                bounds.max_x = std::max(bounds.max_x, point.x);
+                bounds.min_y = std::min(bounds.min_y, point.y);
+                bounds.max_y = std::max(bounds.max_y, point.y);
+            }
         }
     } else if (shape.kind == ShapeKind::Polygon &&
                !shape.polygon.empty()) {
@@ -401,6 +602,7 @@ bool make_shape(const ClearanceCopperObject& object,
                 Shape* shape) {
     shape->polygon.clear();
     shape->segments.clear();
+    shape->rings.clear();
     shape->radius = 0.0;
     shape->quality.clear();
     const std::string kind = uppercase_ascii(object.kind);
@@ -516,6 +718,39 @@ bool make_shape(const ClearanceCopperObject& object,
             object.width_mil / 2.0 + sagitta;
         shape->quality =
             "conservative-arc-capsule-chain";
+    } else if (kind == "POUR") {
+        for (const auto& input_ring :
+             object.pour_rings) {
+            std::vector<Point> ring;
+            for (const auto& point : input_ring) {
+                if (!std::isfinite(point.x_mil) ||
+                    !std::isfinite(point.y_mil)) {
+                    continue;
+                }
+                const Point candidate{
+                    point.x_mil, point.y_mil,
+                };
+                if (ring.empty() ||
+                    distance(ring.back(), candidate) >
+                        kGeometryEpsilon) {
+                    ring.push_back(candidate);
+                }
+            }
+            if (ring.size() > 1 &&
+                distance(ring.front(), ring.back()) <=
+                    kGeometryEpsilon) {
+                ring.pop_back();
+            }
+            if (ring.size() >= 3) {
+                shape->rings.push_back(std::move(ring));
+            }
+        }
+        if (shape->rings.empty()) {
+            return false;
+        }
+        shape->kind = ShapeKind::Pour;
+        shape->quality =
+            "conservative-sampled-pour-boundary-step-2mil";
     } else if (kind == "PAD") {
         const std::string pad_shape =
             uppercase_ascii(object.pad_shape);
@@ -664,6 +899,75 @@ bool make_shape(const ClearanceCopperObject& object,
     return true;
 }
 
+double raw_pour_distance(
+    const Shape& pour,
+    const Shape& other) {
+    if (other.kind == ShapeKind::Pour) {
+        const double boundary =
+            rings_boundary_distance(
+                pour.rings, other.rings);
+        if (boundary <= kGeometryEpsilon) {
+            return 0.0;
+        }
+        for (const auto& ring : pour.rings) {
+            if (!ring.empty() &&
+                point_in_complex_polygon(
+                    ring.front(), other.rings)) {
+                return 0.0;
+            }
+        }
+        for (const auto& ring : other.rings) {
+            if (!ring.empty() &&
+                point_in_complex_polygon(
+                    ring.front(), pour.rings)) {
+                return 0.0;
+            }
+        }
+        return boundary;
+    }
+    if (other.kind == ShapeKind::Circle) {
+        if (point_in_complex_polygon(
+                other.center, pour.rings)) {
+            return 0.0;
+        }
+        const double boundary =
+            point_rings_boundary_distance(
+                other.center, pour.rings);
+        return boundary - other.radius;
+    }
+    if (other.kind == ShapeKind::Capsule) {
+        if (point_in_complex_polygon(
+                other.a, pour.rings) ||
+            point_in_complex_polygon(
+                other.b, pour.rings)) {
+            return 0.0;
+        }
+        const double boundary =
+            segment_rings_boundary_distance(
+                other.a, other.b, pour.rings);
+        return boundary - other.radius;
+    }
+    if (other.kind == ShapeKind::Polygon) {
+        const double boundary =
+            polygon_rings_boundary_distance(
+                other.polygon, pour.rings);
+        if (boundary <= kGeometryEpsilon) {
+            return 0.0;
+        }
+        if (!other.polygon.empty() &&
+            point_in_complex_polygon(
+                other.polygon.front(), pour.rings)) {
+            return 0.0;
+        }
+        if (ring_point_inside_polygon(
+                pour.rings, other.polygon)) {
+            return 0.0;
+        }
+        return boundary;
+    }
+    return std::numeric_limits<double>::infinity();
+}
+
 double raw_shape_distance(const Shape& a, const Shape& b) {
     if (a.kind == ShapeKind::CapsuleChain) {
         double best =
@@ -700,6 +1004,12 @@ double raw_shape_distance(const Shape& a, const Shape& b) {
                 best, raw_shape_distance(a, child));
         }
         return best;
+    }
+    if (a.kind == ShapeKind::Pour ||
+        b.kind == ShapeKind::Pour) {
+        return a.kind == ShapeKind::Pour
+            ? raw_pour_distance(a, b)
+            : raw_pour_distance(b, a);
     }
     if (a.kind == ShapeKind::Circle &&
         b.kind == ShapeKind::Circle) {
@@ -778,6 +1088,32 @@ std::string combined_quality(
         return "conservative-2d-copper-edge";
     }
     return "exact-2d-copper-edge";
+}
+
+ClearanceMeasurement measure_shapes(
+    const Shape& shape_a,
+    const Shape& shape_b) {
+    const double raw_gap_mil =
+        raw_shape_distance(shape_a, shape_b);
+    if (!std::isfinite(raw_gap_mil)) {
+        return {
+            std::numeric_limits<double>::infinity(),
+            false,
+            "unsupported-copper-geometry",
+            shape_a.quality,
+            shape_b.quality,
+        };
+    }
+    const bool overlap =
+        raw_gap_mil <= kGeometryEpsilon;
+    return {
+        std::max(0.0, raw_gap_mil) * kMmPerMil,
+        overlap,
+        combined_quality(
+            shape_a.quality, shape_b.quality),
+        shape_a.quality,
+        shape_b.quality,
+    };
 }
 
 std::vector<std::string> pattern_list(
@@ -1025,27 +1361,7 @@ ClearanceMeasurement measure_copper_clearance(
             "",
         };
     }
-    const double raw_gap_mil =
-        raw_shape_distance(shape_a, shape_b);
-    if (!std::isfinite(raw_gap_mil)) {
-        return {
-            std::numeric_limits<double>::infinity(),
-            false,
-            "unsupported-copper-geometry",
-            shape_a.quality,
-            shape_b.quality,
-        };
-    }
-    const bool overlap =
-        raw_gap_mil <= kGeometryEpsilon;
-    return {
-        std::max(0.0, raw_gap_mil) * kMmPerMil,
-        overlap,
-        combined_quality(
-            shape_a.quality, shape_b.quality),
-        shape_a.quality,
-        shape_b.quality,
-    };
+    return measure_shapes(shape_a, shape_b);
 }
 
 HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
@@ -1156,8 +1472,8 @@ HighLowVoltageEvaluation evaluate_high_low_voltage_clearance(
                     }
                     ++result.analyzed_pairs;
                     const ClearanceMeasurement measurement =
-                        measure_copper_clearance(
-                            high.object, low.object);
+                        measure_shapes(
+                            high.shape, low.shape);
                     if (!std::isfinite(
                             measurement.edge_gap_mm) ||
                         measurement.edge_gap_mm +

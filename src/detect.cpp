@@ -982,6 +982,37 @@ eda_fixer::ClearanceCopperObject clearance_object_from_json(
             : 0;
     object.arc_angle_deg =
         clearance_number(value, "arcAngleDeg");
+    object.pour_id =
+        clearance_text(value, "pourId");
+    if (value.contains("rings") &&
+        value["rings"].is_array()) {
+        for (const json& ring_value :
+             value["rings"]) {
+            if (!ring_value.is_array()) {
+                continue;
+            }
+            std::vector<eda_fixer::ClearancePoint> ring;
+            for (const json& point_value :
+                 ring_value) {
+                if (!point_value.is_object()) {
+                    continue;
+                }
+                eda_fixer::ClearancePoint point;
+                point.x_mil =
+                    clearance_number(point_value, "x");
+                point.y_mil =
+                    clearance_number(point_value, "y");
+                if (std::isfinite(point.x_mil) &&
+                    std::isfinite(point.y_mil)) {
+                    ring.push_back(point);
+                }
+            }
+            if (!ring.empty()) {
+                object.pour_rings.push_back(
+                    std::move(ring));
+            }
+        }
+    }
     return object;
 }
 
@@ -1010,6 +1041,17 @@ json clearance_object_evidence(
     }
     if (object.kind == "Arc") {
         evidence["arcAngleDeg"] = object.arc_angle_deg;
+    }
+    if (object.kind == "Pour") {
+        evidence["pourId"] = object.pour_id;
+        evidence["pourRingCount"] =
+            object.pour_rings.size();
+        std::size_t boundary_point_count = 0;
+        for (const auto& ring : object.pour_rings) {
+            boundary_point_count += ring.size();
+        }
+        evidence["pourBoundaryPointCount"] =
+            boundary_point_count;
     }
     return evidence;
 }
@@ -2526,6 +2568,10 @@ int main(int argc, char** argv) {
         "      } "
         "      const layer = poured.getState_Layer(); "
         "      const fills = poured.getState_PourFills(); "
+        "      const clearanceRings = []; "
+        "      let clearancePourFailed = false; "
+        "      const clearanceDomain = highLowVoltageConfig.enabled "
+        "        ? highLowVoltageDomain(pourNet) : ''; "
         "      for (const fill of fills) { "
         "        if (!fill || !fill.fill || !fill.path) continue; "
         "        edgeCopperSurfaces.push({ "
@@ -2533,6 +2579,24 @@ int main(int argc, char** argv) {
         "          primitiveId: poured.getState_PrimitiveId(), "
         "          net: pourNet, layer, path: fill.path "
         "        }); "
+        "        if (clearanceDomain) { "
+        "          try { "
+        "            const polygons = fill.path.toPolygon(); "
+        "            for (const polygon of polygons) { "
+        "              const points = polygon.discretize({ step: 2 }); "
+        "              const ring = points.map(point => ({ "
+        "                x: Number(Number(point.x).toFixed(4)), "
+        "                y: Number(Number(point.y).toFixed(4)) "
+        "              })).filter(point => "
+        "                Number.isFinite(point.x) && "
+        "                Number.isFinite(point.y)); "
+        "              if (ring.length >= 3) "
+        "                clearanceRings.push(ring); "
+        "            } "
+        "          } catch (error) { "
+        "            clearancePourFailed = true; "
+        "          } "
+        "        } "
         "        try { "
         "        for (const via of vias) { "
         "          if (!via.net || via.net === pourNet || "
@@ -2560,6 +2624,20 @@ int main(int argc, char** argv) {
         "        } "
         "        } catch (error) { "
         "          planeGeometrySkipped += 1; "
+        "        } "
+        "      } "
+        "      if (clearanceDomain) { "
+        "        if (clearanceRings.length) { "
+        "          highLowVoltageCandidates.push({ "
+        "            kind: 'Pour', "
+        "            primitiveId: poured.getState_PrimitiveId(), "
+        "            pourId: pourId || '', "
+        "            net: pourNet, layer: String(layer), "
+        "            rings: clearanceRings, "
+        "            voltageDomain: clearanceDomain "
+        "          }); "
+        "        } else if (clearancePourFailed || fills.length) { "
+        "          highLowVoltageUnsupportedObjects += 1; "
         "        } "
         "      } "
         "    } "
@@ -3425,10 +3503,10 @@ int main(int argc, char** argv) {
         {"highLowVoltageAnalyzedPairs", 0},
         {"highLowVoltageExcludedObjects", 0},
         {"highLowVoltageUnsupportedObjects", 0},
-        {"highLowVoltagePourCheck", "skipped"},
-        {"highLowVoltagePourSkipReason",
-         "Copper pours are not included in the high/low "
-         "voltage clearance v1 check; review planes separately."},
+        {"highLowVoltagePourCheck",
+         safety_clearance_config.enabled
+             ? "pending" : "disabled"},
+        {"highLowVoltagePourSkipReason", ""},
         {"diagnostics", 0},
     };
 
@@ -3521,6 +3599,16 @@ int main(int argc, char** argv) {
         pcb_report["highLowVoltageCheckPerformed"] =
             safety_clearance_config.enabled &&
             data.value("ready", false);
+        if (safety_clearance_config.enabled &&
+            data.value("ready", false)) {
+            pcb_report["highLowVoltagePourCheck"] =
+                "included";
+            if (data.value("unmappedPouredCount", 0) > 0) {
+                pcb_report["highLowVoltagePourSkipReason"] =
+                    "Internal plane pours without a pour "
+                    "primitive mapping are skipped.";
+            }
+        }
 
         if (data.contains("pcb") && data["pcb"].is_object()) {
             pcb_report["pcbName"] =

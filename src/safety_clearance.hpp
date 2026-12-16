@@ -38,8 +38,13 @@ enum class VoltageDomain {
     Low,
 };
 
+struct ClearancePoint {
+    double x_mil = 0.0;
+    double y_mil = 0.0;
+};
+
 struct ClearanceCopperObject {
-    std::string kind;  // Track, Via, Pad
+    std::string kind;  // Track, Arc, Via, Pad, Pour
     std::string primitive_id;
     std::string net;
     std::string layer;
@@ -57,6 +62,8 @@ struct ClearanceCopperObject {
     double pad_corner_round = 0.0;
     int pad_sides = 0;
     double arc_angle_deg = 0.0;
+    std::string pour_id;
+    std::vector<std::vector<ClearancePoint>> pour_rings;
 };
 
 struct ClearanceMeasurement {
