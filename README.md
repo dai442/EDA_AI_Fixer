@@ -73,7 +73,9 @@ tools execute only policy-approved changes and verify the result.
 | Suggest | 缺失去耦电容、孤立器件 |
 | Refuse | 强电/弱电安全间距不足、未知问题、动作不在白名单或无法证明唯一安全结果 |
 
-默认流程只检测和规划。执行电气修改必须先生成审批记录，再使用 `--apply`。
+默认流程只检测和规划。执行电气修改必须先生成审批记录，再由 `safe_run`
+调用唯一写入执行器 `apply_plan`。AI 只能提出结构化建议，不能决定执行或
+直接修改工程。
 
 ## 构建
 
@@ -108,6 +110,10 @@ build/apply_plan
 build/safe_run
 build/snapshot
 ```
+
+旧原型 `agent`、`test_api`、`test_llm` 已从默认构建移除。`propose` 始终
+只读；`set_value` 和 `rename_designator` 仅保留只读预检，传入 `--apply`
+会被明确拒绝。所有真实写入统一经过 `plan -> approve -> safe_run -> apply_plan`。
 
 ## 环境变量
 
@@ -652,6 +658,7 @@ SHA-256 全量校验，不依赖重命名工程目录。
 - 快照创建和恢复使用 SHA-256 校验。
 - 底层 `snapshot restore` 必须显式传入 `--apply`；`fix --rollback` 和 `safe_run` 自动回滚只在用户显式发起恢复或已批准执行失败后触发。
 - 电气动作必须在上层计划中存在有效审批记录。
+- `apply_plan` 是默认构建中唯一允许调用 EDA 组件更新和持久化 API 的可执行程序；`propose`、`set_value` 和 `rename_designator` 只读。
 
 ## License
 
@@ -1025,4 +1032,6 @@ cp models.example.json models.json
 ./build/propose --session SESSION --project-id PROJECT --schematic CLI_test --page P1 --designator U1 --request "将 Value 设置为 10K" --compare-all
 ```
 
-`--compare-all` 只生成和验证计划，禁止与 `--apply` 组合。模型不能绕过策略白名单、审批、快照和回滚。Web 控制台也提供“多模型修复计划对比”面板。
+`propose` 只生成和验证计划，不提供工程写入模式，传入 `--apply` 会直接报错。
+模型不能绕过策略白名单、审批、快照、`safe_run` 和回滚。Web 控制台也提供
+“多模型修复计划对比”面板。

@@ -20,7 +20,6 @@ struct Arguments {
     std::string page;
     std::string designator;
     std::string value;
-    bool dry_run = true;
 };
 
 void usage() {
@@ -29,7 +28,10 @@ void usage() {
         << "  set_value --session ID --project-id ID \\\n"
         << "            --schematic NAME --page NAME \\\n"
         << "            --designator REF --value VALUE \\\n"
-        << "            [--apply] [--cli PATH]\n";
+        << "            [--cli PATH]\n"
+        << "\n"
+        << "set_value is a read-only preflight. Use fix/run, approve "
+        << "and safe-run to execute approved plans.\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -84,12 +86,12 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (option == "--dry-run") {
-            args.dry_run = true;
             continue;
         }
         if (option == "--apply") {
-            args.dry_run = false;
-            continue;
+            return fail(
+                "set_value is read-only; use fix/run, approve and safe-run "
+                "for deterministic execution");
         }
 
         bool parsed = true;
@@ -182,66 +184,16 @@ int main(int argc, char** argv) {
     }
     writable["Value"] = args.value;
 
-    if (args.dry_run) {
-        std::cout << json({
-            {"ok", true},
-            {"changed", false},
-            {"dryRun", true},
-            {"designator", args.designator},
-            {"primitiveId", component["primitiveId"]},
-            {"beforeValue", before_value},
-            {"afterValue", args.value},
-            {"properties", writable},
-        }).dump(2) << '\n';
-        return 0;
-    }
-
-    json update = target;
-    update["primitiveId"] = component["primitiveId"];
-    update["properties"] = writable;
-
-    const std::string update_code =
-        "const request = " + update.dump() +
-        "; const updated = "
-        "await eda.sch_SourcePrimitiveComponent.update(request); "
-        "if (!updated.ok) return { updated }; "
-        "const persisted = await eda.sch_SourceDocument.waitForPersistReady({"
-        "projectId: request.projectId, timeoutMs: 30000 }); "
-        "const after = await eda.sch_SourcePrimitiveComponent.get({"
-        "projectId: request.projectId, schematicName: request.schematicName, "
-        "pageName: request.pageName, designator: " +
-        json(args.designator).dump() +
-        "}); "
-        "const afterValue = after && after.ok && after.value ? "
-        "after.value.properties.Value : null; "
-        "return { updated, persisted, afterValue };";
-
-    const auto update_response = cli.invoke(update_code);
-    if (!update_response.body.is_null()) {
-        std::cout << update_response.body.dump(2) << '\n';
-    } else {
-        print_cli_error(update_response);
-    }
-
-    if (!update_response.ok || !update_response.body.contains("value") ||
-        !update_response.body["value"].is_object()) {
-        return fail("Update invocation failed");
-    }
-
-    const json& result = update_response.body["value"];
-    if (!result.contains("updated") ||
-        !result["updated"].value("ok", false)) {
-        return fail("EDA rejected the component update");
-    }
-    if (!result.contains("persisted") ||
-        !result["persisted"].value("ok", false)) {
-        return fail("Component update did not persist");
-    }
-    if (!result.contains("afterValue") ||
-        !result["afterValue"].is_string() ||
-        result["afterValue"] != args.value) {
-        return fail("Post-update verification failed");
-    }
-
+    std::cout << json({
+        {"ok", true},
+        {"changed", false},
+        {"dryRun", true},
+        {"readOnly", true},
+        {"designator", args.designator},
+        {"primitiveId", component["primitiveId"]},
+        {"beforeValue", before_value},
+        {"afterValue", args.value},
+        {"properties", writable},
+    }).dump(2) << '\n';
     return 0;
 }

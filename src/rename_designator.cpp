@@ -19,7 +19,6 @@ struct Arguments {
     std::string page;
     std::string designator;
     std::string new_designator;
-    bool apply = false;
 };
 
 void usage() {
@@ -28,8 +27,10 @@ void usage() {
         << "  rename_designator --session ID --project-id ID \\\n"
         << "                    --schematic NAME --page NAME \\\n"
         << "                    --designator OLD \\\n"
-        << "                    --new-designator NEW [--apply] \\\n"
-        << "                    [--cli PATH]\n";
+        << "                    --new-designator NEW [--cli PATH]\n"
+        << "\n"
+        << "rename_designator is a read-only preflight. Use fix/run, "
+        << "approve and safe-run to execute approved plans.\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -74,8 +75,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (option == "--apply") {
-            args.apply = true;
-            continue;
+            return fail(
+                "rename_designator is read-only; use fix/run, approve "
+                "and safe-run for deterministic execution");
         }
 
         bool parsed = true;
@@ -159,59 +161,13 @@ int main(int argc, char** argv) {
         return fail("Target component has no primitiveId");
     }
 
-    if (!args.apply) {
-        std::cout << json({
-                         {"ok", true},
-                         {"dryRun", true},
-                         {"oldDesignator", args.designator},
-                         {"newDesignator", args.new_designator},
-                         {"primitiveId", current["primitiveId"]},
-                     }).dump(2)
-                  << '\n';
-        return 0;
-    }
-
-    const std::string apply_code =
-        "const identity = " + identity.dump() +
-        "; const updated = await eda.sch_SourcePrimitiveComponent.update({"
-        "...identity, primitiveId: " +
-        json(current["primitiveId"]).dump() +
-        ", designator: " + new_designator +
-        "}); if (!updated.ok) return { updated }; "
-        "const persisted = "
-        "await eda.sch_SourceDocument.waitForPersistReady({"
-        "projectId: identity.projectId, timeoutMs: 30000 }); "
-        "const after = await eda.sch_SourcePrimitiveComponent.get({"
-        "...identity, designator: " +
-        new_designator +
-        "}); return { updated, persisted, "
-        "afterDesignator: after && after.ok && after.value ? "
-        "after.value.designator : null, after };";
-
-    const auto applied = cli.invoke(apply_code);
-    if (!applied.ok || !applied.body.contains("value") ||
-        !applied.body["value"].is_object()) {
-        std::cerr << applied.body.dump(2) << '\n';
-        return fail("Rename execution failed");
-    }
-
-    const json& result = applied.body["value"];
-    if (!result.contains("updated") ||
-        !result["updated"].value("ok", false) ||
-        !result.contains("persisted") ||
-        !result["persisted"].value("ok", false) ||
-        !result.contains("afterDesignator") ||
-        result["afterDesignator"] != args.new_designator) {
-        std::cerr << result.dump(2) << '\n';
-        return fail("Rename verification failed");
-    }
-
     std::cout << json({
                      {"ok", true},
+                     {"dryRun", true},
+                     {"readOnly", true},
                      {"oldDesignator", args.designator},
                      {"newDesignator", args.new_designator},
                      {"primitiveId", current["primitiveId"]},
-                     {"applied", result},
                  }).dump(2)
               << '\n';
     return 0;

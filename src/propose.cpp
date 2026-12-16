@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -25,16 +24,19 @@ struct Arguments {
     std::string model_name;
     bool list_models = false;
     bool compare_all = false;
-    bool apply = false;
 };
 
 void usage() {
     std::cout
         << "Usage:\n"
+        << "  propose --list-models\n"
         << "  propose --session ID --project-id ID \\\n"
         << "          --schematic NAME --page NAME \\\n"
         << "          --designator REF --request TEXT \\\n"
-        << "          [--apply] [--cli PATH]\n";
+        << "          [--model NAME] [--compare-all] [--cli PATH]\n"
+        << "\n"
+        << "propose is read-only. Use fix/run, approve and safe-run "
+        << "to execute approved plans.\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -130,8 +132,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (option == "--apply") {
-            args.apply = true;
-            continue;
+            return fail(
+                "propose is read-only; use fix/run, approve and safe-run "
+                "for deterministic execution");
         }
         if (option == "--list-models") {
             args.list_models = true;
@@ -302,10 +305,6 @@ int main(int argc, char** argv) {
     };
 
     if (args.compare_all) {
-        if (args.apply) {
-            return fail("--compare-all cannot be combined with --apply");
-        }
-
         json comparisons = json::array();
         for (const auto& candidate : model_configs) {
             json item = {
@@ -407,82 +406,10 @@ int main(int argc, char** argv) {
         const json plan =
             validate_plan(parse_tool_arguments(call["function"]["arguments"]),
                           args, current_value);
-
-        if (!args.apply) {
-            std::cout << json({
-                             {"ok", true},
-                             {"mode", "proposal-only"},
-                             {"plan", plan},
-                         }).dump(2)
-                      << '\n';
-            return 0;
-        }
-
-        if (!component.contains("primitiveId") ||
-            !component["primitiveId"].is_string()) {
-            return fail("Target component has no primitiveId");
-        }
-
-        const std::vector<std::string> reserved = {
-            "Symbol",      "SymbolName", "Device",    "DeviceName",
-            "Devices",     "Footprint",  "FootprintName", "Footprints",
-            "Unique ID",
-        };
-
-        json writable = json::object();
-        for (auto it = properties.begin(); it != properties.end(); ++it) {
-            if (std::find(reserved.begin(), reserved.end(), it.key()) ==
-                reserved.end()) {
-                writable[it.key()] = it.value();
-            }
-        }
-        writable["Value"] = plan["proposedValue"];
-
-        json update = identity;
-        update["primitiveId"] = component["primitiveId"];
-        update["properties"] = writable;
-
-        const std::string update_code =
-            "const request = " + update.dump() +
-            "; const updated = "
-            "await eda.sch_SourcePrimitiveComponent.update(request); "
-            "if (!updated.ok) return { updated }; "
-            "const persisted = "
-            "await eda.sch_SourceDocument.waitForPersistReady({"
-            "projectId: request.projectId, timeoutMs: 30000 }); "
-            "const after = await eda.sch_SourcePrimitiveComponent.get({"
-            "projectId: request.projectId, "
-            "schematicName: request.schematicName, "
-            "pageName: request.pageName, designator: " +
-            json(args.designator).dump() +
-            "}); "
-            "const afterValue = after && after.ok && after.value ? "
-            "after.value.properties.Value : null; "
-            "return { updated, persisted, afterValue };";
-
-        const auto write_response = eda.invoke(update_code);
-        if (!write_response.ok || !write_response.body.contains("value") ||
-            !write_response.body["value"].is_object()) {
-            std::cerr << write_response.body.dump(2) << '\n';
-            return fail("Failed to execute the repair plan");
-        }
-
-        const json& applied = write_response.body["value"];
-        if (!applied.contains("updated") ||
-            !applied["updated"].value("ok", false) ||
-            !applied.contains("persisted") ||
-            !applied["persisted"].value("ok", false) ||
-            !applied.contains("afterValue") ||
-            applied["afterValue"] != plan["proposedValue"]) {
-            std::cerr << applied.dump(2) << '\n';
-            return fail("Repair verification failed");
-        }
-
         std::cout << json({
                          {"ok", true},
-                         {"mode", "applied"},
+                         {"mode", "proposal-only"},
                          {"plan", plan},
-                         {"applied", applied},
                      }).dump(2)
                   << '\n';
         return 0;

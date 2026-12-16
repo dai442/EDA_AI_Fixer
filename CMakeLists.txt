@@ -11,16 +11,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-function(add_eda_target target source)
-  add_executable(${target} ${source})
-  target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_compile_definitions(${target} PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-  target_link_libraries(${target} PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
-endfunction()
-
-add_eda_target(agent src/agent.cpp)
-add_eda_target(test_api src/test_api.cpp)
-add_eda_target(test_llm src/test_llm.cpp)
+# Legacy agent/test_api/test_llm prototypes are intentionally excluded
+# from the default build. Only apply_plan may call EDA mutation APIs.
 add_executable(inspect src/inspect.cpp src/eda_api.cpp)
 target_include_directories(inspect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_executable(set_value src/set_value.cpp src/eda_api.cpp)
@@ -383,4 +375,13 @@ add_test(
   NAME safety_reference_contract
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safety_reference_runner.py
+)
+
+add_test(
+  NAME safety_chain_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safety_chain_contract.py
+          $<TARGET_FILE:propose>
+          $<TARGET_FILE:set_value>
+          $<TARGET_FILE:rename_designator>
 )
