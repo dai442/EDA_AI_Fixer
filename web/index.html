@@ -478,6 +478,7 @@
       <button id="statusButton" class="secondary">当前运行</button>
       <button id="historyButton" class="secondary">运行历史</button>
       <button id="metricsButton" class="secondary">运行指标</button>
+      <button id="securityButton" class="secondary">安全统计</button>
       <button id="reportButton" class="secondary">修复报告</button>
       <button id="reflectionButton" class="secondary">执行复盘</button>
       <button id="diffButton" class="secondary">快照差异</button>
@@ -745,6 +746,19 @@ const localizedEvidenceLabels = {
   component: "元件位号",
   componentName: "器件名称",
   sampledBoundaryPointCount: "覆铜边界采样点数",
+  geometryQuality: "几何近似方式",
+  strokeWidthMil: "网格线宽（密耳）",
+  strokePathCount: "网格路径数量",
+  strokePointCount: "网格采样点数",
+  gridFill: "是否网格覆铜",
+  fillMode: "填充模式",
+  envelope: "是否使用包络近似",
+  lineWidthMil: "线宽（密耳）",
+  samplingMarginMil: "采样余量（密耳）",
+  polygonCount: "多边形数量",
+  pcbScope: "板级作用域",
+  pcbUuid: "PCB UUID",
+  baseFingerprint: "原始问题指纹",
 };
 
 Object.assign(issueExplanations, {
@@ -2973,9 +2987,47 @@ async function getAux(path, label) {
   }
 }
 
+async function getSecurityAux() {
+  try {
+    setBusy(true);
+    notice("正在读取安全统计……");
+    const result = await request(
+      withRunsRoot("/api/metrics?limit=20&format=json")
+    );
+    const data = result.data || {};
+    const security = data.security || {};
+    const rows = [
+      ["统计运行数", data.runCount ?? 0],
+      ["强电/弱电规则启用运行数", security.highLowVoltageEnabledRuns ?? 0],
+      ["强电/弱电问题数", security.highLowVoltageDiagnostics ?? 0],
+      ["强电/弱电违规对象对数", security.highLowVoltageViolatingPairs ?? 0],
+      ["强电/弱电重叠对象对数", security.highLowVoltageOverlappingPairs ?? 0],
+      ["强电/弱电不支持对象数", security.highLowVoltageUnsupportedObjects ?? 0],
+      ["网格覆铜填充数", security.pouredGridFillCount ?? 0],
+      ["PrimitiveFill 铜层填充数", security.primitiveFillCount ?? 0],
+      ["PrimitiveFill 不支持数", security.primitiveFillUnsupportedCount ?? 0],
+      ["铜到板边问题数", security.boardEdgeDiagnostics ?? 0],
+      ["过孔间距问题数", security.viaClearanceDiagnostics ?? 0],
+      ["过孔与覆铜间距问题数", security.viaPlaneDiagnostics ?? 0],
+    ];
+    $("aux").textContent = [
+      "安全统计",
+      "",
+      ...rows.map(([label, value]) => `${label}：${value}`),
+    ].join("\n");
+    notice("安全统计已读取。", "ok");
+  } catch (error) {
+    $("aux").textContent = String(error);
+    notice("安全统计读取失败。", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
 $("statusButton").addEventListener("click", () => getAux("/api/status", "当前状态"));
 $("historyButton").addEventListener("click", () => getAux("/api/history?limit=10", "运行历史"));
 $("metricsButton").addEventListener("click", () => getAux("/api/metrics?limit=20", "运行指标"));
+$("securityButton").addEventListener("click", getSecurityAux);
 $("reportButton").addEventListener("click", () => getAux("/api/report?runId=latest", "修复报告"));
 $("diffButton").addEventListener("click", () => getAux("/api/diff?runId=latest", "运行差异"));
 

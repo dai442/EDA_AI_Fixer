@@ -17,6 +17,20 @@ timeout_header = (ROOT / "src" / "process_timeout.hpp").read_text(
 detect_all_source = (ROOT / "scripts" / "detect_all.py").read_text(
     encoding="utf-8"
 )
+gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+
+for pattern in (
+    "build/",
+    "runs/",
+    "web/server.log",
+    "models.json",
+    "rules.json",
+    "device-semantics.json",
+    "__pycache__/",
+    "*.pyc",
+):
+    assert pattern in gitignore, pattern
+assert "src/agent\n" not in gitignore
 
 for source in (run_source, resume_source):
     assert "scripts/detect_all.py" in source

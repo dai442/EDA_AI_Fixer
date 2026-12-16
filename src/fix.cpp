@@ -842,6 +842,17 @@ int show_metrics(const Arguments& args) {
     std::size_t netlist_pass_runs = 0;
     std::size_t introduced_drc = 0;
     std::size_t resolved_drc = 0;
+    std::size_t high_low_enabled_runs = 0;
+    std::size_t high_low_diagnostics = 0;
+    std::size_t high_low_violating_pairs = 0;
+    std::size_t high_low_overlap_pairs = 0;
+    std::size_t high_low_unsupported = 0;
+    std::size_t poured_grid_fill_count = 0;
+    std::size_t primitive_fill_count = 0;
+    std::size_t primitive_fill_unsupported = 0;
+    std::size_t board_edge_diagnostics = 0;
+    std::size_t via_clearance_diagnostics = 0;
+    std::size_t via_plane_diagnostics = 0;
     std::size_t duration_samples = 0;
     double duration_total_ms = 0;
 
@@ -869,9 +880,47 @@ int show_metrics(const Arguments& args) {
                 if (detect.contains("issues") &&
                     detect["issues"].is_array()) {
                     for (const json& issue : detect["issues"]) {
-                        ++issue_counts[
-                            json_string(issue, "code", "UNKNOWN")];
+                        const std::string code = json_string(
+                            issue, "code", "UNKNOWN");
+                        ++issue_counts[code];
+                        if (code == "VIA_CLEARANCE_CONFLICT") {
+                            ++via_clearance_diagnostics;
+                        } else if (
+                            code ==
+                            "VIA_PLANE_CLEARANCE_CONFLICT") {
+                            ++via_plane_diagnostics;
+                        }
                     }
+                }
+                const json pcb =
+                    detect.value("pcb", json::object());
+                if (pcb.is_object()) {
+                    if (pcb.value(
+                            "highLowVoltageEnabled", false)) {
+                        ++high_low_enabled_runs;
+                    }
+                    high_low_diagnostics +=
+                        pcb.value(
+                            "highLowVoltageDiagnostics", 0);
+                    high_low_violating_pairs +=
+                        pcb.value(
+                            "highLowVoltageViolatingPairs", 0);
+                    high_low_overlap_pairs +=
+                        pcb.value(
+                            "highLowVoltageOverlappingPairs", 0);
+                    high_low_unsupported +=
+                        pcb.value(
+                            "highLowVoltageUnsupportedObjects",
+                            0);
+                    poured_grid_fill_count +=
+                        pcb.value("pouredGridFillCount", 0);
+                    primitive_fill_count +=
+                        pcb.value("primitiveFillCount", 0);
+                    primitive_fill_unsupported +=
+                        pcb.value(
+                            "primitiveFillUnsupportedCount", 0);
+                    board_edge_diagnostics +=
+                        pcb.value("boardEdgeDiagnostics", 0);
                 }
             }
         }
@@ -1028,6 +1077,31 @@ int show_metrics(const Arguments& args) {
         {"actionCounts", count_map_to_json(action_counts)},
         {"selectionSources",
          count_map_to_json(selector_counts)},
+        {"security",
+         {
+             {"highLowVoltageEnabledRuns",
+              high_low_enabled_runs},
+             {"highLowVoltageDiagnostics",
+              high_low_diagnostics},
+             {"highLowVoltageViolatingPairs",
+              high_low_violating_pairs},
+             {"highLowVoltageOverlappingPairs",
+              high_low_overlap_pairs},
+             {"highLowVoltageUnsupportedObjects",
+              high_low_unsupported},
+             {"pouredGridFillCount",
+              poured_grid_fill_count},
+             {"primitiveFillCount",
+              primitive_fill_count},
+             {"primitiveFillUnsupportedCount",
+              primitive_fill_unsupported},
+             {"boardEdgeDiagnostics",
+              board_edge_diagnostics},
+             {"viaClearanceDiagnostics",
+              via_clearance_diagnostics},
+             {"viaPlaneDiagnostics",
+              via_plane_diagnostics},
+         }},
     };
 
     std::ostringstream markdown;
@@ -1048,6 +1122,30 @@ int show_metrics(const Arguments& args) {
     markdown << "| 回滚率 | " << rollback_rate << "% |\n";
     markdown << "| 平均步骤耗时 | " << average_duration
              << " ms |\n\n";
+    markdown << "## 安全统计\n\n";
+    markdown << "| 安全指标 | 值 |\n| --- | ---: |\n";
+    markdown << "| 强电/弱电规则启用运行数 | "
+             << high_low_enabled_runs << " |\n";
+    markdown << "| 强电/弱电问题数 | "
+             << high_low_diagnostics << " |\n";
+    markdown << "| 强电/弱电违规对象对数 | "
+             << high_low_violating_pairs << " |\n";
+    markdown << "| 强电/弱电重叠对象对数 | "
+             << high_low_overlap_pairs << " |\n";
+    markdown << "| 强电/弱电不支持对象数 | "
+             << high_low_unsupported << " |\n";
+    markdown << "| 网格覆铜填充数 | "
+             << poured_grid_fill_count << " |\n";
+    markdown << "| PrimitiveFill 铜层填充数 | "
+             << primitive_fill_count << " |\n";
+    markdown << "| PrimitiveFill 不支持数 | "
+             << primitive_fill_unsupported << " |\n";
+    markdown << "| 铜到板边问题数 | "
+             << board_edge_diagnostics << " |\n";
+    markdown << "| 过孔间距问题数 | "
+             << via_clearance_diagnostics << " |\n";
+    markdown << "| 过孔与覆铜间距问题数 | "
+             << via_plane_diagnostics << " |\n\n";
     markdown << "## 问题类型\n\n";
     markdown << "| 类型 | 次数 |\n| --- | ---: |\n";
     for (const auto& entry : issue_counts) {

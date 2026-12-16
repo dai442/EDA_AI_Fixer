@@ -404,3 +404,10 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_safety_contract.py
 )
+
+add_test(
+  NAME security_metrics
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_security_metrics.py
+          $<TARGET_FILE:fix>
+)
