@@ -37,6 +37,14 @@ PROPOSE_BIN = REPO_ROOT / "build" / "propose"
 DECIDE_BIN = REPO_ROOT / "build" / "decide"
 VISUAL_CAPTURE_BIN = REPO_ROOT / "build" / "visual_capture"
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
+STUDIO_EVIDENCE_DIR = (
+    REPO_ROOT / "build" / "safety-reference-report"
+)
+STUDIO_EVIDENCE_MODES = (
+    ("projected", "跨层投影检查"),
+    ("same-layer", "同层间距检查"),
+)
+MAX_STUDIO_EVIDENCE_BYTES = 5 * 1024 * 1024
 AGENT_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "agent_context.py"
 AGENT_PLAN_SCRIPT = REPO_ROOT / "scripts" / "agent_plan.py"
 AGENT_REFLECTION_SCRIPT = (
@@ -981,6 +989,115 @@ def run_visual_review(payload, runs_root):
             issue_path.unlink(missing_ok=True)
 
 
+def load_studio_evidence(directory=None):
+    evidence_dir = Path(
+        directory if directory is not None else STUDIO_EVIDENCE_DIR
+    ).resolve()
+    report_path = evidence_dir / "safety-reference-report.json"
+    report = {}
+    report_size = 0
+    try:
+        if report_path.is_file():
+            report_size = report_path.stat().st_size
+    except OSError:
+        report_size = 0
+    if 0 < report_size <= 8 * 1024 * 1024:
+        try:
+            loaded = json.loads(
+                report_path.read_text(encoding="utf-8")
+            )
+            if isinstance(loaded, dict):
+                report = loaded
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            report = {}
+
+    visual = report.get("visualEvidence")
+    visual_items = (
+        visual.get("items")
+        if isinstance(visual, dict)
+        else {}
+    )
+    if not isinstance(visual_items, dict):
+        visual_items = {}
+
+    items = []
+    for mode, label in STUDIO_EVIDENCE_MODES:
+        filename = f"safety-evidence-{mode}.png"
+        candidate = (evidence_dir / filename).resolve()
+        if candidate.parent != evidence_dir or not candidate.is_file():
+            continue
+        try:
+            size = candidate.stat().st_size
+        except OSError:
+            continue
+        if size <= 0 or size > MAX_STUDIO_EVIDENCE_BYTES:
+            continue
+        try:
+            image_bytes = candidate.read_bytes()
+        except OSError:
+            continue
+        if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            continue
+        metadata = visual_items.get(mode)
+        if not isinstance(metadata, dict):
+            metadata = {}
+        gap = metadata.get("copperEdgeGapMm")
+        required = metadata.get("requiredClearanceMm")
+        overlap = metadata.get("copperOverlap")
+        items.append({
+            "id": mode,
+            "label": label,
+            "layerMode": mode,
+            "imageFile": filename,
+            "imageDataUrl": (
+                "data:image/png;base64,"
+                + base64.b64encode(image_bytes).decode("ascii")
+            ),
+            "byteCount": size,
+            "pcbName": str(metadata.get("pcbName") or ""),
+            "highVoltageNet": str(
+                metadata.get("highVoltageNet") or ""
+            ),
+            "lowVoltageNet": str(
+                metadata.get("lowVoltageNet") or ""
+            ),
+            "copperEdgeGapMm": (
+                float(gap)
+                if isinstance(gap, (int, float))
+                else None
+            ),
+            "requiredClearanceMm": (
+                float(required)
+                if isinstance(required, (int, float))
+                else None
+            ),
+            "copperOverlap": (
+                overlap if isinstance(overlap, bool) else None
+            ),
+        })
+
+    project = report.get("project")
+    safe_project = {}
+    if isinstance(project, dict):
+        for key in ("kind", "schematicName", "pageName"):
+            value = project.get(key)
+            if isinstance(value, str) and value:
+                safe_project[key] = value
+    generated = report.get("generatedAtUnix")
+    return {
+        "ok": True,
+        "available": bool(items),
+        "source": "safety-reference-report",
+        "generatedAtUnix": (
+            generated
+            if isinstance(generated, (int, float))
+            else None
+        ),
+        "project": safe_project,
+        "items": items,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EDAFixerWeb/0.1"
 
@@ -1218,6 +1335,10 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/api/"):
                 if not self.require_auth() or not self.require_csrf():
                     return
+
+            if parsed.path == "/api/studio-evidence":
+                self.send_json(load_studio_evidence())
+                return
 
             if parsed.path == "/api/status":
                 args = ["--status"]

@@ -215,6 +215,12 @@
       background: linear-gradient(90deg, transparent, var(--accent), transparent);
       animation: scan 1.15s linear infinite;
     }
+    .progress-note {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
     @keyframes scan {
       from { transform: translateX(-110%); }
       to { transform: translateX(330%); }
@@ -366,6 +372,120 @@
     }
     .evidence-item span { display: block; color: var(--muted); font-size: 11px; }
     .evidence-item strong { display: block; margin-top: 5px; font-size: 13px; word-break: break-word; }
+    .evidence-section { padding: 22px 24px; }
+    .evidence-summary { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .evidence-gallery {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .evidence-card {
+      background: rgba(7, 17, 31, 0.62);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 14px;
+      display: grid;
+      gap: 12px;
+    }
+    .evidence-card h3 { margin: 0; font-size: 16px; }
+    .evidence-image-button {
+      width: 100%;
+      min-height: 320px;
+      border: 0;
+      border-radius: 12px;
+      padding: 8px;
+      background: #050c16;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .evidence-image-button img {
+      width: 100%;
+      max-height: 430px;
+      object-fit: contain;
+      display: block;
+      border-radius: 8px;
+      transition: transform 0.25s ease;
+    }
+    .evidence-image-button:hover img { transform: scale(1.02); }
+    .evidence-caption {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .evidence-caption .danger { color: var(--danger); font-weight: 800; }
+    .evidence-caption .warning { color: var(--warn); font-weight: 800; }
+    .inline-evidence {
+      margin-top: 16px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(7, 17, 31, 0.62);
+      padding: 12px;
+    }
+    .inline-evidence .evidence-image-button {
+      min-height: 240px;
+    }
+    .inline-evidence img { max-height: 360px; }
+    .evidence-inline-note {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .group-count {
+      margin-left: auto;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 3px 9px;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .group-scope {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .scope-chip {
+      border: 1px solid rgba(143, 168, 193, 0.2);
+      border-radius: 999px;
+      background: rgba(7, 17, 31, 0.55);
+      color: var(--muted);
+      padding: 4px 9px;
+      font-size: 11px;
+    }
+    .instance-list {
+      display: grid;
+      gap: 6px;
+      margin: 12px 0;
+      max-height: 180px;
+      overflow: auto;
+      padding-right: 3px;
+    }
+    .instance-button {
+      text-align: left;
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: rgba(9, 21, 36, 0.78);
+      color: var(--text);
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .instance-button:hover { border-color: var(--accent-2); }
+    .instance-button.active {
+      border-color: var(--accent);
+      background: rgba(63, 224, 197, 0.09);
+    }
+    .instance-detail {
+      border-top: 1px solid var(--line);
+      margin-top: 12px;
+      padding-top: 14px;
+    }
     .pair-list { display: grid; gap: 8px; margin-top: 10px; }
     .pair-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 12px; color: var(--muted); }
     details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
@@ -390,10 +510,51 @@
       border-radius: 14px;
       white-space: pre-wrap;
     }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(2, 7, 14, 0.93);
+      backdrop-filter: blur(10px);
+      display: grid;
+      place-items: center;
+      padding: 72px 28px 28px;
+    }
+    .lightbox-body {
+      display: grid;
+      gap: 12px;
+      justify-items: center;
+      max-width: min(1100px, 100%);
+    }
+    .lightbox-body img {
+      max-width: 100%;
+      max-height: 82vh;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 30px 100px rgba(0, 0, 0, 0.62);
+      background: #050c16;
+    }
+    .lightbox-caption {
+      color: var(--text);
+      text-align: center;
+      font-size: 13px;
+    }
+    .lightbox-close {
+      position: fixed;
+      top: 20px;
+      right: 24px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(13, 27, 46, 0.92);
+      color: var(--text);
+      padding: 9px 14px;
+      font-weight: 700;
+    }
     footer { color: var(--muted); text-align: center; padding: 0 20px 40px; font-size: 12px; }
     @media (max-width: 1080px) {
       .stats { grid-template-columns: repeat(3, 1fr); }
       .overview-grid, .workbench { grid-template-columns: 1fr; }
+      .evidence-gallery { grid-template-columns: 1fr; }
       .detail-panel { position: static; }
       .fields { grid-template-columns: 1fr; }
     }
@@ -423,9 +584,9 @@
   <main>
     <section class="hero">
       <div>
-        <p class="eyebrow">LOCAL SAFETY WORKBENCH</p>
+        <p class="eyebrow">本地安全体检工作台</p>
         <h1>拖入工程，<br>立即发现危险。</h1>
-        <p>确定性引擎自动检查全部 PCB、强电/弱电安全间距、过孔、覆铜和板边。无需和 AI 对话，也不会修改源工程。</p>
+        <p>确定性引擎自动检查全部电路板、强电/弱电安全间距、过孔、覆铜和板边。无需和 AI 对话，也不会修改源工程。</p>
       </div>
       <div class="ai-boundary">AI 不参与检测决策<br>写入必须人工确认</div>
     </section>
@@ -461,9 +622,23 @@
         <span class="muted" id="progressStep">准备中</span>
       </div>
       <div class="scanbar"></div>
+      <p class="progress-note">
+        真实 EDA 检测会逐块电路板执行，通常需要数分钟。页面仍在等待后端结果，请保持打开；完成后会自动显示检测结果。
+      </p>
     </section>
 
     <section id="errorBox" class="error-box hidden"></section>
+
+    <section id="evidenceSection" class="panel evidence-section hidden">
+      <div class="section-title">
+        <div>
+          <h3>真实安全证据截图</h3>
+          <div id="evidenceMeta" class="evidence-summary"></div>
+        </div>
+        <span class="pill ok">EDA 原图 · 确定性标注</span>
+      </div>
+      <div id="evidenceGallery" class="evidence-gallery"></div>
+    </section>
 
     <section id="results" class="results hidden">
       <div id="dangerBanner" class="danger-banner"></div>
@@ -502,12 +677,23 @@
 
   <footer>EDA Fixer Studio · 只读体检由确定性 C++/规则引擎执行 · 不调用云端模型</footer>
 
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="安全证据大图">
+    <button id="lightboxClose" class="lightbox-close" type="button">关闭</button>
+    <div class="lightbox-body">
+      <img id="lightboxImage" alt="安全证据大图">
+      <div id="lightboxCaption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     const state = {
       busy: false,
       detection: null,
+      evidence: [],
+      groups: [],
       selectedBoardIndex: null,
+      selectedGroupIndex: -1,
       selectedIssue: null,
     };
 
@@ -532,15 +718,112 @@
       DFM_VIA_IN_PAD: "盘中孔工艺提示",
       DFM_THIN_TRACE: "极细走线工艺提示",
       PCB_DECOUPLING_TOO_FAR: "去耦电容距离芯片过远",
-      PCB_ORPHAN_COMPONENT: "PCB 存在原理图没有的封装",
+      PCB_ORPHAN_COMPONENT: "电路板上存在原理图没有的封装",
+      POWER_TRACE_TOO_NARROW: "供电主干线过细",
+      DFM_BLIND_VIA: "盲埋孔工艺成本提示",
+      DIFF_PAIR_LENGTH_MISMATCH: "差分对长度差超限",
+      ATTRMATCHCODE: "元件属性与供应商编号不匹配",
+      COMPONENT_DETAIL_UNAVAILABLE: "元件信息不可读取",
+      PORTTONET: "端口与网络连接检查",
+      NETOBJECTONGRID: "网络对象栅格对齐检查",
+      OVERLAPPIN: "图元重叠",
+      SHOWDANDLING: "悬空导线",
+      CHECKFLOATPIN: "悬空引脚",
     };
 
     const policyLabels = {
-      refuse: "禁止 / Refuse",
-      confirm: "人工确认 / Confirm",
-      auto: "自动 / Auto",
-      suggest: "建议 / Suggest",
+      refuse: "禁止执行",
+      confirm: "人工确认",
+      auto: "自动规划",
+      suggest: "仅作建议",
     };
+
+    const layerModeLabels = {
+      projected: "跨层投影检查",
+      "same-layer": "同层间距检查",
+    };
+
+    const confidenceLabels = {
+      low: "低",
+      medium: "中",
+      high: "高",
+    };
+
+    const objectKindLabels = {
+      track: "走线",
+      arc: "铜弧",
+      pad: "焊盘",
+      via: "过孔",
+      pour: "覆铜",
+      poured: "实际覆铜",
+      fill: "铜层填充",
+      primitiveFill: "铜层填充图元",
+      polygon: "多边形铜对象",
+    };
+
+    const issueExplanations = {
+      HIGH_LOW_VOLTAGE_CLEARANCE:
+        "强电与弱电铜对象的实测间距低于配置阈值。同一网络对已合并为一条问题，证据保留最危险的对象对。",
+      COPPER_BOARD_EDGE_CLEARANCE:
+        "铜箔、焊盘、过孔或覆铜与板框边缘的距离低于规则要求。",
+      VIA_CLEARANCE_CONFLICT:
+        "不同网络的过孔铜边距离低于规则要求。",
+      VIA_PLANE_CLEARANCE_CONFLICT:
+        "过孔与不同网络覆铜之间的距离低于规则要求。",
+      FLOATING_PIN:
+        "该引脚没有连接到网络，也没有标记为“不连接”，处于电气悬空状态。",
+      DANGLING_WIRE:
+        "这段导线的端点没有连接到有效引脚，可能是绘制时留下的未完成导线。",
+      MISSING_VALUE:
+        "该元件缺少可识别的参数值，会影响物料清单和后续设计检查。",
+      ISOLATED_COMPONENT:
+        "该元件的所有引脚都没有连接到网络，可能是误放或尚未完成连线。",
+      MISSING_DECOUPLING:
+        "电源网络附近没有检测到连接电源与地的去耦电容。",
+      MULTIPLE_OUTPUT_DRIVERS:
+        "同一网络连接了两个或更多输出引脚，可能造成驱动冲突。",
+      POWER_NET_UNSOURCED:
+        "检测到电源网络，但没有识别到明确的供电来源。",
+      PIN_NO_NET_NO_NC:
+        "该引脚既没有连接网络，也没有标记为不连接。",
+      PULL_DIRECTION_CONFLICT:
+        "同一信号网络同时存在上拉和下拉电阻，需要确认设计意图。",
+      MISSING_NEARBY_DECOUPLING:
+        "该电源引脚附近没有找到合适的去耦电容。",
+      DFM_VIA_IN_PAD:
+        "过孔位于焊盘铜面内，可能需要树脂塞孔、电镀填孔或特殊压合工艺。",
+      DFM_THIN_TRACE:
+        "走线宽度低于工艺提示阈值，可能增加制造成本。",
+    };
+
+    const policyNotes = {
+      refuse: "该项被策略标记为禁止执行，必须人工复核，不能自动修改或直接打样。",
+      confirm: "该项需要人工确认后才能进入审批执行流程。",
+      suggest: "该项仅作为设计建议，不会自动执行。",
+      auto: "该项可生成自动规划方案，但真实写入仍必须经过人工审批和安全执行链路。",
+    };
+
+    const errorTranslations = {
+      "Project path is required": "请输入工程路径。",
+      "Not found": "接口不存在。",
+      "Unauthorized": "访问令牌无效或已过期。",
+      "Request body is too large": "请求内容过大。",
+      "Invalid JSON": "请求数据格式错误。",
+      "Content-Type must be application/json": "请求类型必须是 JSON。",
+      "eda-fixer binary is missing": "未找到本地检测程序，请先完成项目构建。",
+      "visual_capture binary is missing": "未找到视觉截图程序，请先完成项目构建。",
+    };
+
+    function localizedError(message) {
+      let text = String(message || "").trim();
+      for (const [source, target] of Object.entries(errorTranslations)) {
+        if (text === source || text.startsWith(source + ":")) {
+          text = target + text.slice(source.length);
+          break;
+        }
+      }
+      return text || "请求失败。";
+    }
 
     function csrfToken() {
       const meta = document.querySelector('meta[name="eda-csrf-token"]');
@@ -571,10 +854,12 @@
       }
       if (!response.ok) {
         throw new Error(
-          payload?.error
-          || payload?.data?.stderr
-          || payload?.data?.stdout
-          || `请求失败（HTTP ${response.status}）`
+          localizedError(
+            payload?.error
+            || payload?.data?.stderr
+            || payload?.data?.stdout
+            || `请求失败（HTTP ${response.status}）`
+          )
         );
       }
       return payload;
@@ -598,18 +883,30 @@
     }
 
     function boardName(issue) {
-      return String(issue?.pcbName || "未命名 PCB");
+      return String(issue?.pcbName || "未命名电路板");
     }
 
     function issueLabel(issue) {
-      return codeLabels[issue.code] || issue.code || "未知问题";
+      if (codeLabels[issue?.code]) return codeLabels[issue.code];
+      const code = String(issue?.code || "").trim();
+      if (/[\u3400-\u9fff]/.test(code)) return code;
+      return "设计检查问题";
+    }
+
+    function issueDescription(issue) {
+      if (issueExplanations[issue?.code]) {
+        return issueExplanations[issue.code];
+      }
+      const message = String(issue?.message || "").trim();
+      if (/[\u3400-\u9fff]/.test(message)) return message;
+      return "确定性检测引擎识别到该类设计问题，请展开下方证据进行人工复核。";
     }
 
     function progressMessages() {
       return [
         ["正在解析工程上下文...", "打开项目与文档"],
-        ["正在定位全部 PCB...", "多板遍历"],
-        ["正在执行 DRC / ERC 与几何检查...", "规则引擎"],
+        ["正在定位全部电路板...", "多板遍历"],
+        ["正在执行设计规则与电气规则检查...", "规则引擎"],
         ["正在计算强电/弱电安全间距...", "铜边几何"],
         ["正在汇总风险与证据...", "只读体检"],
       ];
@@ -667,13 +964,14 @@
         }
         state.detection = detection;
         state.selectedBoardIndex = null;
+        state.selectedGroupIndex = -1;
         state.selectedIssue = null;
         renderDetection();
         $("progress").classList.add("hidden");
         $("results").classList.remove("hidden");
       } catch (error) {
         $("progress").classList.add("hidden");
-        showError(String(error.message || error));
+        showError(localizedError(error.message || error));
       } finally {
         clearInterval(timer);
         state.busy = false;
@@ -701,12 +999,10 @@
       renderProjectMetrics(data, pcb, rules);
       renderBoardTabs(issues, boards);
       const visible = filteredIssues(issues, boards);
-      renderIssues(visible);
-      $("issueCount").textContent = `${visible.length} 个问题`;
-      if (visible.length) selectIssue(visible[0]._index);
-      else {
-        $("detailPanel").innerHTML = '<div class="detail-empty">当前筛选条件下没有问题。</div>';
-      }
+      const groups = buildIssueGroups(visible, boards);
+      renderIssueGroups(groups, boards, "当前筛选条件下没有问题。");
+      $("issueCount").textContent =
+        `${visible.length} 个问题 · ${groups.length} 类`;
     }
 
     function renderBanner(highLow, refuses, rules) {
@@ -720,12 +1016,13 @@
         const mode = rules.highLowVoltage?.layerMode
           ?? pcb.highLowVoltageLayerMode
           ?? "projected";
+        const modeLabel = layerModeLabels[mode] || "安全间距检查";
         banner.className = "danger-banner";
         banner.innerHTML = `
           <div>
-            <div class="danger-kicker">SAFETY GATE · ${escapeHtml(mode)}</div>
+            <div class="danger-kicker">安全门禁 · ${escapeHtml(modeLabel)}</div>
             <h2>发现强电 / 弱电安全间距违规</h2>
-            <p>要求间距 ${escapeHtml(clearance)} mm；共 ${highLow.length} 组网络对违规，${overlap} 组铜体重叠。禁止打样。</p>
+            <p>要求间距 ${escapeHtml(clearance)} 毫米；共 ${highLow.length} 组网络对违规，${overlap} 组铜体重叠。禁止打样。</p>
           </div>
           <div class="danger-stamp">禁止打样</div>
         `;
@@ -735,9 +1032,9 @@
         banner.className = "danger-banner";
         banner.innerHTML = `
           <div>
-            <div class="danger-kicker">SAFETY GATE · REFUSE</div>
+            <div class="danger-kicker">安全门禁 · 禁止执行</div>
             <h2>发现需要人工处理的高风险问题</h2>
-            <p>共有 ${refuses.length} 个问题被确定性策略标记为 Refuse。</p>
+            <p>共有 ${refuses.length} 个问题被确定性策略判定为禁止自动执行。</p>
           </div>
           <div class="danger-stamp">禁止自动执行</div>
         `;
@@ -746,9 +1043,9 @@
       banner.className = "danger-banner safe-banner";
       banner.innerHTML = `
         <div>
-          <div class="danger-kicker">READ-ONLY CHECK · PASS</div>
+          <div class="danger-kicker">只读体检 · 通过</div>
           <h2>本次未发现强制阻断项</h2>
-          <p>仍请查看 Confirm / Suggest 问题并人工复核。</p>
+          <p>仍请人工复核需要确认或仅有建议性质的问题。</p>
         </div>
         <div class="danger-stamp">可继续评审</div>
       `;
@@ -758,12 +1055,12 @@
       const pcb = data.pcb || {};
       const summary = data.summary || {};
       const stats = [
-        ["PCB 数量", number(pcb.pcbTotal, 1), ""],
+        ["电路板数量", number(pcb.pcbTotal, 1), ""],
         ["问题总数", number(summary.issues, issues.length), ""],
+        ["问题类别", new Set(issues.map((issue) => issue.code)).size, ""],
         ["强电/弱电问题", number(pcb.highLowVoltageDiagnostics, highLow.length), highLow.length ? "danger" : ""],
         ["禁止项", refuses.length, refuses.length ? "danger" : "ok"],
-        ["原生 DRC", number(summary.drcIssues, 0), ""],
-        ["安全违规对象对", number(pcb.highLowVoltageViolatingPairs, 0), ""],
+        ["原生设计规则检查", number(summary.drcIssues, 0), ""],
       ];
       $("stats").innerHTML = stats.map(([label, value, tone]) => `
         <article class="panel stat ${tone}">
@@ -783,8 +1080,12 @@
     }
 
     function renderSafetyMetrics(pcb, rules) {
+      const mode = rules.highLowVoltage?.layerMode
+        || pcb.highLowVoltageLayerMode
+        || "projected";
+      const modeLabel = layerModeLabels[mode] || "安全间距检查";
       $("safetyMode").textContent =
-        `${rules.highLowVoltage?.layerMode || pcb.highLowVoltageLayerMode || "projected"} · ${rules.highLowVoltage?.clearanceMm ?? pcb.highLowVoltageClearanceMm ?? 2.54}mm`;
+        `${modeLabel} · ${rules.highLowVoltage?.clearanceMm ?? pcb.highLowVoltageClearanceMm ?? 2.54} 毫米`;
       $("safetyMetrics").innerHTML = metric([
         ["违规对象对", number(pcb.highLowVoltageViolatingPairs)],
         ["重叠对象对", number(pcb.highLowVoltageOverlappingPairs)],
@@ -793,7 +1094,7 @@
         ["弱电对象", number(pcb.highLowVoltageLowObjects)],
         ["不支持对象", number(pcb.highLowVoltageUnsupportedObjects)],
         ["网格覆铜", number(pcb.pouredGridFillCount)],
-        ["PrimitiveFill", number(pcb.primitiveFillCount)],
+        ["铜层填充图元", number(pcb.primitiveFillCount)],
         ["填充不支持", number(pcb.primitiveFillUnsupportedCount)],
       ]);
     }
@@ -801,12 +1102,12 @@
     function renderProjectMetrics(data, pcb, rules) {
       const design = data.design || {};
       $("projectMetrics").innerHTML = metric([
-        ["PCB", number(pcb.pcbTotal, 1)],
+        ["电路板", number(pcb.pcbTotal, 1)],
         ["原理图元件", number(data.components?.length, 0)],
         ["信号网络", number(design.nets?.length, 0)],
         ["板边问题", number(pcb.boardEdgeDiagnostics)],
-        ["已启用规则", rules.highLowVoltage?.enabled ? "是" : "否"],
-        ["只读", "是"],
+        ["安全规则", rules.highLowVoltage?.enabled ? "已启用" : "未启用"],
+        ["访问方式", "只读"],
       ]);
     }
 
@@ -814,7 +1115,7 @@
       const pcb = data.pcb || {};
       if (Array.isArray(pcb.boards)) return pcb.boards;
       if (Array.isArray(data.pcbBoards)) return data.pcbBoards;
-      const name = pcb.pcbName || "当前 PCB";
+      const name = pcb.pcbName || "当前电路板";
       return [{
         pcbName: name,
         pcbUuid: pcb.pcbUuid || "",
@@ -824,11 +1125,11 @@
 
     function boardDisplayName(board, index, boards) {
       const rawName = String(board?.pcbName || "").trim();
-      if (!rawName) return `PCB ${index + 1}`;
+      if (!rawName) return `电路板 ${index + 1}`;
       const duplicate = boards.filter(
         (item) => String(item?.pcbName || "").trim() === rawName
       ).length > 1;
-      return duplicate ? `PCB ${index + 1} · ${rawName}` : rawName;
+      return duplicate ? `电路板 ${index + 1} · ${rawName}` : rawName;
     }
 
     function issueBoardIndex(issue, boards) {
@@ -873,7 +1174,7 @@
     }
 
     function renderBoardTabs(issues, boards) {
-      const tabs = [{pcbName: "全部 PCB", allBoards: true}, ...boards];
+      const tabs = [{pcbName: "全部电路板", allBoards: true}, ...boards];
       $("boardTabs").innerHTML = tabs.map((board, tabIndex) => {
         const boardIndex = tabIndex === 0 ? null : tabIndex - 1;
         const active = state.selectedBoardIndex === boardIndex;
@@ -883,7 +1184,7 @@
               (issue) => issueBoardIndex(issue, boards) === boardIndex
             ).length;
         const label = boardIndex === null
-          ? "全部 PCB"
+          ? "全部电路板"
           : boardDisplayName(board, boardIndex, boards);
         return `
           <button class="board-tab ${active ? "active" : ""}"
@@ -899,12 +1200,14 @@
             : number(button.dataset.boardIndex, 0);
           renderBoardTabs(issues, boards);
           const visible = filteredIssues(issues, boards);
-          renderIssues(visible);
-          $("issueCount").textContent = `${visible.length} 个问题`;
-          if (visible.length) selectIssue(visible[0]._index);
-          else {
-            $("detailPanel").innerHTML = '<div class="detail-empty">当前 PCB 没有问题。</div>';
-          }
+          const groups = buildIssueGroups(visible, boards);
+          renderIssueGroups(
+            groups,
+            boards,
+            "当前电路板没有问题。"
+          );
+          $("issueCount").textContent =
+            `${visible.length} 个问题 · ${groups.length} 类`;
         });
       }
     }
@@ -924,68 +1227,295 @@
         });
     }
 
-    function renderIssues(issues) {
-      if (!issues.length) {
-        $("issueList").innerHTML = '<div class="detail-empty">未发现可显示的问题。</div>';
+    function policyRank(policy) {
+      const rank = {refuse: 0, confirm: 1, suggest: 2, auto: 3};
+      return rank[policy] ?? 9;
+    }
+
+    function uniqueStrings(values) {
+      return [...new Set(
+        values.map((value) => String(value || "").trim()).filter(Boolean)
+      )];
+    }
+
+    function issueTargetLabel(issue) {
+      if (issue?.designator) return String(issue.designator);
+      const evidence = issue?.evidence || {};
+      if (evidence.highVoltageNet && evidence.lowVoltageNet) {
+        return `${evidence.highVoltageNet} ↔ ${evidence.lowVoltageNet}`;
+      }
+      if (issue?.net) return String(issue.net);
+      if (evidence.viaA?.net || evidence.viaB?.net) {
+        return `${evidence.viaA?.net || "网络 A"} ↔ ${evidence.viaB?.net || "网络 B"}`;
+      }
+      const primitiveIds = Array.isArray(issue?.primitiveIds)
+        ? issue.primitiveIds
+        : [];
+      if (primitiveIds.length) {
+        return `图元 ${primitiveIds.slice(0, 3).join("、")}`;
+      }
+      return "未标定位号";
+    }
+
+    function groupSummary(group) {
+      if (group.code === "HIGH_LOW_VOLTAGE_CLEARANCE") {
+        return `${group.count} 组强电/弱电网络对`;
+      }
+      const targets = group.targets.slice(0, 4);
+      const suffix = group.count > targets.length
+        ? ` 等 ${group.count} 项`
+        : "";
+      return `${targets.join("、")}${suffix}`;
+    }
+
+    function buildIssueGroups(issues, boards) {
+      const byCode = new Map();
+      for (const issue of issues) {
+        const code = String(issue.code || "UNKNOWN");
+        if (!byCode.has(code)) {
+          byCode.set(code, {
+            code,
+            label: issueLabel(issue),
+            policy: issuePolicy(issue),
+            issues: [],
+          });
+        }
+        const group = byCode.get(code);
+        group.issues.push(issue);
+        if (policyRank(issuePolicy(issue)) < policyRank(group.policy)) {
+          group.policy = issuePolicy(issue);
+        }
+      }
+
+      const groups = [...byCode.values()];
+      for (const group of groups) {
+        group.issues.sort(
+          (a, b) => issueTargetLabel(a).localeCompare(
+            issueTargetLabel(b),
+            "zh-CN"
+          )
+        );
+        group.count = group.issues.length;
+        group.boards = uniqueStrings(
+          group.issues.map((issue) => issueBoardName(issue, boards))
+        );
+        if (!group.boards.length) group.boards = ["未识别电路板"];
+        group.targets = uniqueStrings(
+          group.issues.map((issue) => issueTargetLabel(issue))
+        );
+        group.description = issueDescription(group.issues[0]);
+      }
+      return groups.sort((a, b) => {
+        const policyDelta = policyRank(a.policy) - policyRank(b.policy);
+        if (policyDelta !== 0) return policyDelta;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, "zh-CN");
+      });
+    }
+
+    function renderIssueGroups(groups, boards, emptyMessage) {
+      state.groups = groups;
+      state.selectedGroupIndex = -1;
+      state.selectedIssue = null;
+      if (!groups.length) {
+        $("issueList").innerHTML = `
+          <div class="detail-empty">${escapeHtml(emptyMessage || "未发现可显示的问题。")}</div>
+        `;
+        $("detailPanel").innerHTML =
+          '<div class="detail-empty">当前筛选条件下没有问题。</div>';
         return;
       }
-      $("issueList").innerHTML = issues.map((issue) => {
-        const policy = issuePolicy(issue);
-        return `
-          <button class="issue-card ${policy === "refuse" ? "refuse" : ""}"
-                  data-index="${issue._index}">
-            <div class="issue-top">
-              <span class="tag ${escapeHtml(policy)}">${escapeHtml(policyLabels[policy] || policy)}</span>
-              <span class="issue-title">${escapeHtml(issueLabel(issue))}</span>
-            </div>
-            <div>${escapeHtml(issue.message || issue.code || "")}</div>
-            <div class="issue-code">
-              ${escapeHtml(issueBoardName(issue, boardReports(state.detection)))}
-              ${issue.designator ? ` · ${escapeHtml(issue.designator)}` : ""}
-              ${issue.net ? ` · ${escapeHtml(issue.net)}` : ""}
-              · ${escapeHtml(issue.code || "")}
-            </div>
-          </button>
-        `;
-      }).join("");
+      $("issueList").innerHTML = groups.map((group, index) => `
+        <button class="issue-card ${group.policy === "refuse" ? "refuse" : ""}"
+                type="button"
+                data-group-index="${index}">
+          <div class="issue-top">
+            <span class="tag ${escapeHtml(group.policy)}">${escapeHtml(policyLabels[group.policy] || "设计问题")}</span>
+            <span class="issue-title">${escapeHtml(group.label)}</span>
+            <span class="group-count">${group.count} 处</span>
+          </div>
+          <div class="issue-code">
+            ${escapeHtml(group.boards.join("、"))} · ${escapeHtml(groupSummary(group))}
+          </div>
+        </button>
+      `).join("");
       for (const card of $("issueList").querySelectorAll(".issue-card")) {
-        card.addEventListener("click", () => selectIssue(number(card.dataset.index, 0)));
+        card.addEventListener("click", () => {
+          selectGroup(number(card.dataset.groupIndex, 0));
+        });
+      }
+      selectGroup(0);
+    }
+
+    function selectGroup(index) {
+      const group = state.groups[index];
+      if (!group) return;
+      state.selectedGroupIndex = index;
+      for (const card of $("issueList").querySelectorAll(".issue-card")) {
+        card.classList.toggle(
+          "active",
+          number(card.dataset.groupIndex, -1) === index
+        );
+      }
+      renderGroupDetail(group);
+    }
+
+    function renderGroupDetail(group) {
+      const boards = boardReports(state.detection);
+      const boardChips = group.boards.map(
+        (name) => `<span class="scope-chip">${escapeHtml(name)}</span>`
+      ).join("");
+      const targetChips = group.count > 1
+        ? group.targets.slice(0, 8).map(
+            (name) => `<span class="scope-chip">${escapeHtml(name)}</span>`
+          ).join("")
+        : "";
+      const instances = group.issues.length > 1
+        ? `
+          <div class="instance-list">
+            ${group.issues.map((issue) => `
+              <button class="instance-button"
+                      type="button"
+                      data-instance-index="${issue._index}">
+                ${escapeHtml(issueBoardName(issue, boards))}
+                · ${escapeHtml(issueTargetLabel(issue))}
+              </button>
+            `).join("")}
+          </div>
+        `
+        : "";
+      $("detailPanel").innerHTML = `
+        <div class="issue-top">
+          <span class="tag ${escapeHtml(group.policy)}">${escapeHtml(policyLabels[group.policy] || "设计问题")}</span>
+          <span class="group-count">${group.count} 处同类问题</span>
+        </div>
+        <h2 class="detail-title">${escapeHtml(group.label)}</h2>
+        <p class="muted">${escapeHtml(group.description)}</p>
+        <div class="group-scope">${boardChips}${targetChips}</div>
+        ${instances}
+        <div id="instanceDetail" class="instance-detail"></div>
+      `;
+      for (const button of $("detailPanel").querySelectorAll(".instance-button")) {
+        button.addEventListener("click", () => {
+          selectInstance(number(button.dataset.instanceIndex, 0), group);
+        });
+      }
+      if (group.issues.length > 1) {
+        selectInstance(group.issues[0]._index, group);
+      } else {
+        renderIssueDetail(group, group.issues[0]);
       }
     }
 
-    function selectIssue(index) {
-      const issue = state.detection?.issues?.[index];
+    function selectInstance(index, group) {
+      const issue = group.issues.find((item) => item._index === index);
+      if (!issue) return;
+      for (const button of $("detailPanel").querySelectorAll(".instance-button")) {
+        button.classList.toggle(
+          "active",
+          number(button.dataset.instanceIndex, -1) === index
+        );
+      }
+      renderIssueDetail(group, issue);
+    }
+
+    function localizedObjectKind(kind) {
+      const text = String(kind || "").trim();
+      if (!text) return "铜对象";
+      if (objectKindLabels[text]) return objectKindLabels[text];
+      if (/[\u3400-\u9fff]/.test(text)) return text;
+      return "铜对象";
+    }
+
+    function evidenceGapText(item) {
+      if (item?.copperEdgeGapMm === null || item?.copperEdgeGapMm === undefined) {
+        return "未提供";
+      }
+      return `${number(item.copperEdgeGapMm).toFixed(3)} 毫米`;
+    }
+
+    function evidenceRequiredText(item) {
+      if (
+        item?.requiredClearanceMm === null
+        || item?.requiredClearanceMm === undefined
+      ) {
+        return "未提供";
+      }
+      return `${number(item.requiredClearanceMm).toFixed(2)} 毫米`;
+    }
+
+    function pickInlineEvidence(issue) {
+      if (!state.evidence.length) return null;
+      const preferred = String(issue?.evidence?.layerMode || "").trim();
+      return state.evidence.find(
+        (item) => item.layerMode === preferred
+      ) || state.evidence[0];
+    }
+
+    function renderInlineEvidence(issue) {
+      const item = pickInlineEvidence(issue);
+      if (!item) return "";
+      const overlap = item.copperOverlap === true;
+      return `
+        <div class="inline-evidence">
+          <div class="section-title">
+            <h3>真实安全证据图</h3>
+            <span class="muted">${escapeHtml(item.label)}</span>
+          </div>
+          <button class="evidence-image-button"
+                  type="button"
+                  data-evidence-id="${escapeHtml(item.id)}">
+            <img src="${escapeHtml(item.imageDataUrl)}"
+                 alt="${escapeHtml(item.label)}真实安全证据">
+          </button>
+          <p class="evidence-inline-note">
+            实测 ${escapeHtml(evidenceGapText(item))}，
+            要求 ${escapeHtml(evidenceRequiredText(item))}；
+            ${overlap ? "检测到铜体重叠。" : "铜体未重叠，但间距不足。"}点击图片查看大图。
+          </p>
+        </div>
+      `;
+    }
+
+    function renderIssueDetail(group, issue) {
       if (!issue) return;
       state.selectedIssue = issue;
-      for (const card of $("issueList").querySelectorAll(".issue-card")) {
-        card.classList.toggle("active", number(card.dataset.index, -1) === index);
-      }
+      const host = $("instanceDetail");
+      if (!host) return;
       const evidence = issue.evidence || {};
       const policy = issuePolicy(issue);
       const boards = boardReports(state.detection);
-      const pairs = evidence.worstObjectPairs || [];
+      const pairs = Array.isArray(evidence.worstObjectPairs)
+        ? evidence.worstObjectPairs
+        : [];
       const keyEvidence = [
+        ["电路板", issueBoardName(issue, boards)],
+        ["位置 / 网络", issueTargetLabel(issue)],
         ["强电网络", evidence.highVoltageNet],
         ["弱电网络", evidence.lowVoltageNet],
         ["铜边间距", evidence.copperEdgeGapMm !== undefined
-          ? `${number(evidence.copperEdgeGapMm).toFixed(3)} mm` : ""],
+          ? `${number(evidence.copperEdgeGapMm).toFixed(3)} 毫米` : ""],
         ["要求间距", evidence.requiredClearanceMm !== undefined
-          ? `${number(evidence.requiredClearanceMm).toFixed(2)} mm` : ""],
-        ["图层模式", evidence.layerMode],
+          ? `${number(evidence.requiredClearanceMm).toFixed(2)} 毫米` : ""],
+        ["图层检查方式", layerModeLabels[evidence.layerMode]
+          || (evidence.layerMode ? "安全间距检查" : "")],
         ["铜体重叠", evidence.copperOverlap === true ? "是" : (evidence.copperOverlap === false ? "否" : "")],
         ["违规对象对", evidence.violationCount],
         ["重叠对象对", evidence.overlappingPairCount],
-        ["置信度", issue.confidence],
-        ["风险策略", policyLabels[policy] || policy],
-        ["图元 ID", (issue.primitiveIds || []).join("、")],
+        ["置信度", confidenceLabels[String(issue.confidence || "").toLowerCase()]
+          || (issue.confidence ? "已评估" : "")],
+        ["风险策略", policyLabels[policy] || "待人工复核"],
+        ["图元编号", (issue.primitiveIds || []).join("、")],
       ].filter(([, value]) => value !== undefined && value !== null && value !== "");
-      $("detailPanel").innerHTML = `
-        <div class="issue-top">
-          <span class="tag ${escapeHtml(policy)}">${escapeHtml(policyLabels[policy] || policy)}</span>
-          <span class="issue-code">${escapeHtml(issueBoardName(issue, boards))}</span>
-        </div>
-        <h2 class="detail-title">${escapeHtml(issueLabel(issue))}</h2>
-        <p class="muted">${escapeHtml(issue.message || "")}</p>
+      const recommendation = issue.recommendation
+        || policyNotes[policy]
+        || "请人工复核该项检测证据。";
+      const inlineEvidence =
+        group.code === "HIGH_LOW_VOLTAGE_CLEARANCE"
+          ? renderInlineEvidence(issue)
+          : "";
+      host.innerHTML = `
+        <p class="muted">${escapeHtml(issueDescription(issue))}</p>
         <div class="evidence-grid">
           ${keyEvidence.map(([label, value]) => `
             <div class="evidence-item">
@@ -994,29 +1524,147 @@
             </div>
           `).join("")}
         </div>
+        ${inlineEvidence}
         ${pairs.length ? `
-          <div class="section-title"><h3>最危险对象对</h3><span class="muted">${pairs.length} 项</span></div>
+          <div class="section-title" style="margin-top:16px">
+            <h3>最危险对象对</h3>
+            <span class="muted">前 ${Math.min(pairs.length, 5)} 项 / 共 ${pairs.length} 项</span>
+          </div>
           <div class="pair-list">
             ${pairs.slice(0, 5).map((pair, pairIndex) => `
               <div class="pair-item">
                 #${pairIndex + 1}
-                ${escapeHtml(pair.highVoltageObject?.kind || "")}
-                ${escapeHtml(pair.highVoltageObject?.net || "")}
+                ${escapeHtml(localizedObjectKind(pair.highVoltageObject?.kind))}
+                ${escapeHtml(pair.highVoltageObject?.net || "未命名网络")}
                 ↔
-                ${escapeHtml(pair.lowVoltageObject?.kind || "")}
-                ${escapeHtml(pair.lowVoltageObject?.net || "")}
-                · ${escapeHtml(number(pair.copperEdgeGapMm).toFixed(3))} mm
+                ${escapeHtml(localizedObjectKind(pair.lowVoltageObject?.kind))}
+                ${escapeHtml(pair.lowVoltageObject?.net || "未命名网络")}
+                · ${escapeHtml(
+                  pair.copperEdgeGapMm !== undefined
+                    ? `${number(pair.copperEdgeGapMm).toFixed(3)} 毫米`
+                    : "未提供"
+                )}
               </div>
             `).join("")}
           </div>
         ` : ""}
-        <p class="muted" style="margin-top:16px">${escapeHtml(issue.recommendation || "")}</p>
+        <p class="muted" style="margin-top:16px">${escapeHtml(recommendation)}</p>
         <details>
-          <summary>展开完整证据 JSON</summary>
+          <summary>展开完整检测证据（原始数据）</summary>
           <pre>${escapeHtml(JSON.stringify(issue, null, 2))}</pre>
         </details>
       `;
+      for (const button of host.querySelectorAll("[data-evidence-id]")) {
+        button.addEventListener("click", () => {
+          openLightbox(button.dataset.evidenceId);
+        });
+      }
     }
+
+    function renderEvidenceGallery(payload) {
+      const project = payload?.project || {};
+      const meta = ["来自最近一次安全基准运行"];
+      if (project.schematicName) {
+        meta.unshift(`原理图 ${project.schematicName}`);
+      }
+      if (typeof payload?.generatedAtUnix === "number") {
+        const generated = new Date(payload.generatedAtUnix * 1000);
+        if (!Number.isNaN(generated.getTime())) {
+          meta.push(
+            `生成时间 ${generated.toLocaleString("zh-CN", {hour12: false})}`
+          );
+        }
+      }
+      $("evidenceMeta").textContent = meta.join(" · ");
+      $("evidenceGallery").innerHTML = state.evidence.map((item) => {
+        const overlap = item.copperOverlap === true;
+        const status = overlap ? "铜体重叠 · 禁止打样" : "间距不足";
+        const statusClass = overlap ? "danger" : "warning";
+        const tagClass = overlap ? "refuse" : "confirm";
+        return `
+          <article class="evidence-card">
+            <div class="section-title" style="margin-bottom:0">
+              <div>
+                <h3>${escapeHtml(item.label)}</h3>
+                <div class="evidence-summary">${escapeHtml(item.pcbName || "安全基准区域")}</div>
+              </div>
+              <span class="tag ${tagClass}">${escapeHtml(status)}</span>
+            </div>
+            <button class="evidence-image-button"
+                    type="button"
+                    data-evidence-id="${escapeHtml(item.id)}">
+              <img src="${escapeHtml(item.imageDataUrl)}"
+                   alt="${escapeHtml(item.label)}真实安全证据">
+            </button>
+            <div class="evidence-caption">
+              <span class="${statusClass}">
+                实测 ${escapeHtml(evidenceGapText(item))} / 要求 ${escapeHtml(evidenceRequiredText(item))}
+              </span>
+              <span>
+                ${escapeHtml(item.highVoltageNet || "强电网络")}
+                ↔ ${escapeHtml(item.lowVoltageNet || "弱电网络")}
+              </span>
+            </div>
+          </article>
+        `;
+      }).join("");
+      for (const button of $("evidenceGallery").querySelectorAll("[data-evidence-id]")) {
+        button.addEventListener("click", () => {
+          openLightbox(button.dataset.evidenceId);
+        });
+      }
+    }
+
+    async function loadEvidenceGallery() {
+      try {
+        const payload = await request("/api/studio-evidence");
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        state.evidence = items;
+        if (!payload?.available || !items.length) {
+          $("evidenceSection").classList.add("hidden");
+          return;
+        }
+        renderEvidenceGallery(payload);
+        $("evidenceSection").classList.remove("hidden");
+        if (
+          state.selectedGroupIndex >= 0
+          && state.groups[state.selectedGroupIndex]
+        ) {
+          selectGroup(state.selectedGroupIndex);
+        }
+      } catch (error) {
+        $("evidenceSection").classList.add("hidden");
+      }
+    }
+
+    function openLightbox(evidenceId) {
+      const item = state.evidence.find(
+        (candidate) => candidate.id === evidenceId
+      );
+      if (!item) return;
+      $("lightboxImage").src = item.imageDataUrl || "";
+      $("lightboxImage").alt = `${item.label}真实安全证据`;
+      $("lightboxCaption").textContent =
+        `${item.label} · 实测 ${evidenceGapText(item)} / 要求 ${evidenceRequiredText(item)}`;
+      $("lightbox").classList.remove("hidden");
+      $("lightboxClose").focus();
+    }
+
+    function closeLightbox() {
+      $("lightbox").classList.add("hidden");
+      $("lightboxImage").removeAttribute("src");
+    }
+
+    loadEvidenceGallery();
+    $("lightboxClose").addEventListener("click", closeLightbox);
+    $("lightbox").addEventListener("click", (event) => {
+      if (event.target === $("lightbox")) closeLightbox();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !$("lightbox").classList.contains("hidden")) {
+        closeLightbox();
+      }
+    });
 
     $("detectButton").addEventListener("click", () => startDetection());
     $("projectPath").addEventListener("keydown", (event) => {

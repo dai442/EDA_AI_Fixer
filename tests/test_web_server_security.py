@@ -150,6 +150,18 @@ def test_loopback_security():
         )
         assert status == 403
 
+        status, _, _ = request(port, "GET", "/api/studio-evidence")
+        assert status == 403
+
+        status, _, body = request(
+            port,
+            "GET",
+            "/api/studio-evidence",
+            headers=csrf_headers,
+        )
+        assert status == 200
+        assert json.loads(body)["ok"] is True
+
         status, _, _ = request(
             port,
             "GET",
