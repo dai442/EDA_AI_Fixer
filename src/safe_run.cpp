@@ -436,15 +436,115 @@ json read_json_object(const fs::path& path) {
     return value.is_object() ? value : json::object();
 }
 
-void write_json_object(const fs::path& path, const json& value) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (output) {
+bool write_json_atomic(
+    const fs::path& path,
+    const json& value,
+    std::string& error
+) {
+    error.clear();
+    std::error_code filesystem_error;
+    const fs::path parent = path.parent_path();
+    if (!parent.empty()) {
+        fs::create_directories(parent, filesystem_error);
+        if (filesystem_error) {
+            error = "cannot create parent directory: " +
+                    filesystem_error.message();
+            return false;
+        }
+    }
+
+    const fs::path temporary =
+        path.string() + ".tmp." +
+        std::to_string(static_cast<long long>(getpid()));
+    {
+        std::ofstream output(
+            temporary, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            error = "cannot open temporary file";
+            return false;
+        }
         output << value.dump(2) << '\n';
+        output.flush();
+        if (!output) {
+            output.close();
+            fs::remove(temporary, filesystem_error);
+            error = "cannot write temporary file";
+            return false;
+        }
+        output.close();
+    }
+
+    const int descriptor = ::open(temporary.c_str(), O_RDONLY);
+    if (descriptor < 0) {
+        const int open_errno = errno;
+        fs::remove(temporary, filesystem_error);
+        error = std::string("open failed: ") +
+                std::strerror(open_errno);
+        return false;
+    }
+    const int sync_result = ::fsync(descriptor);
+    const int sync_errno = errno;
+    ::close(descriptor);
+    if (sync_result != 0) {
+        fs::remove(temporary, filesystem_error);
+        error = std::string("fsync failed: ") +
+                std::strerror(sync_errno);
+        return false;
+    }
+
+    fs::rename(temporary, path, filesystem_error);
+    if (filesystem_error) {
+        fs::remove(temporary, filesystem_error);
+        error = "atomic rename failed: " +
+                filesystem_error.message();
+        return false;
+    }
+
+    if (!parent.empty()) {
+        const int directory =
+            ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
+        if (directory < 0) {
+            const int directory_errno = errno;
+            error = std::string("cannot open parent directory: ") +
+                    std::strerror(directory_errno);
+            return false;
+        }
+        const int directory_sync = ::fsync(directory);
+        const int directory_errno = errno;
+        ::close(directory);
+        if (directory_sync != 0) {
+            error = std::string("directory fsync failed: ") +
+                    std::strerror(directory_errno);
+            return false;
+        }
+    }
+    return true;
+}
+
+void write_json_object(const fs::path& path, const json& value) {
+    std::string error;
+    if (!write_json_atomic(path, value, error)) {
+        std::cerr << "Cannot write " << path.string()
+                  << ": " << error << '\n';
     }
 }
 
 fs::path run_state_path(const Arguments& args) {
     return fs::path(args.plan).parent_path() / "run-state.json";
+}
+
+fs::path transaction_state_path(const Arguments& args) {
+    return fs::path(args.plan).parent_path() / "transaction.json";
+}
+
+bool persist_transaction(
+    const Arguments& args,
+    json& transaction,
+    std::string& error
+) {
+    transaction["updatedAtUnix"] = unix_now();
+    return write_json_atomic(
+        transaction_state_path(args), transaction, error);
 }
 
 json record_action_outcome(const Arguments& args, bool success) {
@@ -604,6 +704,52 @@ int recover(const Arguments& args, const json& failure) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 
+    const ProcessResult rollback_baseline =
+        run_tool("snapshot",
+                 {"compare", "--project", args.project_path,
+                  "--root", args.snapshot_root},
+                 false);
+    if (rollback_baseline.exit_code != 0 ||
+        !rollback_baseline.value.is_object() ||
+        !rollback_baseline.value.value("ok", false)) {
+        std::cerr << rollback_baseline.raw << '\n';
+        return fail(
+            "Cannot determine current project fingerprint before rollback");
+    }
+    const std::string rollback_fingerprint =
+        rollback_baseline.value.value(
+            "projectFingerprint", std::string{});
+    if (rollback_fingerprint.empty()) {
+        return fail(
+            "Snapshot compare did not return a project fingerprint");
+    }
+
+    json transaction =
+        read_json_object(transaction_state_path(args));
+    if (transaction.empty()) {
+        transaction = {
+            {"format", "EDA_AI_Fixer safe-run transaction v1"},
+            {"projectPath", fs::absolute(args.project_path).string()},
+            {"snapshotRoot", fs::absolute(args.snapshot_root).string()},
+            {"rescue", fs::absolute(args.rescue).string()},
+            {"plan", fs::absolute(args.plan).string()},
+            {"preApplyFingerprint",
+             rollback_baseline.value.value(
+                 "snapshotFingerprint", std::string{})},
+            {"startedAtUnix", unix_now()},
+        };
+    }
+    transaction["status"] = "rolling_back";
+    transaction["rollbackFingerprint"] = rollback_fingerprint;
+    transaction["rollbackStartedAtUnix"] = unix_now();
+    std::string transaction_error;
+    const bool rollback_state_persisted =
+        persist_transaction(args, transaction, transaction_error);
+    if (!rollback_state_persisted) {
+        std::cerr << "Warning: cannot persist rollback state: "
+                  << transaction_error << '\n';
+    }
+
     ProcessResult restore;
     std::vector<std::string> restore_arguments = {
         "restore",
@@ -613,6 +759,8 @@ int recover(const Arguments& args, const json& failure) {
         args.snapshot_root,
         "--rescue",
         args.rescue,
+        "--expect-fingerprint",
+        rollback_fingerprint,
         "--apply",
     };
     if (args.keep_server) {
@@ -626,6 +774,10 @@ int recover(const Arguments& args, const json& failure) {
         std::this_thread::sleep_for(std::chrono::seconds(3));
     }
     if (restore.exit_code != 0) {
+        transaction["status"] = "rollback_failed";
+        transaction["rollbackError"] = restore.raw;
+        transaction["finishedAtUnix"] = unix_now();
+        persist_transaction(args, transaction, transaction_error);
         std::cerr << restore.raw << '\n';
         return fail("Automatic snapshot restore failed");
     }
@@ -636,14 +788,35 @@ int recover(const Arguments& args, const json& failure) {
                  false);
     if (compare.exit_code != 0 || !compare.value.is_object() ||
         !compare.value.value("identical", false)) {
+        transaction["status"] = "rollback_unverified";
+        transaction["finishedAtUnix"] = unix_now();
+        persist_transaction(args, transaction, transaction_error);
         std::cerr << compare.raw << '\n';
         return fail("Recovery completed but verification failed");
+    }
+
+    transaction["status"] = "rolled_back";
+    transaction["recoveryVerified"] = true;
+    transaction["rolledBackAtUnix"] = unix_now();
+    transaction["finishedAtUnix"] = unix_now();
+    transaction["postRollbackFingerprint"] =
+        compare.value.value("projectFingerprint", std::string{});
+    const bool final_rollback_state_persisted =
+        persist_transaction(args, transaction, transaction_error);
+    if (!final_rollback_state_persisted) {
+        std::cerr << "Warning: cannot persist rolled-back state: "
+                  << transaction_error << '\n';
     }
 
     const json rollback_record = {
         {"status", "rolled_back"},
         {"recoveryVerified", true},
         {"rolledBackAtUnix", unix_now()},
+        {"expectedRollbackFingerprint", rollback_fingerprint},
+        {"restoredFingerprint",
+         compare.value.value("projectFingerprint", std::string{})},
+        {"transactionJournalUpdated",
+         final_rollback_state_persisted},
         {"failure", failure},
         {"restore", restore.value},
         {"compare", compare.value},
@@ -857,6 +1030,35 @@ int main(int argc, char** argv) {
         return fail("Interrupted before applying plan");
     }
 
+    const std::string baseline_fingerprint =
+        baseline.value.value("projectFingerprint", std::string{});
+    if (baseline_fingerprint.empty()) {
+        return fail(
+            "Baseline snapshot comparison is missing a project fingerprint");
+    }
+    if (fs::exists(transaction_state_path(args))) {
+        return fail(
+            "Run already has a transaction journal; use a new run directory");
+    }
+
+    json transaction = {
+        {"format", "EDA_AI_Fixer safe-run transaction v1"},
+        {"status", "applying"},
+        {"projectPath", fs::absolute(args.project_path).string()},
+        {"snapshotRoot", fs::absolute(args.snapshot_root).string()},
+        {"rescue", fs::absolute(args.rescue).string()},
+        {"plan", fs::absolute(args.plan).string()},
+        {"preApplyFingerprint", baseline_fingerprint},
+        {"snapshotFingerprint",
+         baseline.value.value("snapshotFingerprint", std::string{})},
+        {"startedAtUnix", unix_now()},
+    };
+    std::string transaction_error;
+    if (!persist_transaction(args, transaction, transaction_error)) {
+        return fail(
+            "Cannot persist transaction journal: " + transaction_error);
+    }
+
     const auto applied = run_tool("apply_plan", apply_arguments);
     if (interruption_requested()) {
         json failure = {
@@ -880,6 +1082,21 @@ int main(int argc, char** argv) {
             failure["result"] = applied.value;
         }
         return recover(args, failure);
+    }
+
+    transaction["status"] = "verifying";
+    transaction["applyExitCode"] = applied.exit_code;
+    transaction["verificationStartedAtUnix"] = unix_now();
+    if (!persist_transaction(args, transaction, transaction_error)) {
+        return recover(
+            args,
+            {
+                {"stage", "transaction_journal"},
+                {"reason",
+                 "cannot persist verification state: " +
+                     transaction_error},
+                {"result", applied.value},
+            });
     }
 
     const std::size_t before_count =
@@ -1101,9 +1318,38 @@ int main(int argc, char** argv) {
             });
     }
 
+    const std::string post_apply_fingerprint =
+        difference.value.value("projectFingerprint", std::string{});
+    if (post_apply_fingerprint.empty()) {
+        return recover(
+            args,
+            {
+                {"stage", "project_fingerprint"},
+                {"reason",
+                 "post-apply project fingerprint is missing"},
+                {"result", applied.value},
+            });
+    }
+    transaction["status"] = "verified";
+    transaction["postApplyFingerprint"] = post_apply_fingerprint;
+    transaction["verifiedAtUnix"] = unix_now();
+    transaction["finishedAtUnix"] = unix_now();
+    if (!persist_transaction(args, transaction, transaction_error)) {
+        return recover(
+            args,
+            {
+                {"stage", "transaction_journal"},
+                {"reason",
+                 "cannot persist verified transaction state: " +
+                     transaction_error},
+                {"result", applied.value},
+            });
+    }
+
     std::cout << json({
                      {"ok", true},
                      {"status", "applied_and_verified"},
+                     {"transactionArtifact", "transaction.json"},
                      {"drcBefore", before_count},
                      {"drcAfter", after_count},
                      {"drcRegression",

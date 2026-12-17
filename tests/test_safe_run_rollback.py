@@ -54,7 +54,9 @@ def run_case(root, mode):
     write_executable(
         tools / "snapshot",
         '''#!/usr/bin/env python3
+import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -79,6 +81,19 @@ project = Path(opts["--project"])
 root = Path(opts["--root"])
 name = "demo.eprj3"
 
+def fingerprint(root):
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"|")
+        digest.update(path.read_bytes())
+        digest.update(b"|")
+    return digest.hexdigest()
+
+
 if command == "compare":
     current = project / name
     expected = root / name
@@ -86,10 +101,27 @@ if command == "compare":
         "ok": True,
         "identical": current.exists() and expected.exists()
             and current.read_bytes() == expected.read_bytes(),
+        "projectFingerprint": fingerprint(project),
+        "snapshotFingerprint": fingerprint(root),
     }))
+    if (
+        os.environ.get("SIMULATE_EXTERNAL_CHANGE_AFTER_COMPARE") == "1"
+        and current.exists()
+        and '"revision":2' in current.read_text(encoding="utf-8")
+    ):
+        current.write_text(
+            '{"name":"demo","revision":3}\\n', encoding="utf-8")
     raise SystemExit(0)
 
 if command == "restore":
+    expected_fingerprint = opts.get("--expect-fingerprint")
+    if expected_fingerprint and fingerprint(project) != expected_fingerprint:
+        print(
+            "Project fingerprint does not match expected value; "
+            "restore refused",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     rescue = Path(opts["--rescue"])
     rescue.mkdir(parents=True, exist_ok=True)
     current = project / name
@@ -185,6 +217,9 @@ print(json.dumps({"ok": True}))
         "--apply",
         "--cli", str(tools / "fake-eda-cli"),
     ]
+    if mode == "conflict":
+        env["SIMULATE_EXTERNAL_CHANGE_AFTER_COMPARE"] = "1"
+
     if mode == "signal":
         process = subprocess.Popen(
             command,
@@ -225,6 +260,20 @@ print(json.dumps({"ok": True}))
         f"{mode}: unexpected return code {result.returncode}\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
+
+    if mode == "conflict":
+        assert "Automatic snapshot restore failed" in result.stderr
+        assert (project / project_file_name).read_text(
+            encoding="utf-8"
+        ) == '{"name":"demo","revision":3}\n'
+        assert not rescue.exists()
+        transaction = json.loads(
+            (run_dir / "transaction.json").read_text(encoding="utf-8")
+        )
+        assert transaction["status"] == "rollback_failed", transaction
+        assert "fingerprint" in transaction["rollbackError"].lower()
+        return
+
     payload = json.loads(result.stdout)
     assert payload["status"] == "rolled_back", payload
     assert payload["recoveryVerified"] is True, payload
@@ -245,8 +294,19 @@ print(json.dumps({"ok": True}))
     assert state["recoveryVerified"] is True, state
     assert state["rollbackArtifact"] == "rollback.json", state
 
+    transaction = json.loads(
+        (run_dir / "transaction.json").read_text(encoding="utf-8")
+    )
+    assert transaction["status"] == "rolled_back", transaction
+    assert transaction["recoveryVerified"] is True, transaction
+    assert transaction["preApplyFingerprint"], transaction
+    assert transaction["rollbackFingerprint"], transaction
+    assert transaction["postRollbackFingerprint"], transaction
+
     rollback = json.loads((run_dir / "rollback.json").read_text(encoding="utf-8"))
     assert rollback["status"] == "rolled_back", rollback
+    assert rollback["expectedRollbackFingerprint"] == transaction["rollbackFingerprint"]
+    assert rollback["transactionJournalUpdated"] is True, rollback
     assert rollback["recoveryVerified"] is True, rollback
     assert rollback["failure"]["stage"] == expected_stage, rollback
     if mode == "regression":
@@ -262,5 +322,6 @@ with tempfile.TemporaryDirectory() as temp:
     run_case(root, "regression")
     run_case(root, "failure")
     run_case(root, "signal")
+    run_case(root, "conflict")
 
 print("safe-run rollback integration tests passed")

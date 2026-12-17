@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as temp:
     write_executable(
         tools / "snapshot",
         '''#!/usr/bin/env python3
+import hashlib
 import json
 import shutil
 import sys
@@ -59,12 +60,27 @@ opts = options(sys.argv[2:])
 project = Path(opts["--project"])
 root = Path(opts["--root"])
 name = "demo.eprj3"
+def fingerprint(root):
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"|")
+        digest.update(path.read_bytes())
+        digest.update(b"|")
+    return digest.hexdigest()
+
+
 if command == "compare":
     current = project / name
     expected = root / name
     print(json.dumps({
         "ok": True,
         "identical": current.read_bytes() == expected.read_bytes(),
+        "projectFingerprint": fingerprint(project),
+        "snapshotFingerprint": fingerprint(root),
     }))
 else:
     print(json.dumps({"ok": True}))
@@ -194,5 +210,12 @@ print(json.dumps({"ok": True}))
     assert payload["drcRegression"]["targetResolved"] is True, regression
     assert project_file.read_text(encoding="utf-8").endswith('revision":2}\n')
     assert not (run_dir / "rollback.json").exists()
+    transaction = json.loads(
+        (run_dir / "transaction.json").read_text(encoding="utf-8")
+    )
+    assert transaction["status"] == "verified", transaction
+    assert transaction["preApplyFingerprint"], transaction
+    assert transaction["postApplyFingerprint"], transaction
+    assert transaction["postApplyFingerprint"] != transaction["preApplyFingerprint"]
 
 print("safe-run grouped regression tests passed")
