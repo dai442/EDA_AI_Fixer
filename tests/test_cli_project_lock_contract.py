@@ -30,4 +30,23 @@ assert (
     < APPLY_PLAN.index("std::ifstream input(args.plan")
 ), "apply_plan must lock before reading and executing the plan"
 
+SNAPSHOT = (ROOT / "src" / "snapshot.cpp").read_text(encoding="utf-8")
+
+for marker in (
+    '#include "project_lock.hpp"',
+    "#include <optional>",
+    "std::optional<eda_fixer::ProjectLock> project_lock;",
+    "project_lock->acquire();",
+    "eda_fixer::project_lock_held_by_ancestor()",
+    "eda_fixer::default_project_lock_root()",
+    '"snapshot:" + args.command',
+    'args.command == "restore"',
+):
+    assert marker in SNAPSHOT, marker
+
+assert (
+    SNAPSHOT.index("project_lock->acquire();")
+    < SNAPSHOT.index("return restore_project(args);")
+), "snapshot must lock before restore_project"
+
 print("CLI project lock contract tests passed")

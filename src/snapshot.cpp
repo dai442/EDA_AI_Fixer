@@ -1,4 +1,6 @@
 #include <openssl/evp.h>
+#include <optional>
+#include "project_lock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -843,6 +845,27 @@ int main(int argc, char** argv) {
 
         if (!parsed) {
             return fail("Missing value for " + option);
+        }
+    }
+
+    std::optional<eda_fixer::ProjectLock> project_lock;
+    const bool snapshot_reads_project =
+        args.command == "create" || args.command == "compare" ||
+        args.command == "restore";
+    if (snapshot_reads_project && !args.project.empty() &&
+        !eda_fixer::project_lock_held_by_ancestor()) {
+        const bool exclusive =
+            args.command == "restore" || args.apply;
+        project_lock.emplace(
+            args.project,
+            eda_fixer::default_project_lock_root(),
+            exclusive ? "exclusive" : "shared",
+            "snapshot:" + args.command,
+            0.0);
+        try {
+            project_lock->acquire();
+        } catch (const std::exception& error) {
+            return fail(error.what());
         }
     }
 
