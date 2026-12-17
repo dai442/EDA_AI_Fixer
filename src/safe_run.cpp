@@ -1,4 +1,6 @@
 #include <array>
+#include <optional>
+#include "project_lock.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -749,6 +751,22 @@ int main(int argc, char** argv) {
     }
     if (fs::exists(args.rescue)) {
         return fail("Rescue directory already exists");
+    }
+
+    std::optional<eda_fixer::ProjectLock> project_lock;
+    if (!eda_fixer::project_lock_held_by_ancestor()) {
+        project_lock.emplace(
+            args.project_path,
+            eda_fixer::default_project_lock_root(),
+            "exclusive",
+            "safe_run",
+            0.0);
+        try {
+            project_lock->acquire();
+        } catch (const std::exception& error) {
+            return fail(error.what());
+        }
+        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
     }
 
     std::ifstream plan_input(args.plan, std::ios::binary);

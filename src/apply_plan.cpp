@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <optional>
+#include "project_lock.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -181,6 +183,22 @@ int main(int argc, char** argv) {
         args.plan.empty() || args.snapshot_root.empty()) {
         usage();
         return 2;
+    }
+
+    std::optional<eda_fixer::ProjectLock> project_lock;
+    if (!args.project_path.empty() &&
+        !eda_fixer::project_lock_held_by_ancestor()) {
+        project_lock.emplace(
+            args.project_path,
+            eda_fixer::default_project_lock_root(),
+            "exclusive",
+            "apply_plan",
+            0.0);
+        try {
+            project_lock->acquire();
+        } catch (const std::exception& error) {
+            return fail(error.what());
+        }
     }
 
     try {

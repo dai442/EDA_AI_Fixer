@@ -452,3 +452,9 @@ add_executable(test_project_lock tests/test_project_lock.cpp)
 target_include_directories(test_project_lock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_project_lock PRIVATE Threads::Threads)
 add_test(NAME project_lock_cpp COMMAND test_project_lock)
+
+add_test(
+  NAME cli_project_lock_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_project_lock_contract.py
+)
