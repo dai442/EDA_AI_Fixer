@@ -404,6 +404,52 @@ class JobStore:
         finally:
             connection.close()
 
+    def mark_cancelled(
+        self,
+        job_id: str,
+        message: str = "cancelled",
+    ) -> dict[str, Any]:
+        now = time.time()
+        text = str(message or "cancelled")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"job not found: {job_id}")
+            connection.execute(
+                """
+                UPDATE jobs
+                SET status = 'cancelled',
+                    phase = 'cancelled',
+                    message = ?,
+                    error = '',
+                    cancel_requested = 1,
+                    heartbeat_at = ?,
+                    finished_at = ?
+                WHERE id = ?
+                """,
+                (text, now, now, job_id),
+            )
+            self._append_event(
+                connection,
+                job_id,
+                now,
+                "cancelled",
+                0.0,
+                text,
+            )
+            connection.execute("COMMIT")
+            return self.get(job_id)
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def request_cancel(self, job_id: str) -> dict[str, Any]:
         now = time.time()
         connection = self._connect()
