@@ -15,7 +15,15 @@ README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 for marker in (
-    'request("/api/detect"',
+    'request("/api/detect/jobs"',
+    'request("/api/detect/jobs/cancel"',
+    "waitForDetectJob",
+    "updateProgressFromJob",
+    "resumeSavedDetection",
+    "progressFill",
+    "cancelDetectButton",
+    "sessionStorage",
+    "encodeURIComponent(jobId)",
     'method: "POST"',
     'credentials: "same-origin"',
     "X-EDA-CSRF-Token",
@@ -56,7 +64,10 @@ for marker in (
 ):
     assert marker in STUDIO, f"missing Studio marker: {marker}"
 
-assert STUDIO.count('request("/api/detect"') == 1
+assert 'request("/api/detect"' not in STUDIO
+assert STUDIO.count('request("/api/detect/jobs"') == 1
+assert STUDIO.count('request("/api/detect/jobs/cancel"') == 1
+assert 'resumeSavedDetection();' in STUDIO
 assert STUDIO.count('request("/api/studio-evidence"') == 1
 assert STUDIO.count('request("/api/studio-evidence/capture"') == 1
 assert "loadEvidenceGallery()" not in STUDIO

@@ -221,6 +221,31 @@
       font-size: 12px;
       line-height: 1.6;
     }
+    .scanbar.determinate::after {
+      display: none;
+    }
+    .progress-fill {
+      display: block;
+      height: 100%;
+      width: 0;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent), var(--blue));
+      transition: width .35s ease;
+    }
+    .progress-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .progress-cancel {
+      border: 1px solid rgba(255, 59, 92, 0.45);
+      background: rgba(255, 59, 92, 0.1);
+      color: #ffd1da;
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-weight: 750;
+    }
     @keyframes scan {
       from { transform: translateX(-110%); }
       to { transform: translateX(330%); }
@@ -638,9 +663,12 @@
     <section id="progress" class="panel progress hidden">
       <div class="progress-head">
         <span class="progress-title" id="progressTitle">正在解析工程...</span>
-        <span class="muted" id="progressStep">准备中</span>
+        <div class="progress-actions">
+          <span class="muted" id="progressStep">准备中</span>
+          <button id="cancelDetectButton" class="progress-cancel hidden" type="button">取消检测</button>
+        </div>
       </div>
-      <div class="scanbar"></div>
+      <div class="scanbar"><span id="progressFill" class="progress-fill"></span></div>
       <p class="progress-note">
         真实 EDA 检测会逐块电路板执行，通常需要数分钟。页面仍在等待后端结果，请保持打开；完成后会自动显示检测结果。
       </p>
@@ -719,6 +747,8 @@
       busy: false,
       detection: null,
       detectionSerial: 0,
+      activeJobId: "",
+      cancelling: false,
       evidence: [],
       evidenceBusy: false,
       groups: [],
@@ -944,9 +974,143 @@
       ];
     }
 
+    function progressPhaseLabel(job) {
+      switch (String(job?.phase || "")) {
+        case "queued": return "检测任务已排队";
+        case "starting": return "正在启动确定性检测引擎";
+        case "detecting-pcb": return "正在检测电路板";
+        case "merging": return "正在合并多块电路板结果";
+        case "completed": return "检测完成";
+        default: return "正在执行只读检测";
+      }
+    }
+
+    function updateProgressFromJob(job, startedAt) {
+      const progress = Math.max(0, Math.min(1, number(job?.progress, 0)));
+      const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const minutes = String(Math.floor(elapsed / 60)).padStart(2, "0");
+      const seconds = String(elapsed % 60).padStart(2, "0");
+      $("progressTitle").textContent = progressPhaseLabel(job);
+      const message = String(job?.message || "").trim();
+      $("progressStep").textContent =
+        `${message ? message + " · " : ""}${Math.round(progress * 100)}% · 已用时 ${minutes}:${seconds}`;
+      $("progressFill").style.width = `${Math.round(progress * 100)}%`;
+      $("progress").querySelector(".scanbar")?.classList.add("determinate");
+    }
+
+    async function waitForDetectJob(jobId, projectContext, startedAt) {
+      while (true) {
+        if (state.detectionSerial !== projectContext.serial) return;
+        const payload = await request(
+          `/api/detect/jobs?jobId=${encodeURIComponent(jobId)}`
+        );
+        const job = payload?.job;
+        if (!job) throw new Error("后台检测任务不存在。");
+        if (job.status === "failed") {
+          sessionStorage.removeItem("eda-studio-detect-job");
+          throw new Error(job.error || "后台检测失败。");
+        }
+        if (job.status === "cancelled") {
+          sessionStorage.removeItem("eda-studio-detect-job");
+          throw new Error("检测已取消。");
+        }
+        if (job.status === "succeeded") {
+          const detection = job.result;
+          if (!detection || !detection.ok) {
+            throw new Error("检测任务没有返回有效结果。");
+          }
+          state.detection = detection;
+          state.selectedBoardIndex = null;
+          state.selectedGroupIndex = -1;
+          state.selectedIssue = null;
+          state.primarySafetyIssue = selectPrimarySafetyIssue(
+            Array.isArray(detection.issues) ? detection.issues : []
+          );
+          renderDetection();
+          $("progress").classList.add("hidden");
+          $("results").classList.remove("hidden");
+          prepareEvidenceState();
+          loadProjectEvidence(projectContext.project, projectContext.serial);
+          return;
+        }
+        updateProgressFromJob(job, startedAt);
+        $("cancelDetectButton").classList.remove("hidden");
+        $("cancelDetectButton").disabled = Boolean(state.cancelling);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+
+    async function cancelCurrentDetection() {
+      if (!state.activeJobId || state.cancelling) return;
+      state.cancelling = true;
+      const button = $("cancelDetectButton");
+      button.disabled = true;
+      button.textContent = "正在取消...";
+      try {
+        await request("/api/detect/jobs/cancel", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({jobId: state.activeJobId}),
+        });
+      } catch (error) {
+        state.cancelling = false;
+        button.disabled = false;
+        button.textContent = "取消检测";
+        showError(localizedError(error.message || error));
+      }
+    }
+
+    function resumeSavedDetection() {
+      let saved = null;
+      try {
+        saved = JSON.parse(
+          sessionStorage.getItem("eda-studio-detect-job") || "null"
+        );
+      } catch (error) {
+        sessionStorage.removeItem("eda-studio-detect-job");
+        return false;
+      }
+      if (!saved?.jobId || !saved?.project) return false;
+      const projectContext = {
+        serial: ++state.detectionSerial,
+        project: String(saved.project),
+        schematic: String(saved.schematic || ""),
+        page: String(saved.page || ""),
+      };
+      state.projectContext = projectContext;
+      state.activeJobId = String(saved.jobId);
+      state.busy = true;
+      state.cancelling = false;
+      $("projectPath").value = projectContext.project;
+      $("schematic").value = projectContext.schematic;
+      $("page").value = projectContext.page;
+      $("detectButton").disabled = true;
+      $("progress").classList.remove("hidden");
+      $("cancelDetectButton").classList.remove("hidden");
+      $("cancelDetectButton").disabled = false;
+      $("cancelDetectButton").textContent = "取消检测";
+      $("progressTitle").textContent = "正在恢复后台检测任务";
+      $("progressStep").textContent = "查询真实进度...";
+      waitForDetectJob(state.activeJobId, projectContext, Date.now())
+        .catch(error => {
+          if (state.detectionSerial !== projectContext.serial) return;
+          $("progress").classList.add("hidden");
+          showError(localizedError(error.message || error));
+        })
+        .finally(() => {
+          if (state.detectionSerial !== projectContext.serial) return;
+          state.busy = false;
+          $("detectButton").disabled = false;
+          $("cancelDetectButton").classList.add("hidden");
+        });
+      return true;
+    }
+
     async function startDetection(projectOverride = "") {
       if (state.busy) return;
-      const project = String(projectOverride || $("projectPath").value || "").trim();
+      const project = String(
+        projectOverride || $("projectPath").value || ""
+      ).trim();
       if (!project) {
         $("projectPath").focus();
         showError("请先选择工程路径，或把工程拖入页面。");
@@ -961,65 +1125,63 @@
       state.projectContext = projectContext;
       state.evidence = [];
       state.evidenceBusy = false;
+      state.activeJobId = "";
+      state.cancelling = false;
       state.busy = true;
       $("detectButton").disabled = true;
       $("errorBox").classList.add("hidden");
       $("results").classList.add("hidden");
       $("progress").classList.remove("hidden");
-      const startedAt = Date.now();
-      let step = 0;
-      const messages = progressMessages();
-      const tick = () => {
-        const [title, detail] = messages[Math.min(step, messages.length - 1)];
-        const elapsed = Math.floor((Date.now() - startedAt) / 1000);
-        const minutes = String(Math.floor(elapsed / 60)).padStart(2, "0");
-        const seconds = String(elapsed % 60).padStart(2, "0");
-        $("progressTitle").textContent = title;
-        $("progressStep").textContent = `${detail} · 已用时 ${minutes}:${seconds}`;
-        step += 1;
-      };
-      tick();
-      const timer = setInterval(() => {
-        if (step >= messages.length) step = 0;
-        tick();
-      }, 4200);
-
+      $("cancelDetectButton").classList.add("hidden");
+      $("cancelDetectButton").disabled = false;
+      $("cancelDetectButton").textContent = "取消检测";
+      $("progressTitle").textContent = "正在创建后台检测任务";
+      $("progressStep").textContent = "0% · 已用时 00:00";
+      $("progressFill").style.width = "0%";
+      $("progress").querySelector(".scanbar")?.classList.remove("determinate");
       try {
-        const payload = await request("/api/detect", {
+        const payload = await request("/api/detect/jobs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
-            ...projectContext,
+            project: projectContext.project,
+            schematic: projectContext.schematic,
+            page: projectContext.page,
             skipDrc: false,
           }),
         });
-        const detection = payload?.data;
-        if (!payload?.ok || !detection || !detection.ok) {
-          throw new Error(
-            payload?.stderr
-            || payload?.stdout
-            || "检测未返回有效结果"
-          );
+        if (!payload?.ok || !payload.jobId) {
+          throw new Error(payload?.error || "无法创建后台检测任务。");
         }
-        state.detection = detection;
-        state.selectedBoardIndex = null;
-        state.selectedGroupIndex = -1;
-        state.selectedIssue = null;
-        state.primarySafetyIssue = selectPrimarySafetyIssue(
-          Array.isArray(detection.issues) ? detection.issues : []
+        state.activeJobId = String(payload.jobId);
+        sessionStorage.setItem(
+          "eda-studio-detect-job",
+          JSON.stringify({
+            jobId: state.activeJobId,
+            project: projectContext.project,
+            schematic: projectContext.schematic,
+            page: projectContext.page,
+          })
         );
-        renderDetection();
-        $("progress").classList.add("hidden");
-        $("results").classList.remove("hidden");
-        prepareEvidenceState();
-        loadProjectEvidence(project, projectContext.serial);
+        $("cancelDetectButton").classList.remove("hidden");
+        await waitForDetectJob(
+          state.activeJobId,
+          projectContext,
+          Date.now()
+        );
       } catch (error) {
+        if (state.detectionSerial !== projectContext.serial) return;
         $("progress").classList.add("hidden");
         showError(localizedError(error.message || error));
       } finally {
-        clearInterval(timer);
-        state.busy = false;
-        $("detectButton").disabled = false;
+        if (state.detectionSerial === projectContext.serial) {
+          state.busy = false;
+          state.cancelling = false;
+          $("detectButton").disabled = false;
+          $("cancelDetectButton").classList.add("hidden");
+          $("cancelDetectButton").disabled = false;
+          $("cancelDetectButton").textContent = "取消检测";
+        }
       }
     }
 
@@ -1905,10 +2067,19 @@
       }
     });
 
+    $("cancelDetectButton").addEventListener(
+      "click",
+      cancelCurrentDetection
+    );
+
     const initial = new URLSearchParams(location.search);
-    if (initial.get("project")) {
-      $("projectPath").value = initial.get("project");
+    const initialProject = initial.get("project") || "";
+    if (initialProject) {
+      sessionStorage.removeItem("eda-studio-detect-job");
+      $("projectPath").value = initialProject;
       if (initial.get("autostart") === "1") startDetection();
+    } else {
+      resumeSavedDetection();
     }
   </script>
 </body>
