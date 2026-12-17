@@ -209,6 +209,12 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_industrial_boundary_contract.py
 )
 
+add_test(
+  NAME industrial_baseline_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_industrial_baseline_contract.py
+)
+
 
 add_test(
   NAME llm_model_config

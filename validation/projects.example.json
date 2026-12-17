@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "id": "example-board",
+      "project": "/path/to/project.epro2",
+      "category": ["power", "multi-pcb"],
+      "notes": "Copy this file to validation/projects.local.json and replace with a local project path. Do not commit private projects."
+    }
+  ]
+}
