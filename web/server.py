@@ -35,8 +35,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
+from job_store import JobStore
 
 PROJECT_LOCK_ROOT = default_lock_root()
+JOB_WORKER_SCRIPT = REPO_ROOT / "scripts" / "job_worker.py"
 FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
 CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"
@@ -74,6 +76,7 @@ def normalize_project_path(value):
 
 READ_ONLY_LOCK_PATHS = frozenset({
     "/api/detect",
+    "/api/detect/jobs",
     "/api/model-compare",
     "/api/visual-review",
     "/api/studio-evidence",
@@ -1462,6 +1465,38 @@ def capture_studio_evidence(payload, runs_root):
         manifest_tmp.unlink(missing_ok=True)
 
 
+def jobs_root_for(runs_root):
+    return resolve_runs_root(runs_root) / ".jobs"
+
+
+def spawn_detect_worker(jobs_root):
+    if not JOB_WORKER_SCRIPT.is_file():
+        raise RuntimeError(
+            "job worker script is missing: " + str(JOB_WORKER_SCRIPT)
+        )
+    jobs_path = Path(jobs_root)
+    jobs_path.mkdir(parents=True, exist_ok=True)
+    log_path = jobs_path / "worker.log"
+    with log_path.open("ab") as log_handle:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                str(JOB_WORKER_SCRIPT),
+                "--jobs-root",
+                str(jobs_path),
+                "--kind",
+                "detect",
+                "--once",
+            ],
+            cwd=str(REPO_ROOT),
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    return process.pid
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "EDAFixerWeb/0.1"
 
@@ -1700,6 +1735,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.require_auth() or not self.require_csrf():
                     return
 
+            if parsed.path == "/api/detect/jobs":
+                job_id = query.get("jobId", [""])[0]
+                if not job_id:
+                    self.send_json(
+                        {"ok": False, "error": "jobId is required"},
+                        400,
+                    )
+                    return
+                store = JobStore(jobs_root_for(self.runs_root))
+                job = store.get(job_id)
+                if job is None:
+                    self.send_json(
+                        {"ok": False, "error": "Job not found"},
+                        404,
+                    )
+                    return
+                self.send_json({"ok": True, "job": job})
+                return
+
             if parsed.path == "/api/status":
                 args = ["--status"]
                 run_id = query.get("runId", [""])[0]
@@ -1772,6 +1826,53 @@ class Handler(BaseHTTPRequestHandler):
                 payload,
                 runs_root=self.runs_root,
             )
+
+            if parsed.path == "/api/detect/jobs":
+                project = normalize_project_path(
+                    payload.get("project", "")
+                )
+                if not project:
+                    raise ValueError("Project path is required")
+                jobs_root = jobs_root_for(self.runs_root)
+                store = JobStore(jobs_root)
+                job_id = store.enqueue(
+                    "detect",
+                    {
+                        "project": project,
+                        "schematic": str(
+                            payload.get("schematic", "")
+                        ).strip(),
+                        "page": str(payload.get("page", "")).strip(),
+                        "skipDrc": bool(
+                            payload.get("skipDrc", False)
+                        ),
+                    },
+                )
+                worker_pid = spawn_detect_worker(jobs_root)
+                self.send_json(
+                    {
+                        "ok": True,
+                        "jobId": job_id,
+                        "workerPid": worker_pid,
+                    }
+                )
+                return
+
+            if parsed.path == "/api/detect/jobs/cancel":
+                job_id = str(payload.get("jobId", "")).strip()
+                if not job_id:
+                    raise ValueError("jobId is required")
+                store = JobStore(jobs_root_for(self.runs_root))
+                try:
+                    job = store.request_cancel(job_id)
+                except KeyError:
+                    self.send_json(
+                        {"ok": False, "error": "Job not found"},
+                        404,
+                    )
+                    return
+                self.send_json({"ok": True, "job": job})
+                return
 
             if parsed.path == "/api/studio-evidence":
                 project = normalize_project_path(

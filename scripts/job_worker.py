@@ -20,6 +20,11 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from job_store import JobStore
+from project_lock import (
+    ProjectLock,
+    ProjectLockTimeout,
+    default_lock_root,
+)
 
 
 DEFAULT_DETECT_SCRIPT = SCRIPTS_DIR / "detect_all.py"
@@ -42,7 +47,7 @@ def parse_json_output(text: str) -> Any:
     return None
 
 
-def run_detect_job(
+def _run_detect_job_unlocked(
     store: JobStore,
     job: dict[str, Any],
     detect_script: str | Path | None = None,
@@ -211,6 +216,39 @@ def run_detect_job(
         detail = (stderr_text or stdout_text).strip()[-1200:]
         return store.fail(job_id, f"detect returned invalid result: {detail}")
     return store.complete(job_id, result)
+
+
+def run_detect_job(
+    store: JobStore,
+    job: dict[str, Any],
+    detect_script: str | Path | None = None,
+    cancel_grace: float = 5.0,
+) -> dict[str, Any] | None:
+    job_id = str(job["id"])
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    project = str(payload.get("project") or "").strip()
+    if not project:
+        return store.fail(job_id, "project is required")
+    lock = ProjectLock(
+        project,
+        default_lock_root(),
+        mode="shared",
+        owner="detect-worker",
+        timeout=2.0,
+    )
+    try:
+        lock.acquire()
+    except ProjectLockTimeout as error:
+        return store.fail(job_id, str(error))
+    try:
+        return _run_detect_job_unlocked(
+            store,
+            job,
+            detect_script=detect_script,
+            cancel_grace=cancel_grace,
+        )
+    finally:
+        lock.release()
 
 
 def main() -> int:
