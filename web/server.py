@@ -89,12 +89,126 @@ def project_lock_mode(path):
     return "shared" if path in READ_ONLY_LOCK_PATHS else "exclusive"
 
 
-def acquire_project_lock(path, payload, lock_root=None):
+RUN_PROJECT_KEYS = frozenset({
+    "project",
+    "projectpath",
+    "project_path",
+    "sourceproject",
+    "source_project",
+    "targetproject",
+    "target_project",
+})
+SAFE_RUN_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def looks_like_project_path(value):
+    text = str(value or "").strip()
+    if not text or "://" in text:
+        return False
+    lower = text.lower()
+    return (
+        lower.endswith((".eprj3", ".epro2"))
+        or "/" in text
+        or "\\" in text
+    )
+
+
+def find_project_path(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if (
+                str(key).lower() in RUN_PROJECT_KEYS
+                and isinstance(item, str)
+                and looks_like_project_path(item)
+            ):
+                return normalize_project_path(item)
+        for item in value.values():
+            found = find_project_path(item)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = find_project_path(item)
+            if found:
+                return found
+    return ""
+
+
+def resolve_run_project(runs_root, run_id):
+    run_id = str(run_id or "").strip()
+    if (
+        not run_id
+        or ".." in run_id
+        or not SAFE_RUN_ID.match(run_id)
+    ):
+        return ""
+    try:
+        root = resolve_runs_root(runs_root)
+    except Exception:
+        return ""
+    run_dir = (root / run_id).resolve()
+    if run_dir.parent != root or not run_dir.is_dir():
+        return ""
+    candidates = [
+        run_dir / "state.json",
+        run_dir / "plan.json",
+        run_dir / "run.json",
+    ]
+    seen = set()
+    for candidate in list(candidates) + list(run_dir.glob("*.json")):
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            if (
+                not candidate.is_file()
+                or candidate.stat().st_size > 4 * 1024 * 1024
+            ):
+                continue
+            payload = json.loads(
+                candidate.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        found = find_project_path(payload)
+        if found:
+            return found
+    return ""
+
+
+def acquire_project_lock(
+    path,
+    payload,
+    lock_root=None,
+    runs_root=None,
+):
     if not isinstance(payload, dict):
         return None
     project = normalize_project_path(payload.get("project", ""))
     if not project:
-        return None
+        run_id = str(
+            payload.get("runId")
+            or payload.get("run_id")
+            or ""
+        ).strip()
+        if (
+            run_id
+            and runs_root
+            and ".." not in run_id
+            and SAFE_RUN_ID.match(run_id)
+        ):
+            project = resolve_run_project(runs_root, run_id)
+            if not project:
+                effective_root = Path(
+                    lock_root
+                    if lock_root is not None
+                    else PROJECT_LOCK_ROOT
+                ).expanduser().resolve()
+                project = str(
+                    effective_root / "_run_scopes" / run_id
+                )
+        if not project:
+            return None
     lock = ProjectLock(
         project,
         lock_root if lock_root is not None else PROJECT_LOCK_ROOT,
@@ -1653,7 +1767,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
             self.server.operation_lock.acquire()  # type: ignore[attr-defined]
             lock_acquired = True
-            project_lock = acquire_project_lock(parsed.path, payload)
+            project_lock = acquire_project_lock(
+                parsed.path,
+                payload,
+                runs_root=self.runs_root,
+            )
 
             if parsed.path == "/api/studio-evidence":
                 project = normalize_project_path(
