@@ -34,9 +34,9 @@ REPO_ROOT = WEB_DIR.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
-from project_lock import ProjectLock, ProjectLockTimeout
+from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
 
-PROJECT_LOCK_ROOT = REPO_ROOT / "build" / "project-locks"
+PROJECT_LOCK_ROOT = default_lock_root()
 FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
 CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"

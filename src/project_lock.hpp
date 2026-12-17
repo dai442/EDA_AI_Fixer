@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -36,12 +37,33 @@ inline std::filesystem::path normalized_project_path(
   if (error) {
     resolved = std::filesystem::absolute(project, error);
   }
+  std::error_code type_error;
+  if (!error &&
+      std::filesystem::is_regular_file(resolved, type_error) &&
+      !type_error &&
+      resolved.extension() == ".eprj3") {
+    return resolved.parent_path();
+  }
   return error ? project : resolved;
 }
 
 inline std::string project_lock_key(
     const std::filesystem::path& project) {
   return lock_digest(normalized_project_path(project).string());
+}
+
+inline std::filesystem::path default_project_lock_root() {
+  const char* override_path = std::getenv("EDA_FIXER_LOCK_ROOT");
+  if (override_path != nullptr && *override_path != '\0') {
+    return std::filesystem::path(override_path);
+  }
+  return std::filesystem::temp_directory_path()
+      / ("eda-fixer-locks-" + std::to_string(::getuid()));
+}
+
+inline bool project_lock_held_by_ancestor() {
+  const char* value = std::getenv("EDA_FIXER_PROJECT_LOCK_HELD");
+  return value != nullptr && std::string(value) == "1";
 }
 
 class ProjectLock {

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,17 @@ class ProjectLockTimeout(RuntimeError):
 
 
 def normalize_project(project: str) -> str:
-    return str(Path(project).expanduser().resolve())
+    resolved = Path(project).expanduser().resolve()
+    if resolved.is_file() and resolved.suffix.lower() == ".eprj3":
+        return str(resolved.parent)
+    return str(resolved)
+
+
+def default_lock_root() -> Path:
+    override = os.environ.get("EDA_FIXER_LOCK_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path(tempfile.gettempdir()) / f"eda-fixer-locks-{os.getuid()}"
 
 
 def lock_digest(value: str) -> str:
@@ -141,7 +152,7 @@ def main() -> int:
     parser.add_argument("--project", required=True)
     parser.add_argument(
         "--lock-root",
-        default="build/project-locks",
+        default="",
     )
     parser.add_argument(
         "--mode",
@@ -153,7 +164,7 @@ def main() -> int:
     args = parser.parse_args()
     lock = ProjectLock(
         args.project,
-        args.lock_root,
+        args.lock_root or default_lock_root(),
         mode=args.mode,
         owner=args.owner,
         timeout=args.timeout,

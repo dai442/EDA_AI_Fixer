@@ -156,4 +156,15 @@ with tempfile.TemporaryDirectory() as temp_dir:
 assert MODULE.lock_digest("abc") == "e71fa2190541574b"
 assert len(MODULE.project_lock_key("/tmp/sample.epro2")) == 16
 
+with tempfile.TemporaryDirectory() as temp_dir:
+    root = Path(temp_dir)
+    eprj3 = root / "board.eprj3"
+    eprj3.write_text("{}", encoding="utf-8")
+    assert MODULE.normalize_project(str(eprj3)) == str(root.resolve())
+    os.environ["EDA_FIXER_LOCK_ROOT"] = str(root / "custom-locks")
+    try:
+        assert MODULE.default_lock_root() == (root / "custom-locks").resolve()
+    finally:
+        os.environ.pop("EDA_FIXER_LOCK_ROOT", None)
+
 print("project lock contract tests passed")

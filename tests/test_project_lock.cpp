@@ -1,6 +1,7 @@
 #include "project_lock.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -23,9 +24,11 @@ int main() {
   std::filesystem::create_directories(root);
   const auto project = root / "board.epro2";
   const auto other = root / "other.epro2";
+  const auto eprj3 = root / "board.eprj3";
   {
     std::ofstream(project) << "board";
     std::ofstream(other) << "other";
+    std::ofstream(eprj3) << "{}";
   }
   const auto lock_root = root / "locks";
 
@@ -35,6 +38,24 @@ int main() {
   if (project_lock_key(project).size() != 16) {
     throw std::runtime_error("project lock key must be 16 hex characters");
   }
+
+  if (project_lock_key(eprj3) != project_lock_key(root)) {
+    throw std::runtime_error(".eprj3 index must lock its project directory");
+  }
+  ::setenv(
+      "EDA_FIXER_LOCK_ROOT",
+      (root / "custom-locks").string().c_str(),
+      1);
+  if (eda_fixer::default_project_lock_root() != root / "custom-locks") {
+    throw std::runtime_error("default project lock root override failed");
+  }
+  ::unsetenv("EDA_FIXER_LOCK_ROOT");
+
+  ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+  if (!eda_fixer::project_lock_held_by_ancestor()) {
+    throw std::runtime_error("ancestor lock marker was not detected");
+  }
+  ::unsetenv("EDA_FIXER_PROJECT_LOCK_HELD");
 
   {
     ProjectLock first(
