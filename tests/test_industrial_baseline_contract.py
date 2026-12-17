@@ -135,4 +135,8 @@ with tempfile.TemporaryDirectory() as temp_dir:
     else:
         raise AssertionError("duplicate project ids must be rejected")
 
+source = SCRIPT.read_text(encoding="utf-8")
+assert "subprocess.Popen(" in source
+assert "select.select(" in source
+
 print("industrial baseline contract tests passed")

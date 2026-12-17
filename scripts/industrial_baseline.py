@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import select
 import subprocess
 import sys
 import time
@@ -153,28 +154,55 @@ def run_project(
     ]
     if visual_evidence:
         command.append("--visual-evidence")
+    print(f"[baseline] running {entry['id']} ...", flush=True)
+    process = subprocess.Popen(
+        command,
+        cwd=str(ROOT),
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    collected_lines: list[str] = []
+    deadline = time.monotonic() + max(120, timeout + 300)
     try:
-        completed = subprocess.run(
-            command,
-            cwd=str(ROOT),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            check=False,
-            timeout=max(120, timeout + 300),
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "id": entry["id"],
-            "project": entry["project"],
-            "category": entry["category"],
-            "status": "error",
-            "reason": "safety reference runner timed out",
-            "metrics": None,
-        }
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()[-1200:]
+        assert process.stdout is not None
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                return {
+                    "id": entry["id"],
+                    "project": entry["project"],
+                    "category": entry["category"],
+                    "status": "error",
+                    "reason": "safety reference runner timed out",
+                    "metrics": None,
+                }
+            ready, _, _ = select.select(
+                [process.stdout], [], [], min(1.0, remaining)
+            )
+            if ready:
+                line = process.stdout.readline()
+                if line:
+                    collected_lines.append(line)
+                    print(line, end="", flush=True)
+                    continue
+                if process.poll() is not None:
+                    break
+                time.sleep(0.05)
+                continue
+            if process.poll() is not None:
+                break
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    detail = "".join(collected_lines).strip()[-1200:]
+    if process.returncode != 0:
         return {
             "id": entry["id"],
             "project": entry["project"],
@@ -183,6 +211,7 @@ def run_project(
             "reason": f"safety reference runner failed: {detail}",
             "metrics": None,
         }
+    print(f"[baseline] finished {entry['id']}", flush=True)
     return collect_project(entry, results_root)
 
 
