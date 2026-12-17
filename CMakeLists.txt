@@ -458,3 +458,9 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_project_lock_contract.py
 )
+
+add_test(
+  NAME job_store_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_job_store_contract.py
+)
