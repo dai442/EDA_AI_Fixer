@@ -31,6 +31,12 @@ import uuid
 
 WEB_DIR = Path(__file__).resolve().parent
 REPO_ROOT = WEB_DIR.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+from project_lock import ProjectLock, ProjectLockTimeout
+
+PROJECT_LOCK_ROOT = REPO_ROOT / "build" / "project-locks"
 FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
 CONTEXT_BIN = REPO_ROOT / "build" / "context"
 DETECT_BIN = REPO_ROOT / "build" / "detect"
@@ -64,6 +70,39 @@ def normalize_project_path(value):
     ):
         text = text[1:-1].strip()
     return text
+
+
+READ_ONLY_LOCK_PATHS = frozenset({
+    "/api/detect",
+    "/api/model-compare",
+    "/api/visual-review",
+    "/api/studio-evidence",
+    "/api/studio-evidence/capture",
+    "/api/agent-context",
+    "/api/agent-plan",
+    "/api/agent-plan-fill",
+    "/api/agent-reflection",
+})
+
+
+def project_lock_mode(path):
+    return "shared" if path in READ_ONLY_LOCK_PATHS else "exclusive"
+
+
+def acquire_project_lock(path, payload, lock_root=None):
+    if not isinstance(payload, dict):
+        return None
+    project = normalize_project_path(payload.get("project", ""))
+    if not project:
+        return None
+    lock = ProjectLock(
+        project,
+        lock_root if lock_root is not None else PROJECT_LOCK_ROOT,
+        mode=project_lock_mode(path),
+        owner=f"web:{os.getpid()}",
+        timeout=0.0,
+    )
+    return lock.acquire()
 
 
 def is_loopback_host(value):
@@ -1603,6 +1642,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         lock_acquired = False
+        project_lock = None
         try:
             if not self.require_host():
                 return
@@ -1613,6 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
             self.server.operation_lock.acquire()  # type: ignore[attr-defined]
             lock_acquired = True
+            project_lock = acquire_project_lock(parsed.path, payload)
 
             if parsed.path == "/api/studio-evidence":
                 project = normalize_project_path(
@@ -2179,9 +2220,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             self.send_json({"ok": False, "error": "Not found"}, 404)
+        except ProjectLockTimeout as error:
+            self.send_json({"ok": False, "error": str(error)}, 409)
         except Exception as error:
             self.send_json({"ok": False, "error": str(error)}, 400)
         finally:
+            if project_lock is not None:
+                project_lock.release()
             if lock_acquired:
                 self.server.operation_lock.release()  # type: ignore[attr-defined]
 
