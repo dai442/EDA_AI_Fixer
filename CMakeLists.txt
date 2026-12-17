@@ -215,6 +215,12 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_industrial_baseline_contract.py
 )
 
+add_test(
+  NAME project_lock_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project_lock_contract.py
+)
+
 
 add_test(
   NAME llm_model_config
