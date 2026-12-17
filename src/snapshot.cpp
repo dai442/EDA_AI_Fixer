@@ -31,6 +31,7 @@ struct Arguments {
     std::string target;
     std::string root;
     std::string rescue;
+    std::string expect_fingerprint;
     bool apply = false;
     bool in_place = false;
 };
@@ -42,7 +43,7 @@ void usage() {
         << "  snapshot verify --root DIR\n"
         << "  snapshot compare --project DIR --root DIR\n"
         << "  snapshot restore --project DIR --root DIR \\\n"
-        << "                   --rescue DIR [--apply] [--in-place]\n";
+        << "                   --rescue DIR [--expect-fingerprint SHA256] [--apply] [--in-place]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -103,6 +104,36 @@ std::string sha256_file(const fs::path& path) {
     return output.str();
 }
 
+std::string sha256_text(const std::string& text) {
+    EVP_MD_CTX* context = EVP_MD_CTX_new();
+    if (context == nullptr) {
+        throw std::runtime_error("EVP_MD_CTX_new failed");
+    }
+    if (EVP_DigestInit_ex(context, EVP_sha256(), nullptr) != 1) {
+        EVP_MD_CTX_free(context);
+        throw std::runtime_error("EVP_DigestInit_ex failed");
+    }
+    if (EVP_DigestUpdate(context, text.data(), text.size()) != 1) {
+        EVP_MD_CTX_free(context);
+        throw std::runtime_error("EVP_DigestUpdate failed");
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int digest_size = 0;
+    if (EVP_DigestFinal_ex(context, digest, &digest_size) != 1) {
+        EVP_MD_CTX_free(context);
+        throw std::runtime_error("EVP_DigestFinal_ex failed");
+    }
+    EVP_MD_CTX_free(context);
+
+    std::ostringstream output;
+    output << std::hex << std::setfill('0');
+    for (unsigned int i = 0; i < digest_size; ++i) {
+        output << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    }
+    return output.str();
+}
+
 std::vector<fs::path> collect_files(const fs::path& root) {
     std::vector<fs::path> files;
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
@@ -133,6 +164,39 @@ json build_manifest(const fs::path& root) {
         {"fileCount", files.size()},
         {"files", files},
     };
+}
+
+std::string fingerprint_files(const json& files) {
+    return sha256_text(files.dump());
+}
+
+std::string snapshot_fingerprint(const json& manifest) {
+    return fingerprint_files(manifest["files"]);
+}
+
+std::string project_fingerprint(
+    const fs::path& project,
+    const std::string& project_kind,
+    const std::string& archive_name = std::string{}
+) {
+    if (project_kind == "archive-file") {
+        if (!fs::is_regular_file(project)) {
+            return std::string{};
+        }
+        json archive_files = json::array();
+        archive_files.push_back({
+            {"path", archive_name.empty()
+                         ? project.filename().string()
+                         : archive_name},
+            {"size", fs::file_size(project)},
+            {"sha256", sha256_file(project)},
+        });
+        return fingerprint_files(archive_files);
+    }
+    if (!fs::is_directory(project)) {
+        return std::string{};
+    }
+    return fingerprint_files(build_manifest(project)["files"]);
 }
 
 bool is_archive_project(const fs::path& path) {
@@ -416,6 +480,10 @@ int compare_project(const Arguments& args) {
             }
             const std::string actual_hash = sha256_file(project);
             const bool identical = actual_hash == expected_hash;
+            const std::string current_fingerprint =
+                project_fingerprint(project, project_kind, archive_name);
+            const std::string expected_fingerprint =
+                snapshot_fingerprint(manifest);
             json modified = json::array();
             if (!identical) {
                 modified.push_back({
@@ -431,7 +499,9 @@ int compare_project(const Arguments& args) {
                              {"identical", identical},
                              {"project", fs::absolute(project).string()},
                              {"snapshot", fs::absolute(root).string()},
-                             {"unchangedFiles", identical ? 1 : 0},
+                             {"projectFingerprint", current_fingerprint},
+                               {"snapshotFingerprint", expected_fingerprint},
+                               {"unchangedFiles", identical ? 1 : 0},
                              {"added", json::array()},
                              {"removed", json::array()},
                              {"modified", modified},
@@ -460,16 +530,23 @@ int compare_project(const Arguments& args) {
         json modified = json::array();
         std::size_t unchanged = 0;
 
+        json current_files = json::array();
         for (const fs::path& relative : collect_files(project)) {
             const std::string path = relative.generic_string();
             actual_paths.insert(path);
+            const std::string hash = sha256_file(project / relative);
+            current_files.push_back({
+                {"path", path},
+                {"size", fs::file_size(project / relative)},
+                {"sha256", hash},
+            });
+
             const auto expected_it = expected.find(path);
             if (expected_it == expected.end()) {
                 added.push_back(path);
                 continue;
             }
 
-            const std::string hash = sha256_file(project / relative);
             if (hash != expected_it->second) {
                 modified.push_back({
                     {"path", path},
@@ -480,6 +557,11 @@ int compare_project(const Arguments& args) {
                 ++unchanged;
             }
         }
+
+        const std::string current_fingerprint =
+            fingerprint_files(current_files);
+        const std::string expected_fingerprint =
+            snapshot_fingerprint(manifest);
 
         for (const auto& entry : expected) {
             if (actual_paths.find(entry.first) == actual_paths.end()) {
@@ -496,7 +578,9 @@ int compare_project(const Arguments& args) {
                          {"identical", identical},
                          {"project", fs::absolute(project).string()},
                          {"snapshot", fs::absolute(root).string()},
-                         {"unchangedFiles", unchanged},
+                         {"projectFingerprint", current_fingerprint},
+                               {"snapshotFingerprint", expected_fingerprint},
+                               {"unchangedFiles", unchanged},
                          {"added", added},
                          {"removed", removed},
                          {"modified", modified},
@@ -558,6 +642,18 @@ int restore_project(const Arguments& args) {
             }
             if (fs::exists(project) && !fs::is_regular_file(project)) {
                 return fail("Project archive path is not a regular file");
+            }
+
+            const std::string current_fingerprint =
+                fs::is_regular_file(project)
+                    ? project_fingerprint(
+                          project, project_kind, archive_name)
+                    : std::string{};
+            if (!args.expect_fingerprint.empty() &&
+                current_fingerprint != args.expect_fingerprint) {
+                return fail(
+                    "Project fingerprint does not match expected value; "
+                    "restore refused");
             }
 
             if (!args.apply) {
@@ -688,6 +784,15 @@ int restore_project(const Arguments& args) {
         if (!snapshot_problems.empty()) {
             std::cerr << snapshot_problems.dump(2) << '\n';
             return fail("Snapshot failed verification; restore refused");
+        }
+
+        const std::string current_fingerprint =
+            project_fingerprint(project, project_kind);
+        if (!args.expect_fingerprint.empty() &&
+            current_fingerprint != args.expect_fingerprint) {
+            return fail(
+                "Project fingerprint does not match expected value; "
+                "restore refused");
         }
 
         if (!args.apply) {
@@ -839,6 +944,9 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.root);
         } else if (option == "--rescue") {
             parsed = read_argument(argc, argv, i, args.rescue);
+        } else if (option == "--expect-fingerprint") {
+            parsed = read_argument(
+                argc, argv, i, args.expect_fingerprint);
         } else {
             return fail("Unknown option: " + option);
         }

@@ -476,3 +476,10 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_detect_jobs_contract.py
 )
+
+add_test(
+  NAME snapshot_fingerprint_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_snapshot_fingerprint_contract.py
+          $<TARGET_FILE:snapshot>
+)
