@@ -829,7 +829,7 @@
     };
 
     const policyNotes = {
-      refuse: "该项被策略标记为禁止执行，必须人工复核，不能自动修改或直接打样。",
+      refuse: "该项被策略标记为禁止自动执行，必须人工或认证级复核；当前二维筛查结果不等同于认证签核。",
       confirm: "该项需要人工确认后才能进入审批执行流程。",
       suggest: "该项仅作为设计建议，不会自动执行。",
       auto: "该项可生成自动规划方案，但真实写入仍必须经过人工审批和安全执行链路。",
@@ -1064,11 +1064,11 @@
         banner.className = "danger-banner";
         banner.innerHTML = `
           <div>
-            <div class="danger-kicker">安全门禁 · ${escapeHtml(modeLabel)}</div>
-            <h2>发现强电 / 弱电安全间距违规</h2>
-            <p>要求间距 ${escapeHtml(clearance)} 毫米；共 ${highLow.length} 组网络对违规，${overlap} 组铜体重叠。禁止打样。</p>
+            <div class="danger-kicker">2D 工程筛查 · ${escapeHtml(modeLabel)} · 非认证签核</div>
+            <h2>发现强电 / 弱电安全间距高风险</h2>
+            <p>要求间距 ${escapeHtml(clearance)} 毫米；共 ${highLow.length} 组网络对违规，${overlap} 组铜体重叠。当前为二维铜边筛查：禁止自动放行，需人工或认证级复核；不等同于认证签核。</p>
           </div>
-          <div class="danger-stamp">禁止打样</div>
+          <div class="danger-stamp">禁止自动放行</div>
         `;
         return;
       }
@@ -1671,7 +1671,7 @@
       );
       $("evidenceGallery").innerHTML = state.evidence.map((item) => {
         const overlap = item.copperOverlap === true;
-        const status = overlap ? "铜体重叠 · 禁止打样" : "间距不足";
+        const status = overlap ? "铜体重叠 · 高风险" : "间距不足";
         const statusClass = overlap ? "danger" : "warning";
         const tagClass = overlap ? "refuse" : "confirm";
         return `
