@@ -1139,3 +1139,30 @@ cp models.example.json models.json
 `propose` 只生成和验证计划，不提供工程写入模式，传入 `--apply` 会直接报错。
 模型不能绕过策略白名单、审批、快照、`safe_run` 和回滚。Web 控制台也提供
 “多模型修复计划对比”面板。
+
+## 后台检测任务与异步进度
+
+Studio 检测通过持久化后台任务运行。
+
+- 任务保存在 `<runsRoot>/.jobs/` 的 SQLite 中；状态为 `queued`、`running`、`succeeded`、`failed`、`cancelled`。
+- 阶段为 `queued`、`starting`、`detecting-pcb`、`merging`、`completed`。
+- worker 启动前获取工程共享锁，运行 `detect_all.py --stream-progress`，持续写心跳，并回收遗留的 `running` 检测任务。
+- Studio 将 `jobId` 保存到 `sessionStorage`，刷新后继续查询真实进度。
+
+### API
+
+- `POST /api/detect/jobs`：提交 `project`、`schematic`、`page`、`skipDrc`，返回 `jobId` 和 `workerPid`。
+- `GET /api/detect/jobs?jobId=<jobId>`：查询持久化任务、事件和结果。
+- `POST /api/detect/jobs/cancel`：按 `jobId` 发起协作式取消。
+
+写接口沿用 CSRF 校验。取消时 worker 终止检测进程组，宽限期后强制结束。
+
+### 验证
+
+运行 `python3 scripts/verify_detect_job.py --project /path/to/board.eprj3 --timeout 900`。
+脚本检查有序阶段、进度单调性和持久化结果，成功时输出 `SMOKE DETECT JOB OK`。相关契约测试已纳入 `ctest`。
+
+### 边界
+
+- 异步队列只用于只读检测；真实写入仍必须同步走 `plan -> approve -> safe_run -> apply_plan`。
+- 当前面向本机单工程；任务记录和 `worker.log` 尚未自动轮转或清理。
