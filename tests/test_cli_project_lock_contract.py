@@ -49,4 +49,25 @@ assert (
     < SNAPSHOT.index("return restore_project(args);")
 ), "snapshot must lock before restore_project"
 
+FIX = (ROOT / "src" / "fix.cpp").read_text(encoding="utf-8")
+
+for marker in (
+    '#include "project_lock.hpp"',
+    "#include <optional>",
+    "std::optional<eda_fixer::ProjectLock> project_lock;",
+    "project_lock->acquire();",
+    "eda_fixer::project_lock_held_by_ancestor()",
+    "eda_fixer::default_project_lock_root()",
+    '"fix:rollback"',
+    '::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);',
+):
+    assert marker in FIX, marker
+
+rollback_start = FIX.index("int rollback_run(const Arguments& args)")
+rollback_body = FIX[rollback_start:]
+assert (
+    rollback_body.index("project_lock->acquire();")
+    < rollback_body.index('run_tool(\n        "snapshot"')
+), "rollback must lock before snapshot restore/compare"
+
 print("CLI project lock contract tests passed")

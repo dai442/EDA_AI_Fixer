@@ -1,4 +1,6 @@
 #include <array>
+#include <optional>
+#include "project_lock.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -1320,6 +1322,22 @@ int rollback_run(const Arguments& args) {
     if (!fs::is_regular_file(snapshot_root / kSnapshotManifest)) {
         return fail("Run snapshot is missing: " +
                     snapshot_root.string());
+    }
+
+    std::optional<eda_fixer::ProjectLock> project_lock;
+    if (!eda_fixer::project_lock_held_by_ancestor()) {
+        project_lock.emplace(
+            project_root,
+            eda_fixer::default_project_lock_root(),
+            "exclusive",
+            "fix:rollback",
+            0.0);
+        try {
+            project_lock->acquire();
+        } catch (const std::exception& error) {
+            return fail(error.what());
+        }
+        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
     }
 
     const std::string session_id =
