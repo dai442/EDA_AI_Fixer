@@ -246,7 +246,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
     lines = [
         "# Industrial Validation Baseline",
         "",
-        f"- Manifest: `{summary['manifest']}`",
+        f"- Manifest: `{summary.get('manifest', 'redacted')}`",
         f"- Projects: {summary['projectCount']}",
         f"- Measured: {summary['measuredCount']}",
         f"- Pending: {summary['pendingCount']}",
@@ -300,6 +300,51 @@ def write_outputs(
     }
 
 
+def sanitize_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    sanitized_results = []
+    for item in summary.get("results", []):
+        entry = dict(item)
+        entry.pop("project", None)
+        sanitized_results.append(entry)
+    return {
+        "schemaVersion": summary.get("schemaVersion", 1),
+        "generatedAtUnix": summary.get("generatedAtUnix"),
+        "projectCount": summary.get("projectCount", 0),
+        "measuredCount": summary.get("measuredCount", 0),
+        "pendingCount": summary.get("pendingCount", 0),
+        "errorCount": summary.get("errorCount", 0),
+        "pathRedacted": True,
+        "scopeNote": (
+            "Sanitized measured-run summary. Project paths are removed; "
+            "projectCount is measured entries, not necessarily independent boards."
+        ),
+        "metricsAggregate": summary.get("metricsAggregate"),
+        "results": sanitized_results,
+    }
+
+
+def write_snapshot(
+    manifest_path: Path,
+    results: list[dict[str, Any]],
+    snapshot_dir: Path,
+) -> dict[str, Any]:
+    summary = build_summary(manifest_path, results)
+    sanitized = sanitize_summary(summary)
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    json_path = snapshot_dir / "industrial-baseline.json"
+    md_path = snapshot_dir / "industrial-baseline.md"
+    json_path.write_text(
+        json.dumps(sanitized, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    md_path.write_text(render_markdown(sanitized), encoding="utf-8")
+    return {
+        "summary": sanitized,
+        "jsonPath": str(json_path),
+        "markdownPath": str(md_path),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Collect industrial validation baseline from real run reports."
@@ -313,6 +358,7 @@ def main() -> int:
         default=str(ROOT / "build" / "industrial-baseline"),
     )
     parser.add_argument("--output-dir", default="")
+    parser.add_argument("--snapshot-dir", default="")
     parser.add_argument("--project-id", default="")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--visual-evidence", action="store_true")
@@ -347,6 +393,14 @@ def main() -> int:
             results.append(collect_project(entry, results_root))
 
     output = write_outputs(manifest_path, results, output_dir)
+    if args.snapshot_dir:
+        snapshot = write_snapshot(
+            manifest_path,
+            results,
+            Path(args.snapshot_dir).expanduser().resolve(),
+        )
+        output["snapshotJsonPath"] = snapshot["jsonPath"]
+        output["snapshotMarkdownPath"] = snapshot["markdownPath"]
     print(json.dumps(output["summary"], ensure_ascii=False, indent=2))
     return 0
 

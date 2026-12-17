@@ -117,6 +117,21 @@ with tempfile.TemporaryDirectory() as temp_dir:
     )
     assert written["results"][0]["id"] == "board-a"
 
+    snapshot = MODULE.write_snapshot(
+        manifest,
+        [measured],
+        root / "snapshot-out",
+    )
+    assert snapshot["summary"]["pathRedacted"] is True
+    assert "manifest" not in snapshot["summary"]
+    assert "project" not in snapshot["summary"]["results"][0]
+    snapshot_json = Path(snapshot["jsonPath"]).read_text(encoding="utf-8")
+    snapshot_md = Path(snapshot["markdownPath"]).read_text(encoding="utf-8")
+    assert str(root) not in snapshot_json
+    assert str(root) not in snapshot_md
+    assert str(manifest) not in snapshot_json
+    assert "board-a" in snapshot_json
+
     duplicate = root / "duplicate.json"
     duplicate.write_text(
         json.dumps({
@@ -138,5 +153,9 @@ with tempfile.TemporaryDirectory() as temp_dir:
 source = SCRIPT.read_text(encoding="utf-8")
 assert "subprocess.Popen(" in source
 assert "select.select(" in source
+
+script_source = SCRIPT.read_text(encoding="utf-8")
+assert "def sanitize_summary(" in script_source
+assert "--snapshot-dir" in script_source
 
 print("industrial baseline contract tests passed")
