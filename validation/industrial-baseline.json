@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "generatedAtUnix": 1797495102,
+  "projectCount": 2,
+  "measuredCount": 2,
+  "pendingCount": 0,
+  "errorCount": 0,
+  "pathRedacted": true,
+  "scopeNote": "Sanitized measured-run summary. Project paths are removed; projectCount is measured entries, not necessarily independent boards.",
+  "metricsAggregate": {
+    "measuredProjects": 2,
+    "allPassed": true,
+    "sourceUnchangedAll": true,
+    "sessionClosedAll": true
+  },
+  "results": [
+    {
+      "id": "power-supply-workcopy",
+      "category": [
+        "power",
+        "multi-pcb",
+        "real-board"
+      ],
+      "status": "measured",
+      "reason": "",
+      "metrics": {
+        "passed": true,
+        "sourceUnchanged": true,
+        "sessionClosed": true,
+        "visualEvidenceCaptured": false,
+        "modes": {
+          "projected": {
+            "passed": true,
+            "violatingPairs": 8,
+            "overlappingPairs": 1,
+            "layerSkippedPairs": 0,
+            "diagnostics": 3,
+            "unsupportedObjects": 0
+          },
+          "same-layer": {
+            "passed": true,
+            "violatingPairs": 7,
+            "overlappingPairs": 0,
+            "layerSkippedPairs": 1,
+            "diagnostics": 3,
+            "unsupportedObjects": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "safety-demo-board",
+      "category": [
+        "safety-reference",
+        "demo"
+      ],
+      "status": "measured",
+      "reason": "",
+      "metrics": {
+        "passed": true,
+        "sourceUnchanged": true,
+        "sessionClosed": true,
+        "visualEvidenceCaptured": false,
+        "modes": {
+          "projected": {
+            "passed": true,
+            "violatingPairs": 8,
+            "overlappingPairs": 1,
+            "layerSkippedPairs": 0,
+            "diagnostics": 3,
+            "unsupportedObjects": 0
+          },
+          "same-layer": {
+            "passed": true,
+            "violatingPairs": 7,
+            "overlappingPairs": 0,
+            "layerSkippedPairs": 1,
+            "diagnostics": 3,
+            "unsupportedObjects": 0
+          }
+        }
+      }
+    }
+  ]
+}

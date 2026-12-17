@@ -94,6 +94,12 @@ EDA Fixer 当前定位是“确定性工程筛查与安全修复门禁”，不�
 
 详见 [INDUSTRIAL_BOUNDARIES.md](INDUSTRIAL_BOUNDARIES.md)。
 
+## 工业验证基线
+
+当前真实基线快照见 [validation/industrial-baseline.md](validation/industrial-baseline.md) 和 [validation/industrial-baseline.json](validation/industrial-baseline.json)。该快照由 `scripts/industrial_baseline.py` 从真实 `safety-reference-report.json` 收集，提交版本已剥离所有本地路径。
+
+当前 2 个 measured 条目均来自同一可调数控电源源工程族，其中一个为导出的安全演示板，不代表 2 块独立真实板。后续需要继续加入独立板型，才能形成真正的工业验证集。
+
 ## 构建
 
 推荐环境：Ubuntu / WSL2、CMake 3.20+、支持 C++17 的 GCC。
