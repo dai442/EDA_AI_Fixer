@@ -153,4 +153,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
         assert shared_child.returncode == 0
         assert "acquired" in shared_child.stdout
 
+assert MODULE.lock_digest("abc") == "e71fa2190541574b"
+assert len(MODULE.project_lock_key("/tmp/sample.epro2")) == 16
+
 print("project lock contract tests passed")

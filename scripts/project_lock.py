@@ -20,12 +20,22 @@ def normalize_project(project: str) -> str:
     return str(Path(project).expanduser().resolve())
 
 
+def lock_digest(value: str) -> str:
+    result = 14695981039346656037
+    for byte in str(value).encode("utf-8"):
+        result ^= byte
+        result = (result * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return f"{result:016x}"
+
+
+def project_lock_key(project: str) -> str:
+    return lock_digest(normalize_project(project))
+
+
 def project_lock_path(project: str, lock_root: str | Path) -> Path:
-    normalized = normalize_project(project)
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
     root = Path(lock_root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    return root / f"{digest}.lock"
+    return root / f"{project_lock_key(project)}.lock"
 
 
 def read_lock_metadata(path: Path) -> dict[str, Any]:
