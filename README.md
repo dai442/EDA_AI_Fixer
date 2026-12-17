@@ -1,3 +1,5 @@
+[![CI](https://github.com/dai442/EDA_AI_Fixer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dai442/EDA_AI_Fixer/actions/workflows/ci.yml)
+
 # EDA_AI_Fixer
 
 > **嘉立创比赛作品，禁止抄袭。**
