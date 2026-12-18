@@ -3,8 +3,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
@@ -79,7 +81,7 @@ def subprocess_timeout_seconds():
     return value
 
 
-def run_json(command, timeout=None, stream_stderr=False):
+def run_json(command, timeout=None, stream_stderr=False, env=None):
     if timeout is None:
         timeout = subprocess_timeout_seconds()
     options = {
@@ -90,6 +92,8 @@ def run_json(command, timeout=None, stream_stderr=False):
         "timeout": timeout,
         "check": False,
     }
+    if env is not None:
+        options["env"] = env
     if stream_stderr:
         options["stdout"] = subprocess.PIPE
         options["stderr"] = None
@@ -366,6 +370,117 @@ def merge_detections(results):
     return base
 
 
+def _cli_helper_module():
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import eprj3_mutation_runner
+    return eprj3_mutation_runner
+
+
+def resolve_headless_project_path(project):
+    normalized = normalize_project_path(project)
+    path = Path(normalized)
+    if path.is_dir():
+        candidates = sorted(path.glob("*.eprj3"))
+        if len(candidates) == 1:
+            return str(candidates[0])
+    return normalized
+
+
+def open_headless_session(cli_path, project, timeout=None):
+    helper = _cli_helper_module()
+    if timeout is None:
+        timeout = max(
+            60,
+            min(subprocess_timeout_seconds(), 180),
+        )
+    project_path = resolve_headless_project_path(project)
+    opened = helper.run_windows_cli(
+        cli_path,
+        [
+            "open",
+            "--path",
+            helper.to_windows_path(project_path),
+            "--headless",
+        ],
+        timeout=timeout,
+    )
+    value = opened.get("value")
+    session_id = (
+        str(value.get("sessionId") or "")
+        if isinstance(value, dict)
+        else ""
+    )
+    if not session_id:
+        raise RuntimeError(
+            "EDA open --headless returned no sessionId: "
+            + json.dumps(opened, ensure_ascii=False)
+        )
+    return session_id
+
+
+def project_needs_windows_copy(project):
+    helper = _cli_helper_module()
+    resolved = resolve_headless_project_path(project)
+    windows_path = helper.to_windows_path(resolved)
+    normalized = windows_path.replace("/", "\\").lower()
+    return (
+        windows_path.startswith("/")
+        or normalized.startswith("\\\\wsl.localhost\\")
+        or normalized.startswith("\\\\wsl$\\")
+    )
+
+
+def prepare_windows_project_copy(project):
+    helper = _cli_helper_module()
+    source = Path(resolve_headless_project_path(project))
+    work_root = helper.default_work_root()
+    work_root.mkdir(parents=True, exist_ok=True)
+    temporary_root = Path(
+        tempfile.mkdtemp(
+            prefix="eda-fixer-detect-",
+            dir=str(work_root),
+        )
+    )
+    try:
+        if source.is_dir():
+            target = temporary_root / source.name
+            shutil.copytree(source, target)
+            return str(target), str(temporary_root)
+        if source.suffix.lower() == ".eprj3":
+            source_root = source.parent
+            target_root = temporary_root / source_root.name
+            shutil.copytree(source_root, target_root)
+            target_index = target_root / source.name
+            if not target_index.is_file():
+                target_index = Path(
+                    resolve_headless_project_path(str(target_root))
+                )
+            return str(target_index), str(temporary_root)
+        target = temporary_root / source.name
+        shutil.copy2(source, target)
+        return str(target), str(temporary_root)
+    except Exception:
+        shutil.rmtree(temporary_root, ignore_errors=True)
+        raise
+
+
+def close_headless_session(cli_path, session_id):
+    helper = _cli_helper_module()
+    return helper.run_windows_cli(
+        cli_path,
+        [
+            "session",
+            "close",
+            "--session",
+            session_id,
+            "--destroy",
+        ],
+        timeout=60,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
@@ -402,75 +517,202 @@ def main():
         and args.schematic_name
         and args.page_name
     )
-    if pinned_context:
-        context = {
-            "sessionId": args.session,
-            "projectId": args.project_id,
-            "schematicName": args.schematic_name,
-            "pageName": args.page_name,
-        }
-    else:
-        context_command = [str(context_bin), "--project", args.project]
-        if args.schematic:
-            context_command += ["--schematic", args.schematic]
-        if args.page:
-            context_command += ["--page", args.page]
-        context = run_json(
-            context_command,
-            stream_stderr=args.stream_progress,
-        )
+    existing_session_id = os.environ.get(
+        "EDA_FIXER_SESSION_ID", ""
+    ).strip()
+    owned_session_id = ""
+    cli_path = args.cli
+    execution_project = args.project
+    temporary_project_root = ""
+    cleanup_error = None
+    merged = None
 
-    detect_command = [
-        str(detect_bin),
-        "--session", context["sessionId"],
-        "--project-id", context["projectId"],
-        "--schematic", context["schematicName"],
-        "--page", context["pageName"],
-    ]
-    if args.skip_drc:
-        detect_command.append("--skip-drc")
-    if args.cli:
-        detect_command += ["--cli", args.cli]
+    try:
+        if not pinned_context and not existing_session_id:
+            helper = _cli_helper_module()
+            cli_path = helper.discover_eda_cli(args.cli)
+            print(
+                "[detect-all] 创建临时 headless 会话...",
+                file=sys.stderr,
+                flush=True,
+            )
+            open_project = resolve_headless_project_path(
+                args.project
+            )
+            if project_needs_windows_copy(open_project):
+                execution_project, temporary_project_root = (
+                    prepare_windows_project_copy(open_project)
+                )
+                print(
+                    "[detect-all] WSL 工程已复制到 Windows "
+                    "临时目录: " + execution_project,
+                    file=sys.stderr,
+                    flush=True,
+                )
+            owned_session_id = open_headless_session(
+                cli_path,
+                execution_project,
+            )
+            print(
+                "[detect-all] 临时 headless 会话已就绪: "
+                + owned_session_id,
+                file=sys.stderr,
+                flush=True,
+            )
 
-    print("[detect-all] 正在检测第 1 块 PCB...", file=sys.stderr, flush=True)
-    first = run_json(
-        detect_command + ["--pcb-index", "0"],
-        stream_stderr=args.stream_progress,
-    )
-    total = int(first.get("pcb", {}).get("pcbTotal", 0) or 0)
-    results = [first]
-    print(
-        f"[detect-all] 第 1 块 PCB 完成，共 {total} 块",
-        file=sys.stderr,
-        flush=True,
-    )
-    for index in range(1, total):
+        if pinned_context:
+            context = {
+                "sessionId": args.session,
+                "projectId": args.project_id,
+                "schematicName": args.schematic_name,
+                "pageName": args.page_name,
+            }
+        else:
+            context_command = [
+                str(context_bin),
+                "--project",
+                execution_project,
+            ]
+            if args.schematic:
+                context_command += ["--schematic", args.schematic]
+            if args.page:
+                context_command += ["--page", args.page]
+            if cli_path:
+                context_command += ["--cli", cli_path]
+
+            context_env = os.environ.copy()
+            if owned_session_id:
+                context_env["EDA_CLI"] = cli_path
+                context_env["EDA_FIXER_SESSION_ID"] = owned_session_id
+            context = run_json(
+                context_command,
+                stream_stderr=args.stream_progress,
+                env=context_env,
+            )
+            if owned_session_id:
+                actual_session = str(
+                    context.get("sessionId") or ""
+                )
+                if actual_session != owned_session_id:
+                    raise RuntimeError(
+                        "context escaped the owned headless session: "
+                        + actual_session
+                    )
+
+        detect_command = [
+            str(detect_bin),
+            "--session",
+            context["sessionId"],
+            "--project-id",
+            context["projectId"],
+            "--schematic",
+            context["schematicName"],
+            "--page",
+            context["pageName"],
+        ]
+        if args.skip_drc:
+            detect_command.append("--skip-drc")
+        if cli_path:
+            detect_command += ["--cli", cli_path]
+
         print(
-            f"[detect-all] 正在检测第 {index + 1}/{total} 块 PCB...",
+            "[detect-all] 正在检测第 1 块 PCB...",
             file=sys.stderr,
             flush=True,
         )
-        results.append(run_json(
-            detect_command + ["--pcb-index", str(index)],
+        first = run_json(
+            detect_command + ["--pcb-index", "0"],
             stream_stderr=args.stream_progress,
-        ))
+        )
+        total = int(
+            first.get("pcb", {}).get("pcbTotal", 0) or 0
+        )
+        results = [first]
         print(
-            f"[detect-all] 第 {index + 1}/{total} 块 PCB 完成",
+            f"[detect-all] 第 1 块 PCB 完成，共 {total} 块",
             file=sys.stderr,
             flush=True,
         )
+        for index in range(1, total):
+            print(
+                f"[detect-all] 正在检测第 {index + 1}/{total} "
+                "块 PCB...",
+                file=sys.stderr,
+                flush=True,
+            )
+            results.append(
+                run_json(
+                    detect_command
+                    + ["--pcb-index", str(index)],
+                    stream_stderr=args.stream_progress,
+                )
+            )
+            print(
+                f"[detect-all] 第 {index + 1}/{total} 块 PCB 完成",
+                file=sys.stderr,
+                flush=True,
+            )
 
-    print("[detect-all] 正在合并检测结果...", file=sys.stderr, flush=True)
+        print(
+            "[detect-all] 正在合并检测结果...",
+            file=sys.stderr,
+            flush=True,
+        )
+        merged = merge_detections(results)
+        merged = enrich_pcb_orphan_metadata(
+            merged,
+            args.project,
+        )
+        merged = enrich_project_designators(
+            merged,
+            args.project,
+        )
+    finally:
+        if owned_session_id:
+            print(
+                "[detect-all] 关闭临时 headless 会话: "
+                + owned_session_id,
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                close_headless_session(
+                    cli_path,
+                    owned_session_id,
+                )
+            except Exception as error:
+                cleanup_error = error
+                print(
+                    "[detect-all] 关闭临时 headless 会话失败: "
+                    + str(error),
+                    file=sys.stderr,
+                    flush=True,
+                )
 
-    merged = merge_detections(results)
-    merged = enrich_pcb_orphan_metadata(merged, args.project)
-    merged = enrich_project_designators(merged, args.project)
+        if temporary_project_root:
+            print(
+                "[detect-all] 清理 Windows 临时工程副本...",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                shutil.rmtree(temporary_project_root)
+            except Exception as error:
+                cleanup_error = cleanup_error or error
+                print(
+                    "[detect-all] 清理临时工程副本失败: "
+                    + str(error),
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+    if cleanup_error is not None:
+        raise cleanup_error
     print(json.dumps(
         merged,
         ensure_ascii=False,
         indent=2,
     ))
-
 
 if __name__ == "__main__":
     main()

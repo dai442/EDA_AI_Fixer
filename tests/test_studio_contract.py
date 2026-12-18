@@ -12,6 +12,9 @@ STUDIO = (ROOT / "web" / "studio.html").read_text(encoding="utf-8")
 SERVER = (ROOT / "web" / "server.py").read_text(encoding="utf-8")
 INDEX = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+DROP = (ROOT / "web" / "studio_drop.py").read_text(
+    encoding="utf-8"
+)
 
 
 for marker in (
@@ -30,6 +33,9 @@ for marker in (
     "eda-csrf-token",
     "window.studioBridge",
     "getPathForFile",
+    "isAbsoluteProjectPath",
+    "draggedProjectRequest",
+    "/api/studio/resolve-drop",
     'initial.get("autostart") === "1"',
     "selectedBoardIndex",
     "function issueBoardIndex",
@@ -132,6 +138,18 @@ assert 'parsed.path == "/api/studio-evidence"' in SERVER
 assert 'parsed.path == "/api/studio-evidence/capture"' in SERVER
 assert "def load_studio_evidence(" in SERVER
 assert "def capture_studio_evidence(" in SERVER
+assert "def acquire_managed_headless_project(" in SERVER
+assert "def release_managed_headless_project(" in SERVER
+assert 'env=session["env"]' in SERVER
+assert "def run_model_comparison(" in SERVER
+assert "run_model_comparison(payload)" in SERVER
+assert "context_args = [str(CONTEXT_BIN)" not in SERVER
+assert 'parsed.path == "/api/studio/resolve-drop"' in SERVER
+assert "from studio_drop import (" in SERVER
+assert "def resolve_studio_drop_project(" in DROP
+assert "def normalize_studio_drop_name(" in DROP
+assert "def _is_complete_eprj3_index(" in DROP
+assert "EDA_STUDIO_DROP_ROOTS" in DROP
 assert "def studio_project_key(" in SERVER
 assert '"studio.html"' in SERVER
 assert 'href="/studio"' in INDEX
@@ -139,6 +157,8 @@ assert "Studio 可视化体检" in INDEX
 assert "/studio?project=" in README
 assert "autostart=1" in README
 assert "window.studioBridge.getPathForFile" in README
+assert "POST /api/studio/resolve-drop" in README
+assert "EDA_STUDIO_DROP_ROOTS" in README
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -210,8 +230,13 @@ with tempfile.TemporaryDirectory() as temp_dir:
     original_context = MODULE.CONTEXT_BIN
     original_visual = MODULE.VISUAL_CAPTURE_BIN
     original_run_binary = MODULE.run_binary
+    original_acquire = MODULE.acquire_managed_headless_project
+    original_release = MODULE.release_managed_headless_project
+    seen_envs = []
+    released_sessions = []
 
-    def fake_run_binary(command, timeout=300):
+    def fake_run_binary(command, timeout=300, env=None):
+        seen_envs.append(env)
         if "--session" not in command:
             return {
                 "ok": True,
@@ -232,9 +257,23 @@ with tempfile.TemporaryDirectory() as temp_dir:
             },
         }
 
+    def fake_acquire(project):
+        return {
+            "project": str(project),
+            "temporaryRoot": "",
+            "cliPath": "fake-eda-cli",
+            "sessionId": "session-1",
+            "env": {"TEST_SESSION": "1"},
+        }
+
+    def fake_release(session):
+        released_sessions.append(session)
+
     MODULE.CONTEXT_BIN = context_bin
     MODULE.VISUAL_CAPTURE_BIN = visual_bin
     MODULE.run_binary = fake_run_binary
+    MODULE.acquire_managed_headless_project = fake_acquire
+    MODULE.release_managed_headless_project = fake_release
     try:
         captured = MODULE.capture_studio_evidence({
             "project": str(project_b),
@@ -262,6 +301,11 @@ with tempfile.TemporaryDirectory() as temp_dir:
             "data:image/png;base64,"
         )
         assert captured["project"]["schematicName"] == "Schematic1"
+        assert released_sessions
+        assert any(
+            env and env.get("TEST_SESSION") == "1"
+            for env in seen_envs
+        )
 
         reloaded = MODULE.load_studio_evidence(
             str(project_b),
@@ -276,5 +320,83 @@ with tempfile.TemporaryDirectory() as temp_dir:
         MODULE.CONTEXT_BIN = original_context
         MODULE.VISUAL_CAPTURE_BIN = original_visual
         MODULE.run_binary = original_run_binary
+
+with tempfile.TemporaryDirectory() as temp_dir:
+    drop_root = Path(temp_dir)
+    complete = drop_root / "EDA_FIXER_8Layer"
+    (complete / "pcb").mkdir(parents=True)
+    index = complete / "EDA_FIXER_8Layer.eprj3"
+    index_bytes = b'{"name":"same"}'
+    index.write_bytes(index_bytes)
+
+    desktop = drop_root / "Desktop"
+    desktop.mkdir()
+    orphan = desktop / index.name
+    orphan.write_bytes(index_bytes)
+
+    assert (
+        MODULE.normalize_project_path(
+            r"C:\Users\23012\Desktop\demo.eprj3"
+        )
+        == "/mnt/c/Users/23012/Desktop/demo.eprj3"
+    )
+    assert (
+        MODULE.normalize_project_path(
+            r"\\wsl.localhost\Ubuntu\home\dai\demo.eprj3"
+        )
+        == "/home/dai/demo.eprj3"
+    )
+    assert (
+        MODULE.normalize_project_path(
+            "file:///C:/Users/23012/Desktop/demo.eprj3"
+        )
+        == "/mnt/c/Users/23012/Desktop/demo.eprj3"
+    )
+
+    by_file = MODULE.resolve_studio_drop_project(
+        index.name,
+        len(index_bytes),
+        "file",
+        roots=[drop_root],
+    )
+    assert by_file == [str(index.resolve())], by_file
+
+    by_directory = MODULE.resolve_studio_drop_project(
+        "EDA_FIXER_8Layer",
+        None,
+        "directory",
+        roots=[drop_root],
+    )
+    assert by_directory == [str(index.resolve())], by_directory
+
+    wrong_size = MODULE.resolve_studio_drop_project(
+        index.name,
+        len(index_bytes) + 1,
+        "file",
+        roots=[drop_root],
+    )
+    assert wrong_size == []
+
+    duplicate = drop_root / "copy" / "EDA_FIXER_8Layer"
+    (duplicate / "pcb").mkdir(parents=True)
+    duplicate_index = duplicate / index.name
+    duplicate_index.write_bytes(index_bytes)
+    duplicate_matches = MODULE.resolve_studio_drop_project(
+        index.name,
+        len(index_bytes),
+        "file",
+        roots=[drop_root],
+    )
+    assert len(duplicate_matches) == 2, duplicate_matches
+
+    archive = drop_root / "demo.epro2"
+    archive.write_bytes(b"archive")
+    archive_matches = MODULE.resolve_studio_drop_project(
+        archive.name,
+        archive.stat().st_size,
+        "file",
+        roots=[drop_root],
+    )
+    assert archive_matches == [str(archive.resolve())]
 
 print("Studio contract tests passed")

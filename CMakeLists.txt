@@ -242,6 +242,12 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_merge.py
           ${CMAKE_CURRENT_SOURCE_DIR}/scripts/detect_all.py
 )
+
+add_test(
+  NAME detect_all_headless_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detect_all_headless_contract.py
+)
 add_test(
   NAME main_pipeline_contract
   COMMAND ${Python3_EXECUTABLE}

@@ -277,14 +277,13 @@ Studio 会把同类问题折叠为一张问题类型卡片，在右侧切换该�
 通过 `/api/studio-evidence` 只查询当前工程是否已有证据；没有证据时显示
 “生成安全证据图”按钮。点击后 `/api/studio-evidence/capture` 会使用当前工程
 最危险的强电/弱电间距问题打开 EDA，调用 `visual_capture` 生成真实标注 PNG，
-不调用视觉决策模型。PNG 与工程路径和文件状态绑定的哈希目录保存于
+不调用视觉决策模型。该证据生成流程同样使用 Windows 临时工程副本和托管 headless 会话，完成后关闭会话并清理副本，不修改源工程。PNG 与工程路径和文件状态绑定的哈希目录保存于
 `runs/studio-evidence/`，因此换工程后不会显示其他工程的旧图，切回原工程时
 可以恢复该工程已有证据。生成的图片会同时显示在证据区和问题详情中，支持点击
 查看大图，接口不暴露工程源路径。
 
-浏览器出于安全限制，不能从拖入的文件对象读取完整本地路径。普通浏览器中请
-粘贴 WSL 可访问的工程完整路径；桌面 Studio 可通过
-`window.studioBridge.getPathForFile(file)` 把真实路径交给页面并自动开始检测。
+浏览器出于安全限制，拖入的文件对象只暴露文件名，不能直接读取完整本地路径。Studio 在只得到文件名时会调用只读接口 `POST /api/studio/resolve-drop`，只在仓库 `build/`、Windows 桌面工程目录以及 `EDA_STUDIO_DROP_ROOTS` 指定的 WSL 目录中，按文件名、大小和工程完整性做唯一匹配；`.eprj3` 索引只有同目录存在 `pcb/` 或 `sch/` 时才视为有效工程。唯一匹配会自动填写完整路径并开始检测；无匹配或存在多个完整同名工程时会提示粘贴完整 WSL 路径，不执行猜测。拖入整个工程文件夹时按目录名解析内部索引。可选桌面宿主仍可通过 `window.studioBridge.getPathForFile(file)` 直接提供真实路径。对于位于 WSL 文件系统的工程，`detect_all.py` 会在打开 headless EasyEDA 会话前自动复制到 Windows 临时目录，检测结束后关闭会话并清理副本，避免 EasyEDA/CMD 无法打开 UNC 路径；`/mnt/c` 下的工程不会重复复制。
+
 完整的控制台也会在工具栏提供“Studio 可视化体检”入口。
 
 演示时可生成一键自动检测链接（工程路径需要做 URL 编码）：
@@ -1021,13 +1020,14 @@ Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `con
 ctest --test-dir build --output-on-failure
 ```
 
-当前工作副本完整 `ctest` 为 56 项。
+当前工作副本完整 `ctest` 为 57 项。
 
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、直线/铜弧/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘及缺失边数回退/实心与网格覆铜/`pcb_PrimitiveFill`/孔洞距离、隔离器件排除、配置校验与未知键拒绝、生效配置回显、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
 - `eight_layer_contract`：验证 4→8 层 `.epcb2` 补丁、无末尾换行兼容、幂等性、8+4 测试几何、两种模式判定、导出和保存后叠层检查；
+- `detect_all_headless_contract`：验证 WSL 工程临时复制、headless 会话创建与销毁、pinned 会话兼容和 `/mnt/c` 免复制路径；
 - `main_pipeline_contract`：验证主流程复用多 PCB 检测、项目位号汇总和统一可配置子进程超时；
 - `safe_run_rollback`：验证动作失败、DRC 回归、SIGTERM 中断和后续外部修改冲突时都能安全终止或拒绝覆盖；
 - `snapshot_fingerprint_contract`：验证目录工程与 `.epro2` 的稳定工程指纹及`restore --expect-fingerprint` 冲突保护；

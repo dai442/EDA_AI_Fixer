@@ -1751,7 +1751,7 @@
     <section id="dropZone" class="panel import-panel">
       <div class="drop-icon">↧</div>
       <h2>选择或拖入工程</h2>
-      <p id="dropHint">支持 `.eprj3` 工程文件夹/索引文件和 `.epro2` 归档。桌面版可直接拖放；浏览器版请粘贴完整路径。</p>
+      <p id="dropHint">支持 `.eprj3` 工程文件夹/索引文件和 `.epro2` 归档。拖入索引会在 build/ 与桌面工程目录中唯一匹配完整工程；其他位置请粘贴完整路径。</p>
       <div class="fields">
         <div class="field">
           <label for="projectPath">工程路径</label>
@@ -3146,41 +3146,135 @@
     });
 
     const dropZone = $("dropZone");
-    ["dragenter", "dragover"].forEach((name) => {
-      dropZone.addEventListener(name, (event) => {
-        event.preventDefault();
-        dropZone.classList.add("dragging");
-      });
+  ["dragenter", "dragover"].forEach((name) => {
+    dropZone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropZone.classList.add("dragging");
     });
-    ["dragleave", "drop"].forEach((name) => {
-      dropZone.addEventListener(name, (event) => {
-        event.preventDefault();
-        dropZone.classList.remove("dragging");
-      });
+  });
+  ["dragleave", "drop"].forEach((name) => {
+    dropZone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropZone.classList.remove("dragging");
     });
-    dropZone.addEventListener("drop", async (event) => {
-      const item = event.dataTransfer?.files?.[0];
-      if (!item) return;
-      let path = item.path || "";
+  });
+
+  function isAbsoluteProjectPath(value) {
+    const text = String(value || "").trim();
+    return (
+      text.startsWith("/")
+      || /^[A-Za-z]:[\\/]/.test(text)
+      || text.startsWith("\\\\")
+    );
+  }
+
+  function fileFromEntry(entry) {
+    return new Promise((resolve) => {
+      if (!entry || typeof entry.file !== "function") {
+        resolve(null);
+        return;
+      }
+      entry.file(
+        (file) => resolve(file),
+        () => resolve(null)
+      );
+    });
+  }
+
+  async function draggedProjectRequest(transfer) {
+    const item = transfer?.items?.[0] || null;
+    let entry = null;
+    if (item && typeof item.webkitGetAsEntry === "function") {
+      entry = item.webkitGetAsEntry();
+    }
+    if (entry?.isDirectory) {
+      return {
+        name: String(entry.name || ""),
+        size: null,
+        kind: "directory",
+      };
+    }
+
+    let file = transfer?.files?.[0] || null;
+    if (!file && entry?.isFile) {
+      file = await fileFromEntry(entry);
+    }
+    if (!file) return null;
+
+    let path = typeof file.path === "string"
+      ? file.path.trim()
+      : "";
+    if (!isAbsoluteProjectPath(path)) {
       const bridge = window.studioBridge;
       if (
-        !path
-        && bridge
+        bridge
         && typeof bridge.getPathForFile === "function"
       ) {
-        path = await bridge.getPathForFile(item);
-      }
-      if (path) {
-        $("projectPath").value = path;
-        startDetection(path);
+        const bridged = await bridge.getPathForFile(file);
+        path = isAbsoluteProjectPath(bridged)
+          ? String(bridged).trim()
+          : "";
       } else {
-        $("projectPath").value = item.name || "";
-        $("projectPath").focus();
-        showError("浏览器无法读取拖入文件的完整本地路径。请粘贴完整路径；桌面 Studio 会直接自动检测。");
+        path = "";
       }
-    });
+    }
+    if (path) {
+      return {
+        path,
+        name: String(file.name || ""),
+        size: null,
+        kind: "file",
+      };
+    }
+    return {
+      name: String(file.name || ""),
+      size: Number.isFinite(Number(file.size))
+        ? Number(file.size)
+        : null,
+      kind: "file",
+    };
+  }
 
-    $("cancelDetectButton").addEventListener(
+  dropZone.addEventListener("drop", async (event) => {
+    const transfer = event.dataTransfer;
+    if (!transfer) return;
+    try {
+      const dropped = await draggedProjectRequest(transfer);
+      if (!dropped) {
+        throw new Error("没有读取到可用的工程文件或工程文件夹。");
+      }
+      let path = String(dropped.path || "").trim();
+      if (!path) {
+        const resolved = await request(
+          "/api/studio/resolve-drop",
+          {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+              name: dropped.name,
+              size: dropped.size,
+              kind: dropped.kind,
+            }),
+          }
+        );
+        path = String(resolved?.resolved || "").trim();
+      }
+      if (!path) {
+        throw new Error("无法确定拖入工程的完整路径。");
+      }
+      $("projectPath").value = path;
+      startDetection(path);
+    } catch (error) {
+      $("projectPath").value = "";
+      $("projectPath").focus();
+      showError(
+        error?.message
+        || "无法读取拖入工程的完整路径。请粘贴完整路径，或拖入整个工程文件夹。"
+      );
+    }
+  });
+
+  $("cancelDetectButton").addEventListener(
       "click",
       cancelCurrentDetection
     );

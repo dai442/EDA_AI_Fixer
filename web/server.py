@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -34,6 +35,21 @@ REPO_ROOT = WEB_DIR.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+if str(WEB_DIR) not in sys.path:
+    sys.path.insert(0, str(WEB_DIR))
+from studio_drop import (
+    normalize_project_path,
+    normalize_studio_drop_name,
+    resolve_studio_drop_project,
+)
+from detect_all import (
+    close_headless_session,
+    open_headless_session,
+    prepare_windows_project_copy,
+    project_needs_windows_copy,
+    resolve_headless_project_path,
+)
+from eprj3_mutation_runner import discover_eda_cli
 from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
 from job_store import JobStore
 
@@ -61,17 +77,6 @@ MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 900
 DEFAULT_CANCEL_GRACE_SECONDS = 300
-
-
-def normalize_project_path(value):
-    text = str(value or "").strip()
-    while (
-        len(text) >= 2
-        and text[0] == text[-1]
-        and text[0] in {'"', "'"}
-    ):
-        text = text[1:-1].strip()
-    return text
 
 
 READ_ONLY_LOCK_PATHS = frozenset({
@@ -389,7 +394,7 @@ def run_fix(
     }
 
 
-def run_binary(command: list[str], timeout: int = 300):
+def run_binary(command: list[str], timeout: int = 300, env=None):
     process = subprocess.Popen(
         command,
         cwd=str(REPO_ROOT),
@@ -399,6 +404,7 @@ def run_binary(command: list[str], timeout: int = 300):
         encoding="utf-8",
         errors="replace",
         start_new_session=True,
+        env=env,
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -414,6 +420,63 @@ def run_binary(command: list[str], timeout: int = 300):
         "data": parse_json_output(stdout),
     }
 
+
+
+def acquire_managed_headless_project(project):
+    cli_path = discover_eda_cli("")
+    source = resolve_headless_project_path(project)
+    execution_project = source
+    temporary_root = ""
+    session_id = ""
+    try:
+        if project_needs_windows_copy(source):
+            execution_project, temporary_root = (
+                prepare_windows_project_copy(source)
+            )
+        session_id = open_headless_session(
+            cli_path,
+            execution_project,
+        )
+    except Exception:
+        if temporary_root:
+            shutil.rmtree(temporary_root, ignore_errors=True)
+        raise
+    env = os.environ.copy()
+    env["EDA_CLI"] = cli_path
+    env["EDA_FIXER_SESSION_ID"] = session_id
+    return {
+        "project": execution_project,
+        "temporaryRoot": temporary_root,
+        "cliPath": cli_path,
+        "sessionId": session_id,
+        "env": env,
+    }
+
+
+def release_managed_headless_project(session):
+    if not isinstance(session, dict):
+        return
+    session_id = str(session.get("sessionId") or "")
+    cli_path = str(session.get("cliPath") or "")
+    temporary_root = str(session.get("temporaryRoot") or "")
+    if session_id and cli_path:
+        try:
+            close_headless_session(cli_path, session_id)
+        except Exception as error:
+            print(
+                "[studio] failed to close headless session: "
+                + str(error),
+                file=sys.stderr,
+            )
+    if temporary_root:
+        try:
+            shutil.rmtree(temporary_root)
+        except Exception as error:
+            print(
+                "[studio] failed to remove temporary project: "
+                + str(error),
+                file=sys.stderr,
+            )
 
 
 EXECUTABLE_DECISION_ACTIONS = {
@@ -1017,6 +1080,76 @@ def run_agent_reflection(payload, runs_root):
     }
 
 
+def run_model_comparison(payload):
+    project = normalize_project_path(payload.get("project", ""))
+    designator = str(payload.get("designator", "")).strip()
+    request = str(payload.get("request", "")).strip()
+    if not project or not designator or not request:
+        raise ValueError(
+            "project, designator, and request are required"
+        )
+
+    schematic = str(payload.get("schematic", "")).strip()
+    page = str(payload.get("page", "")).strip()
+    session = acquire_managed_headless_project(project)
+    try:
+        context_args = [
+            str(CONTEXT_BIN),
+            "--project",
+            session["project"],
+            "--cli",
+            session["cliPath"],
+        ]
+        if schematic:
+            context_args.extend(["--schematic", schematic])
+        if page:
+            context_args.extend(["--page", page])
+        context_result = run_binary(
+            context_args,
+            timeout=web_command_timeout_seconds(),
+            env=session["env"],
+        )
+        context_data = context_result.get("data")
+        if (
+            not context_result.get("ok")
+            or not isinstance(context_data, dict)
+            or not context_data.get("ok")
+        ):
+            detail = (
+                context_result.get("stderr")
+                or context_result.get("stdout")
+                or "EDA context failed"
+            )
+            raise RuntimeError(
+                "failed to read EDA context for model comparison: "
+                + str(detail)[:500]
+            )
+
+        command = [
+            str(PROPOSE_BIN),
+            "--session",
+            str(context_data.get("sessionId", "")),
+            "--project-id",
+            str(context_data.get("projectId", "")),
+            "--schematic",
+            str(context_data.get("schematicName", "")),
+            "--page",
+            str(context_data.get("pageName", "")),
+            "--designator",
+            designator,
+            "--request",
+            request,
+            "--compare-all",
+        ]
+        return run_binary(
+            command,
+            timeout=600,
+            env=session["env"],
+        )
+    finally:
+        release_managed_headless_project(session)
+
+
 def run_visual_review(payload, runs_root):
     project = normalize_project_path(payload.get("project", ""))
     issue = payload.get("issue")
@@ -1029,119 +1162,131 @@ def run_visual_review(payload, runs_root):
 
     schematic = str(payload.get("schematic", "")).strip()
     page = str(payload.get("page", "")).strip()
-    context_command = [
-        str(CONTEXT_BIN),
-        "--project",
-        project,
-    ]
-    if schematic:
-        context_command.extend(["--schematic", schematic])
-    if page:
-        context_command.extend(["--page", page])
-    context_result = run_binary(
-        context_command, timeout=web_command_timeout_seconds()
-    )
-    context_data = context_result.get("data")
-    if not context_result.get("ok") or not isinstance(
-        context_data, dict
-    ):
-        detail = (
-            context_result.get("stderr")
-            or context_result.get("stdout")
-            or "EDA context failed"
-        )
-        raise RuntimeError(
-            "failed to read EDA context for visual capture: "
-            + str(detail)[:500]
-        )
-
-    issue_path = None
-    output_path = None
+    session = acquire_managed_headless_project(project)
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            suffix="-visual-issue.json",
-            encoding="utf-8",
-            delete=False,
-        ) as handle:
-            json.dump(issue, handle, ensure_ascii=False)
-            issue_path = Path(handle.name)
-
-        root = resolve_runs_root(runs_root)
-        visual_dir = root / "ai-visual"
-        visual_dir.mkdir(parents=True, exist_ok=True)
-        output_path = (
-            visual_dir
-            / f"visual-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+        context_command = [
+            str(CONTEXT_BIN),
+            "--project",
+            session["project"],
+            "--cli",
+            session["cliPath"],
+        ]
+        if schematic:
+            context_command.extend(["--schematic", schematic])
+        if page:
+            context_command.extend(["--page", page])
+        context_result = run_binary(
+            context_command,
+            timeout=web_command_timeout_seconds(),
+            env=session["env"],
         )
-        capture_command = [
-            str(VISUAL_CAPTURE_BIN),
-            "--session",
-            str(context_data.get("sessionId", "")),
-            "--project-id",
-            str(context_data.get("projectId", "")),
-            "--schematic",
-            str(context_data.get("schematicName", "")),
-            "--page",
-            str(context_data.get("pageName", "")),
-            "--issue-file",
-            str(issue_path),
-            "--output",
-            str(output_path),
-        ]
-        pcb_name = str(
-            payload.get("pcbName")
-            or issue.get("pcbName")
-            or ""
-        ).strip()
-        if pcb_name:
-            capture_command.extend(["--pcb-name", pcb_name])
-        capture_result = run_binary(capture_command, timeout=120)
-        if not capture_result.get("ok") or not output_path.is_file():
-            detail = (
-                capture_result.get("stderr")
-                or capture_result.get("stdout")
-                or "visual capture failed"
-            )
-            raise RuntimeError(str(detail)[:700])
-
-        decide_command = [
-            str(DECIDE_BIN),
-            "--issue-file",
-            str(issue_path),
-            "--image-file",
-            str(output_path),
-            "--visual-review",
-        ]
-        model_name = str(payload.get("model", "") or "").strip()
-        if model_name:
-            decide_command.extend(["--model", model_name])
-        decide_result = run_binary(decide_command, timeout=180)
-        if not decide_result.get("ok") or not isinstance(
-            decide_result.get("data"), dict
+        context_data = context_result.get("data")
+        if not context_result.get("ok") or not isinstance(
+            context_data, dict
         ):
             detail = (
-                decide_result.get("stderr")
-                or decide_result.get("stdout")
-                or "visual review failed"
+                context_result.get("stderr")
+                or context_result.get("stdout")
+                or "EDA context failed"
             )
-            raise RuntimeError(str(detail)[:700])
+            raise RuntimeError(
+                "failed to read EDA context for visual capture: "
+                + str(detail)[:500]
+            )
 
-        image_bytes = output_path.read_bytes()
-        data_url = (
-            "data:image/png;base64,"
-            + base64.b64encode(image_bytes).decode("ascii")
-        )
-        return {
-            "ok": True,
-            "imagePath": str(output_path),
-            "imageDataUrl": data_url,
-            "capture": capture_result.get("data", {}),
-            "data": decide_result.get("data", {}),
-        }
+        issue_path = None
+        output_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                suffix="-visual-issue.json",
+                encoding="utf-8",
+                delete=False,
+            ) as handle:
+                json.dump(issue, handle, ensure_ascii=False)
+                issue_path = Path(handle.name)
+
+            root = resolve_runs_root(runs_root)
+            visual_dir = root / "ai-visual"
+            visual_dir.mkdir(parents=True, exist_ok=True)
+            output_path = (
+                visual_dir
+                / f"visual-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+            )
+            capture_command = [
+                str(VISUAL_CAPTURE_BIN),
+                "--session",
+                str(context_data.get("sessionId", "")),
+                "--project-id",
+                str(context_data.get("projectId", "")),
+                "--schematic",
+                str(context_data.get("schematicName", "")),
+                "--page",
+                str(context_data.get("pageName", "")),
+                "--issue-file",
+                str(issue_path),
+                "--output",
+                str(output_path),
+            ]
+            pcb_name = str(
+                payload.get("pcbName")
+                or issue.get("pcbName")
+                or ""
+            ).strip()
+            if pcb_name:
+                capture_command.extend(["--pcb-name", pcb_name])
+            capture_result = run_binary(
+                capture_command,
+                timeout=120,
+                env=session["env"],
+            )
+            if not capture_result.get("ok") or not output_path.is_file():
+                detail = (
+                    capture_result.get("stderr")
+                    or capture_result.get("stdout")
+                    or "visual capture failed"
+                )
+                raise RuntimeError(str(detail)[:700])
+
+            decide_command = [
+                str(DECIDE_BIN),
+                "--issue-file",
+                str(issue_path),
+                "--image-file",
+                str(output_path),
+                "--visual-review",
+            ]
+            model_name = str(payload.get("model", "") or "").strip()
+            if model_name:
+                decide_command.extend(["--model", model_name])
+            decide_result = run_binary(decide_command, timeout=180)
+            if not decide_result.get("ok") or not isinstance(
+                decide_result.get("data"), dict
+            ):
+                detail = (
+                    decide_result.get("stderr")
+                    or decide_result.get("stdout")
+                    or "visual review failed"
+                )
+                raise RuntimeError(str(detail)[:700])
+
+            image_bytes = output_path.read_bytes()
+            data_url = (
+                "data:image/png;base64,"
+                + base64.b64encode(image_bytes).decode("ascii")
+            )
+            return {
+                "ok": True,
+                "imagePath": str(output_path),
+                "imageDataUrl": data_url,
+                "capture": capture_result.get("data", {}),
+                "data": decide_result.get("data", {}),
+            }
+        finally:
+            if issue_path is not None:
+                issue_path.unlink(missing_ok=True)
     finally:
-        if issue_path is not None:
-            issue_path.unlink(missing_ok=True)
+        release_managed_headless_project(session)
 
 
 def studio_project_key(project):
@@ -1317,152 +1462,160 @@ def capture_studio_evidence(payload, runs_root):
 
     schematic = str(payload.get("schematic", "")).strip()
     page = str(payload.get("page", "")).strip()
-    context_command = [
-        str(CONTEXT_BIN),
-        "--project",
-        project,
-    ]
-    if schematic:
-        context_command.extend(["--schematic", schematic])
-    if page:
-        context_command.extend(["--page", page])
-    context_result = run_binary(
-        context_command,
-        timeout=web_command_timeout_seconds(),
-    )
-    context_data = context_result.get("data")
-    if (
-        not context_result.get("ok")
-        or not isinstance(context_data, dict)
-    ):
-        detail = (
-            context_result.get("stderr")
-            or context_result.get("stdout")
-            or "EDA context failed"
-        )
-        raise RuntimeError(
-            "failed to read EDA context for visual evidence: "
-            + str(detail)[:500]
-        )
-
-    key = studio_project_key(project)
-    evidence_dir = (
-        resolve_runs_root(runs_root) / "studio-evidence" / key
-    )
-    evidence_dir.mkdir(parents=True, exist_ok=True)
-    final_path = evidence_dir / f"safety-evidence-{mode}.png"
-    capture_path = evidence_dir / f".capture-{uuid.uuid4().hex}.png"
-    manifest_path = evidence_dir / "manifest.json"
-    manifest_tmp = evidence_dir / f".manifest-{uuid.uuid4().hex}.json"
-    issue_path = None
+    session = acquire_managed_headless_project(project)
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            suffix="-studio-evidence-issue.json",
-            encoding="utf-8",
-            delete=False,
-        ) as handle:
-            json.dump(issue, handle, ensure_ascii=False)
-            issue_path = Path(handle.name)
-        capture_command = [
-            str(VISUAL_CAPTURE_BIN),
-            "--session",
-            str(context_data.get("sessionId", "")),
-            "--project-id",
-            str(context_data.get("projectId", "")),
-            "--schematic",
-            str(context_data.get("schematicName", "")),
-            "--page",
-            str(context_data.get("pageName", "")),
-            "--issue-file",
-            str(issue_path),
-            "--output",
-            str(capture_path),
+        context_command = [
+            str(CONTEXT_BIN),
+            "--project",
+            session["project"],
+            "--cli",
+            session["cliPath"],
         ]
-        pcb_name = str(
-            payload.get("pcbName")
-            or issue.get("pcbName")
-            or ""
-        ).strip()
-        if pcb_name:
-            capture_command.extend(["--pcb-name", pcb_name])
-        capture_result = run_binary(
-            capture_command,
-            timeout=min(300, max(60, web_command_timeout_seconds())),
+        if schematic:
+            context_command.extend(["--schematic", schematic])
+        if page:
+            context_command.extend(["--page", page])
+        context_result = run_binary(
+            context_command,
+            timeout=web_command_timeout_seconds(),
+            env=session["env"],
         )
+        context_data = context_result.get("data")
         if (
-            not capture_result.get("ok")
-            or not capture_path.is_file()
+            not context_result.get("ok")
+            or not isinstance(context_data, dict)
         ):
             detail = (
-                capture_result.get("stderr")
-                or capture_result.get("stdout")
-                or "visual capture failed"
+                context_result.get("stderr")
+                or context_result.get("stdout")
+                or "EDA context failed"
             )
-            raise RuntimeError(str(detail)[:700])
-        image_bytes = capture_path.read_bytes()
-        if (
-            len(image_bytes) > MAX_STUDIO_EVIDENCE_BYTES
-            or not image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-        ):
-            raise RuntimeError("visual capture returned an invalid PNG")
-        os.replace(capture_path, final_path)
+            raise RuntimeError(
+                "failed to read EDA context for visual evidence: "
+                + str(detail)[:500]
+            )
 
-        overlap = evidence.get("copperOverlap")
-        gap = evidence.get("copperEdgeGapMm")
-        required = evidence.get("requiredClearanceMm")
-        manifest = {
-            "schemaVersion": 1,
-            "projectKey": key,
-            "generatedAtUnix": int(time.time()),
-            "project": {
-                "kind": Path(project).suffix.lstrip(".").lower(),
-                "schematicName": str(
-                    context_data.get("schematicName")
-                    or schematic
-                    or ""
-                ),
-                "pageName": str(
-                    context_data.get("pageName")
-                    or page
-                    or ""
-                ),
-            },
-            "items": [{
-                "layerMode": mode,
-                "pcbName": pcb_name,
-                "highVoltageNet": str(
-                    evidence.get("highVoltageNet") or ""
-                ),
-                "lowVoltageNet": str(
-                    evidence.get("lowVoltageNet") or ""
-                ),
-                "copperEdgeGapMm": (
-                    float(gap)
-                    if isinstance(gap, (int, float))
-                    else None
-                ),
-                "requiredClearanceMm": (
-                    float(required)
-                    if isinstance(required, (int, float))
-                    else None
-                ),
-                "copperOverlap": (
-                    overlap if isinstance(overlap, bool) else None
-                ),
-            }],
-        }
-        manifest_tmp.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+        key = studio_project_key(project)
+        evidence_dir = (
+            resolve_runs_root(runs_root) / "studio-evidence" / key
         )
-        os.replace(manifest_tmp, manifest_path)
-        return read_studio_evidence_directory(evidence_dir, key)
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        final_path = evidence_dir / f"safety-evidence-{mode}.png"
+        capture_path = evidence_dir / f".capture-{uuid.uuid4().hex}.png"
+        manifest_path = evidence_dir / "manifest.json"
+        manifest_tmp = evidence_dir / f".manifest-{uuid.uuid4().hex}.json"
+        issue_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                suffix="-studio-evidence-issue.json",
+                encoding="utf-8",
+                delete=False,
+            ) as handle:
+                json.dump(issue, handle, ensure_ascii=False)
+                issue_path = Path(handle.name)
+            capture_command = [
+                str(VISUAL_CAPTURE_BIN),
+                "--session",
+                str(context_data.get("sessionId", "")),
+                "--project-id",
+                str(context_data.get("projectId", "")),
+                "--schematic",
+                str(context_data.get("schematicName", "")),
+                "--page",
+                str(context_data.get("pageName", "")),
+                "--issue-file",
+                str(issue_path),
+                "--output",
+                str(capture_path),
+            ]
+            pcb_name = str(
+                payload.get("pcbName")
+                or issue.get("pcbName")
+                or ""
+            ).strip()
+            if pcb_name:
+                capture_command.extend(["--pcb-name", pcb_name])
+            capture_result = run_binary(
+                capture_command,
+                timeout=min(300, max(60, web_command_timeout_seconds())),
+                env=session["env"],
+            )
+            if (
+                not capture_result.get("ok")
+                or not capture_path.is_file()
+            ):
+                detail = (
+                    capture_result.get("stderr")
+                    or capture_result.get("stdout")
+                    or "visual capture failed"
+                )
+                raise RuntimeError(str(detail)[:700])
+            image_bytes = capture_path.read_bytes()
+            if (
+                len(image_bytes) > MAX_STUDIO_EVIDENCE_BYTES
+                or not image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+            ):
+                raise RuntimeError("visual capture returned an invalid PNG")
+            os.replace(capture_path, final_path)
+
+            overlap = evidence.get("copperOverlap")
+            gap = evidence.get("copperEdgeGapMm")
+            required = evidence.get("requiredClearanceMm")
+            manifest = {
+                "schemaVersion": 1,
+                "projectKey": key,
+                "generatedAtUnix": int(time.time()),
+                "project": {
+                    "kind": Path(project).suffix.lstrip(".").lower(),
+                    "schematicName": str(
+                        context_data.get("schematicName")
+                        or schematic
+                        or ""
+                    ),
+                    "pageName": str(
+                        context_data.get("pageName")
+                        or page
+                        or ""
+                    ),
+                },
+                "items": [{
+                    "layerMode": mode,
+                    "pcbName": pcb_name,
+                    "highVoltageNet": str(
+                        evidence.get("highVoltageNet") or ""
+                    ),
+                    "lowVoltageNet": str(
+                        evidence.get("lowVoltageNet") or ""
+                    ),
+                    "copperEdgeGapMm": (
+                        float(gap)
+                        if isinstance(gap, (int, float))
+                        else None
+                    ),
+                    "requiredClearanceMm": (
+                        float(required)
+                        if isinstance(required, (int, float))
+                        else None
+                    ),
+                    "copperOverlap": (
+                        overlap if isinstance(overlap, bool) else None
+                    ),
+                }],
+            }
+            manifest_tmp.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(manifest_tmp, manifest_path)
+            return read_studio_evidence_directory(evidence_dir, key)
+        finally:
+            if issue_path is not None:
+                issue_path.unlink(missing_ok=True)
+            capture_path.unlink(missing_ok=True)
+            manifest_tmp.unlink(missing_ok=True)
     finally:
-        if issue_path is not None:
-            issue_path.unlink(missing_ok=True)
-        capture_path.unlink(missing_ok=True)
-        manifest_tmp.unlink(missing_ok=True)
+        release_managed_headless_project(session)
 
 
 def jobs_root_for(runs_root):
@@ -1855,6 +2008,48 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_csrf():
                 return
             payload = self.read_json()
+            if parsed.path == "/api/studio/resolve-drop":
+                name = normalize_studio_drop_name(
+                    payload.get("name", "")
+                )
+                kind = str(
+                    payload.get("kind", "file")
+                ).strip().lower()
+                candidates = resolve_studio_drop_project(
+                    name,
+                    payload.get("size"),
+                    kind,
+                )
+                if len(candidates) == 1:
+                    self.send_json(
+                        {"ok": True, "resolved": candidates[0]}
+                    )
+                    return
+                if not candidates:
+                    self.send_json(
+                        {
+                            "ok": False,
+                            "error": (
+                                "未在受控工程目录中找到同名工程。"
+                                "请粘贴完整 WSL 路径，或将工程放到"
+                                "仓库 build 目录或桌面后重试。"
+                            ),
+                        },
+                        404,
+                    )
+                    return
+                self.send_json(
+                    {
+                        "ok": False,
+                        "error": (
+                            "找到多个同名工程，无法自动选择。"
+                            "请粘贴完整 WSL 路径。"
+                        ),
+                    },
+                    409,
+                )
+                return
+
             self.server.operation_lock.acquire()  # type: ignore[attr-defined]
             lock_acquired = True
             project_lock = acquire_project_lock(
@@ -1932,46 +2127,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/model-compare":
-                project = normalize_project_path(payload.get("project", ""))
-                designator = str(payload.get("designator", "")).strip()
-                request = str(payload.get("request", "")).strip()
-                if not project or not designator or not request:
-                    raise ValueError(
-                        "project, designator, and request are required"
-                    )
-
-                context_args = [str(CONTEXT_BIN), "--project", project]
-                schematic = str(payload.get("schematic", "")).strip()
-                page = str(payload.get("page", "")).strip()
-                if schematic:
-                    context_args.extend(["--schematic", schematic])
-                if page:
-                    context_args.extend(["--page", page])
-
-                context_result = run_binary(
-                    context_args,
-                    timeout=web_command_timeout_seconds(),
+                self.send_json(
+                    run_model_comparison(payload)
                 )
-                context_data = context_result.get("data")
-                if (
-                    not context_result.get("ok")
-                    or not isinstance(context_data, dict)
-                    or not context_data.get("ok")
-                ):
-                    self.send_json(context_result, 400)
-                    return
-
-                command = [
-                    str(PROPOSE_BIN),
-                    "--session", str(context_data.get("sessionId", "")),
-                    "--project-id", str(context_data.get("projectId", "")),
-                    "--schematic", str(context_data.get("schematicName", "")),
-                    "--page", str(context_data.get("pageName", "")),
-                    "--designator", designator,
-                    "--request", request,
-                    "--compare-all",
-                ]
-                self.send_json(run_binary(command, timeout=600))
                 return
 
             if parsed.path == "/api/decide":
