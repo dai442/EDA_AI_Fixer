@@ -504,3 +504,10 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_cold_verify.py
           $<TARGET_FILE:safe_run>
 )
+
+add_test(
+  NAME safe_run_fault_injection
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_fault_injection.py
+          $<TARGET_FILE:safe_run>
+)
