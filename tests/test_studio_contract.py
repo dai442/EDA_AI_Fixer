@@ -61,6 +61,15 @@ for marker in (
     "禁止执行",
     "人工确认",
     "铜层填充图元",
+    'classList.add("demo-mode")',
+    "demo-mode",
+    "demo-command-deck",
+    "demo-gauge-value",
+    "demo-boundary-card",
+    "demoLiveTitle",
+    "demo-phase-rail",
+    "demo-result-strip",
+    "requestFullscreen",
 ):
     assert marker in STUDIO, f"missing Studio marker: {marker}"
 
