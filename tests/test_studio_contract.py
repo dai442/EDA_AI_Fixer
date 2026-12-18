@@ -74,6 +74,12 @@ for marker in (
     "loadReplayJob",
     "REAL RUN REPLAY",
     "历史真实运行回放",
+    "academic-cover",
+    "studio-cover.svg",
+    "RESEARCH PROTOTYPE · DETERMINISTIC EDA SAFETY",
+    "Deterministic Safety Verification for Electronic Design Automation",
+    "SCOPE &amp; LIMITATIONS",
+    "VERIFICATION<br>WORKFLOW",
 ):
     assert marker in STUDIO, f"missing Studio marker: {marker}"
 
@@ -89,6 +95,16 @@ assert (
     < STUDIO.index('id="evidenceSection"')
     < STUDIO.index('id="boardTabs"')
 ), "evidence controls must stay inside detection results"
+
+
+for obsolete in (
+    "COMPETITION DEMO",
+    "MISSION CONTROL",
+    "SAFETY ENVELOPE",
+):
+    assert obsolete not in STUDIO, (
+        f"obsolete cyber-style label still present: {obsolete}"
+    )
 
 for forbidden in (
     "/api/apply",

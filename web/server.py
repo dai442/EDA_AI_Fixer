@@ -1660,6 +1660,23 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_host():
                 return
 
+            if parsed.path == "/studio-cover.svg":
+                if self.server.auth_token:  # type: ignore[attr-defined]
+                    if not self.require_auth():
+                        return
+                cover = WEB_DIR / "studio-cover.svg"
+                if not cover.is_file():
+                    self.send_json(
+                        {"ok": False, "error": "Cover not found"},
+                        404,
+                    )
+                    return
+                self.send_text(
+                    cover.read_text(encoding="utf-8"),
+                    content_type="image/svg+xml; charset=utf-8",
+                )
+                return
+
             if parsed.path in {"/", "/studio", "/studio/"}:
                 page_name = (
                     "studio.html"
@@ -1691,6 +1708,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "schematic",
                                     "page",
                                     "autostart",
+                                    "demo",
+                                    "replayJob",
                                 }
                             ])
                             redirect_path = parsed.path
