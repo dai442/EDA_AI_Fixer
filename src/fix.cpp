@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -236,11 +237,63 @@ json read_json(const fs::path& path) {
 }
 
 bool write_json(const fs::path& path, const json& value) {
-    std::ofstream output(path, std::ios::binary);
-    if (!output) {
+    std::error_code filesystem_error;
+    const fs::path parent = path.parent_path();
+    if (!parent.empty()) {
+        fs::create_directories(parent, filesystem_error);
+        if (filesystem_error) {
+            return false;
+        }
+    }
+
+    const fs::path temporary =
+        path.string() + ".tmp." +
+        std::to_string(static_cast<long long>(getpid()));
+    {
+        std::ofstream output(
+            temporary, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            return false;
+        }
+        output << value.dump(2) << '\n';
+        output.flush();
+        if (!output) {
+            output.close();
+            fs::remove(temporary, filesystem_error);
+            return false;
+        }
+        output.close();
+    }
+
+    const int descriptor = ::open(temporary.c_str(), O_RDONLY);
+    if (descriptor < 0) {
+        fs::remove(temporary, filesystem_error);
         return false;
     }
-    output << value.dump(2) << '\n';
+    const int sync_result = ::fsync(descriptor);
+    ::close(descriptor);
+    if (sync_result != 0) {
+        fs::remove(temporary, filesystem_error);
+        return false;
+    }
+
+    fs::rename(temporary, path, filesystem_error);
+    if (filesystem_error) {
+        fs::remove(temporary, filesystem_error);
+        return false;
+    }
+    if (!parent.empty()) {
+        const int directory =
+            ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
+        if (directory < 0) {
+            return false;
+        }
+        const int directory_sync = ::fsync(directory);
+        ::close(directory);
+        if (directory_sync != 0) {
+            return false;
+        }
+    }
     return true;
 }
 
