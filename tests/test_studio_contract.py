@@ -76,6 +76,7 @@ for marker in (
     "历史真实运行回放",
     "academic-cover",
     "studio-cover.svg",
+    "studio-icon.svg",
     "RESEARCH PROTOTYPE · DETERMINISTIC EDA SAFETY",
     "Deterministic Safety Verification for Electronic Design Automation",
     "SCOPE &amp; LIMITATIONS",

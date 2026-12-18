@@ -1660,6 +1660,23 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_host():
                 return
 
+            if parsed.path == "/studio-icon.svg":
+                if self.server.auth_token:  # type: ignore[attr-defined]
+                    if not self.require_auth():
+                        return
+                icon = WEB_DIR / "studio-icon.svg"
+                if not icon.is_file():
+                    self.send_json(
+                        {"ok": False, "error": "Icon not found"},
+                        404,
+                    )
+                    return
+                self.send_text(
+                    icon.read_text(encoding="utf-8"),
+                    content_type="image/svg+xml; charset=utf-8",
+                )
+                return
+
             if parsed.path == "/studio-cover.svg":
                 if self.server.auth_token:  # type: ignore[attr-defined]
                     if not self.require_auth():

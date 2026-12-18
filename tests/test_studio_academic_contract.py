@@ -65,11 +65,21 @@ with tempfile.TemporaryDirectory() as temp:
         )
         assert b"<svg" in body
 
+        status, headers, body = request(
+            port, "/studio-icon.svg"
+        )
+        assert status == 200
+        assert headers.get("content-type", "").startswith(
+            "image/svg+xml"
+        )
+        assert b"<svg" in body
+
         status, _, body = request(
             port, "/studio?demo=1&replayJob=job-1"
         )
         assert status == 200
         assert b"studio-cover.svg" in body
+        assert b"studio-icon.svg" in body
         assert b"Deterministic Safety Verification" in body
     finally:
         server.shutdown()
@@ -80,6 +90,9 @@ with tempfile.TemporaryDirectory() as temp:
     port = server.server_address[1]
     try:
         status, _, _ = request(port, "/studio-cover.svg")
+        assert status == 401
+
+        status, _, _ = request(port, "/studio-icon.svg")
         assert status == 401
 
         status, headers, _ = request(
