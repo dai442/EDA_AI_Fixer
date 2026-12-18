@@ -3347,7 +3347,9 @@
 
         const demoPill = document.createElement("span");
         demoPill.className = "pill demo-pill";
-        demoPill.textContent = "COMPETITION DEMO";
+        demoPill.textContent = params.get("replayJob")
+          ? "REAL RUN REPLAY"
+          : "COMPETITION DEMO";
         meta.insertBefore(demoPill, meta.firstChild);
 
         const clock = document.createElement("span");
@@ -3466,12 +3468,13 @@
       function addResultStrip() {
         const results = byId("results");
         if (!results || results.querySelector(".demo-result-strip")) return;
+        const replay = Boolean(params.get("replayJob"));
         const strip = document.createElement("div");
         strip.className = "demo-result-strip";
         strip.innerHTML = [
           "<div>",
-          '  <div class="demo-result-kicker">SCAN COMPLETE / REAL EVIDENCE</div>',
-          '  <div class="demo-result-title">只读安全体检结果已加载</div>',
+          '  <div class="demo-result-kicker">' + (replay ? "REAL RUN REPLAY / PERSISTED RESULT" : "SCAN COMPLETE / REAL EVIDENCE") + "</div>",
+          '  <div class="demo-result-title">' + (replay ? "历史真实运行回放 · 已加载持久化结果" : "只读安全体检结果已加载") + "</div>",
           "</div>",
           '<div class="demo-result-chips">',
           '  <span class="demo-result-chip ok">源工程只读</span>',
@@ -3591,7 +3594,9 @@
               dangerBanner.querySelector("h2").textContent.trim();
             const count =
               issueCount && issueCount.textContent.trim();
-            title = "安全体检完成";
+            title = params.get("replayJob")
+              ? "历史真实运行回放"
+              : "安全体检完成";
             message = [bannerTitle || "只读安全体检结果已加载", count]
               .filter(Boolean)
               .join(" · ");
@@ -3662,12 +3667,83 @@
         syncDemo();
       }
 
+      async function loadReplayJob() {
+        const replayJob = String(
+          params.get("replayJob") || ""
+        ).trim();
+        if (!replayJob) return;
+        root.dataset.demoReplay = "true";
+        root.dataset.replayJob = replayJob;
+
+        let envelope = null;
+        try {
+          if (typeof window.request !== "function") {
+            throw new Error("Studio 请求函数不可用");
+          }
+          envelope = await window.request(
+            "/api/detect/jobs?jobId=" + encodeURIComponent(replayJob)
+          );
+        } catch (error) {
+          const box = byId("errorBox");
+          if (box) {
+            box.textContent = "历史真实运行回放失败：" +
+              (error && error.message ? error.message : String(error));
+            box.classList.remove("hidden");
+          }
+          return;
+        }
+
+        const job = envelope && envelope.job;
+        if (!job || job.status !== "succeeded") {
+          const box = byId("errorBox");
+          if (box) {
+            box.textContent = "历史任务不可回放：当前状态为 " +
+              (job && job.status ? job.status : "missing");
+            box.classList.remove("hidden");
+          }
+          return;
+        }
+
+        const payload = job.payload && typeof job.payload === "object"
+          ? job.payload
+          : {};
+        if (!payload.project) {
+          const box = byId("errorBox");
+          if (box) {
+            box.textContent = "历史任务缺少工程路径，无法回放。";
+            box.classList.remove("hidden");
+          }
+          return;
+        }
+
+        sessionStorage.setItem(
+          "eda-studio-detect-job",
+          JSON.stringify({
+            jobId: replayJob,
+            project: String(payload.project || ""),
+            schematic: String(payload.schematic || ""),
+            page: String(payload.page || "")
+          })
+        );
+
+        if (typeof window.resumeSavedDetection !== "function") {
+          const box = byId("errorBox");
+          if (box) {
+            box.textContent = "Studio 恢复链路不可用，无法回放历史任务。";
+            box.classList.remove("hidden");
+          }
+          return;
+        }
+        window.resumeSavedDetection();
+      }
+
       addBackdrop();
       addTopbarHud();
       addCommandDeck();
       addProgressRail();
       addResultStrip();
       installTelemetry();
+      loadReplayJob();
       root.dataset.demoReady = "true";
     })();
   </script>

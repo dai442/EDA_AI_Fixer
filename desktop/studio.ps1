@@ -1,4 +1,8 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$Replay
+)
+
+$ErrorActionPreference = "Stop"
 
 function Show-StudioError {
     param([string]$Message)
@@ -49,6 +53,16 @@ try {
         $encoded = [System.Uri]::EscapeDataString($env:EDA_WEB_TOKEN)
         $url = $url + "&token=" + $encoded
     }
+
+    if ($Replay) {
+        $latestOutput = & $wsl bash -lc "cd ~/EDA_AI_Fixer && python3 scripts/latest_detect_job.py" 2>&1
+        $latestExit = $LASTEXITCODE
+        $latestJob = ($latestOutput | Out-String).Trim()
+        if ($latestExit -eq 0 -and $latestJob) {
+            $url = $url + "&replayJob=" + [System.Uri]::EscapeDataString($latestJob)
+        }
+    }
+
 
     $programFiles = [Environment]::GetFolderPath("ProgramFiles")
     $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")

@@ -511,3 +511,9 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_fault_injection.py
           $<TARGET_FILE:safe_run>
 )
+
+add_test(
+  NAME latest_detect_job_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_latest_detect_job_contract.py
+)

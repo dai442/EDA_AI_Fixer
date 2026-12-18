@@ -70,6 +70,10 @@ for marker in (
     "demo-phase-rail",
     "demo-result-strip",
     "requestFullscreen",
+    "replayJob",
+    "loadReplayJob",
+    "REAL RUN REPLAY",
+    "历史真实运行回放",
 ):
     assert marker in STUDIO, f"missing Studio marker: {marker}"
 

@@ -5,7 +5,7 @@ $desktop = [Environment]::GetFolderPath("Desktop")
 $target = Join-Path $desktop "EDA AI Fixer Studio"
 New-Item -ItemType Directory -Path $target -Force | Out-Null
 
-foreach ($name in @("studio.ps1", "Studio.cmd", "Studio-Stop.cmd")) {
+foreach ($name in @("studio.ps1", "Studio.cmd", "Studio-Replay.cmd", "Studio-Stop.cmd")) {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination (Join-Path $target $name) -Force
 }
 
@@ -34,4 +34,13 @@ if ($edgeIcon) {
 }
 $shortcut.Save()
 
+$replay = $shell.CreateShortcut((Join-Path $desktop "EDA AI Fixer Studio Replay.lnk"))
+$replay.TargetPath = $powershell
+$replay.Arguments = $shortcut.Arguments + " -Replay"
+$replay.WorkingDirectory = $target
+$replay.Description = "Launch EDA AI Fixer Studio with the latest real detection replay"
+$replay.IconLocation = $shortcut.IconLocation
+$replay.Save()
+
+Write-Output ("Installed desktop replay: " + (Join-Path $desktop "EDA AI Fixer Studio Replay.lnk"))
 Write-Output ("Installed desktop launcher: " + (Join-Path $desktop "EDA AI Fixer Studio.lnk"))
