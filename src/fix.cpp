@@ -1313,6 +1313,39 @@ int rollback_run(const Arguments& args) {
                     state_path.string());
     }
 
+    const fs::path transaction_path = run_dir / "transaction.json";
+    const bool has_transaction =
+        fs::is_regular_file(transaction_path);
+    json transaction = json::object();
+    if (has_transaction) {
+        transaction = read_json(transaction_path);
+        if (!transaction.is_object()) {
+            return fail(
+                "Cannot read transaction journal: " +
+                transaction_path.string());
+        }
+        const std::string transaction_status =
+            transaction.value("status", std::string{});
+        if (transaction_status != "verified") {
+            if (transaction_status == "applying" ||
+                transaction_status == "verifying" ||
+                transaction_status == "rolling_back") {
+                return fail(
+                    "Transaction is unfinished; run safe-run "
+                    "--recover-transaction " +
+                    transaction_path.string());
+            }
+            return fail(
+                "Transaction status does not allow rollback: " +
+                transaction_status);
+        }
+        if (transaction.value(
+                "postApplyFingerprint", std::string{}).empty()) {
+            return fail(
+                "Verified transaction has no post-apply fingerprint");
+        }
+    }
+
     const fs::path project_root =
         state.value("projectRoot", std::string{});
     const fs::path snapshot_root = run_dir / "snapshot";
@@ -1322,6 +1355,20 @@ int rollback_run(const Arguments& args) {
     if (!fs::is_regular_file(snapshot_root / kSnapshotManifest)) {
         return fail("Run snapshot is missing: " +
                     snapshot_root.string());
+    }
+    if (has_transaction) {
+        const fs::path recorded_project =
+            transaction.value("projectPath", std::string{});
+        std::error_code recorded_error;
+        std::error_code state_error;
+        if (recorded_project.empty() ||
+            fs::weakly_canonical(
+                recorded_project, recorded_error) !=
+                fs::weakly_canonical(project_root, state_error) ||
+            recorded_error || state_error) {
+            return fail(
+                "Transaction project does not match run state");
+        }
     }
 
     std::optional<eda_fixer::ProjectLock> project_lock;
@@ -1354,6 +1401,36 @@ int rollback_run(const Arguments& args) {
         eda_fixer::subprocess_timeout_seconds(120));
     std::this_thread::sleep_for(std::chrono::seconds(3));
 
+    const auto before_rollback = run_tool(
+        "snapshot",
+        {"compare", "--project", project_root.string(),
+         "--root", snapshot_root.string()});
+    if (before_rollback.exit_code != 0 ||
+        !before_rollback.value.is_object() ||
+        !before_rollback.value.value("ok", false)) {
+        std::cerr << before_rollback.raw << '\n';
+        return fail(
+            "Cannot determine project fingerprint before rollback");
+    }
+    const std::string expected_rollback_fingerprint =
+        before_rollback.value.value(
+            "projectFingerprint", std::string{});
+    if (expected_rollback_fingerprint.empty()) {
+        return fail(
+            "Snapshot compare did not return a project fingerprint");
+    }
+    if (has_transaction) {
+        const std::string post_apply_fingerprint =
+            transaction.value(
+                "postApplyFingerprint", std::string{});
+        if (expected_rollback_fingerprint !=
+            post_apply_fingerprint) {
+            return fail(
+                "Project changed after the verified repair; "
+                "rollback refused to avoid overwriting newer edits");
+        }
+    }
+
     const std::string run_id =
         state.value("runId", run_dir.filename().string());
     const fs::path rescue =
@@ -1364,7 +1441,8 @@ int rollback_run(const Arguments& args) {
         "snapshot",
         {"restore", "--project", project_root.string(),
          "--root", snapshot_root.string(), "--rescue",
-         rescue.string(), "--apply"});
+         rescue.string(), "--expect-fingerprint",
+         expected_rollback_fingerprint, "--apply"});
     if (restore.exit_code != 0 || !restore.value.is_object() ||
         !restore.value.value("ok", false)) {
         std::cerr << restore.raw << '\n';
@@ -1388,6 +1466,12 @@ int rollback_run(const Arguments& args) {
         {"projectRoot", project_root.string()},
         {"snapshotRoot", snapshot_root.string()},
         {"rescue", rescue.string()},
+        {"transactionGuard", has_transaction},
+        {"expectedRollbackFingerprint",
+         expected_rollback_fingerprint},
+        {"restoredFingerprint",
+         compare.value.value(
+             "projectFingerprint", std::string{})},
         {"rolledBackAtUnix",
          std::chrono::duration_cast<std::chrono::seconds>(
              std::chrono::system_clock::now().time_since_epoch())
@@ -1397,6 +1481,22 @@ int rollback_run(const Arguments& args) {
     };
     if (!write_json(run_dir / "rollback.json", record)) {
         return fail("Rollback succeeded but result artifact could not be written");
+    }
+    if (has_transaction) {
+        transaction["status"] = "rolled_back";
+        transaction["rollbackSource"] = "fix:rollback";
+        transaction["recoveryVerified"] = true;
+        transaction["rollbackArtifact"] = "rollback.json";
+        transaction["rolledBackAtUnix"] =
+            record.value("rolledBackAtUnix", 0LL);
+        transaction["postRollbackFingerprint"] =
+            compare.value.value(
+                "projectFingerprint", std::string{});
+        if (!write_json(transaction_path, transaction)) {
+            return fail(
+                "Rollback succeeded but transaction journal "
+                "could not be updated");
+        }
     }
     state["rolledBack"] = true;
     state["rollbackArtifact"] = "rollback.json";
