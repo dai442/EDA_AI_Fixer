@@ -1670,6 +1670,55 @@
       object-fit: cover;
     }
 
+    /* academic-detail-surface-fixes */
+    .demo-mode .scope-chip {
+      border: 1px solid #c8c2b3;
+      border-radius: 2px;
+      background: #f3efe5;
+      color: #4b6075;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+    }
+    .demo-mode .scope-chip:hover {
+      border-color: #93aaac;
+      background: #edf3f1;
+      color: #1f5f66;
+    }
+    .demo-mode .evidence-item {
+      border: 1px solid #d3cab8;
+      border-radius: 3px;
+      background: #f6f1e7;
+      padding: 10px 12px;
+    }
+    .demo-mode .evidence-item span {
+      color: #6b7b8d;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .demo-mode .evidence-item strong {
+      color: #263b51;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .demo-mode .group-count {
+      border: 1px solid #cfc5b4;
+      border-radius: 2px;
+      background: #f3efe5;
+      color: #586b7f;
+      font-weight: 600;
+    }
+    .demo-mode .evidence-inline-note {
+      color: #68798b;
+    }
+    .demo-mode .inline-evidence .evidence-item {
+      background: #f6f1e7;
+    }
+    .demo-mode .detail-panel .scope-chip {
+      margin: 0;
+    }
+
   </style>
   <script>
     if (new URLSearchParams(location.search).get("demo") === "1") {
