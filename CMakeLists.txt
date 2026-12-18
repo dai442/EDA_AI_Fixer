@@ -497,3 +497,10 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fix_rollback_guard.py
           $<TARGET_FILE:fix>
 )
+
+add_test(
+  NAME safe_run_cold_verify
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_cold_verify.py
+          $<TARGET_FILE:safe_run>
+)

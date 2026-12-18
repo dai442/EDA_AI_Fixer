@@ -262,7 +262,7 @@ print(json.dumps({"ok": True}))
     )
 
     if mode == "conflict":
-        assert "Automatic snapshot restore failed" in result.stderr
+        assert "automatic rollback refused" in result.stderr.lower()
         assert (project / project_file_name).read_text(
             encoding="utf-8"
         ) == '{"name":"demo","revision":3}\n'
@@ -270,8 +270,11 @@ print(json.dumps({"ok": True}))
         transaction = json.loads(
             (run_dir / "transaction.json").read_text(encoding="utf-8")
         )
-        assert transaction["status"] == "rollback_failed", transaction
-        assert "fingerprint" in transaction["rollbackError"].lower()
+        assert transaction["status"] == "conflict", transaction
+        assert transaction["observedFingerprint"], transaction
+        assert len(transaction["observedFingerprint"]) == 64
+        assert transaction["observedFingerprint"] != transaction["postApplyFingerprint"]
+        assert transaction["expectedRollbackFingerprint"] == transaction["postApplyFingerprint"]
         return
 
     payload = json.loads(result.stdout)

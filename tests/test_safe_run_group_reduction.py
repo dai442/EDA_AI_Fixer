@@ -143,6 +143,36 @@ print(json.dumps({
     )
 
     write_executable(
+        tools / "context",
+        '''#!/usr/bin/env python3
+import json
+print(json.dumps({
+    "ok": True,
+    "sessionId": "cold-session",
+    "drcReady": True,
+    "drc": [
+        {
+            "rule": "CHECKFLOATPIN",
+            "type": "warn",
+            "net": "",
+            "primitives": [
+                {"primitiveId": "pin-2", "sheet": "P1"},
+            ],
+        },
+        {
+            "rule": "OVERLAPPIN",
+            "type": "fatalError",
+            "net": "",
+            "primitives": [
+                {"primitiveId": "pin-1", "sheet": "P1"},
+                {"primitiveId": "other-1", "sheet": "P1"},
+            ],
+        },
+    ],
+}))
+''',
+    )
+    write_executable(
         tools / "fake-cli",
         '''#!/usr/bin/env python3
 import json
@@ -217,5 +247,9 @@ print(json.dumps({"ok": True}))
     assert transaction["preApplyFingerprint"], transaction
     assert transaction["postApplyFingerprint"], transaction
     assert transaction["postApplyFingerprint"] != transaction["preApplyFingerprint"]
+    assert transaction["coldStartVerified"] is True
+    assert transaction["coldDrcCount"] == 2
+    assert payload["coldStartVerified"] is True
+    assert payload["coldDrcCount"] == 2
 
 print("safe-run grouped regression tests passed")

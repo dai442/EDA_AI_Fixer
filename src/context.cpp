@@ -22,13 +22,15 @@ struct Arguments {
     std::string project;
     std::string schematic;
     std::string page;
+    bool drc = false;
+    bool new_session = false;
 };
 
 void usage() {
     std::cout
         << "Usage:\n"
         << "  context --project PATH [--schematic NAME] [--page NAME] \\\n"
-        << "          [--cli PATH]\n";
+        << "          [--cli PATH] [--drc] [--new-session]\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -75,6 +77,30 @@ std::string normalize_project_path(std::string value) {
     return value;
 }
 
+
+std::string resolve_open_project_path(
+    const std::string& value
+) {
+    const std::string normalized = normalize_project_path(value);
+    std::error_code error;
+    if (std::filesystem::is_directory(normalized, error) && !error) {
+        std::vector<std::string> projects;
+        for (const auto& entry :
+             std::filesystem::directory_iterator(normalized, error)) {
+            if (error) {
+                break;
+            }
+            if (entry.is_regular_file(error) && !error &&
+                entry.path().extension() == ".eprj3") {
+                projects.push_back(entry.path().string());
+            }
+        }
+        if (projects.size() == 1) {
+            return projects.front();
+        }
+    }
+    return normalized;
+}
 
 std::string lowercase_ascii(std::string value) {
     std::transform(
@@ -147,6 +173,14 @@ int main(int argc, char** argv) {
             usage();
             return 0;
         }
+        if (option == "--drc") {
+            args.drc = true;
+            continue;
+        }
+        if (option == "--new-session") {
+            args.new_session = true;
+            continue;
+        }
 
         bool parsed = true;
         if (option == "--cli") {
@@ -184,6 +218,8 @@ int main(int argc, char** argv) {
     }
     const std::string requested_project =
         normalize_project_path(args.project);
+    const std::string open_project =
+        resolve_open_project_path(args.project);
     const std::string requested_stem =
         lowercase_ascii(project_stem(requested_project));
     const std::string requested_key =
@@ -208,7 +244,8 @@ int main(int argc, char** argv) {
                 lowercase_ascii(string_field(session, "title"));
             const bool path_matches =
                 !session_path.empty() &&
-                session_path == requested_project;
+                (session_path == requested_project ||
+                 session_path == open_project);
             const std::string session_title_key =
                 project_match_key(string_field(session, "title"));
             const bool title_matches =
@@ -227,6 +264,12 @@ int main(int argc, char** argv) {
                 session_candidates.push_back(candidate);
             }
         }
+    }
+
+    if (args.new_session) {
+        alive_sessions.clear();
+        session_candidates.clear();
+        session_id.clear();
     }
 
     if (!session_id.empty()) {
@@ -266,7 +309,7 @@ int main(int argc, char** argv) {
     if (session_id.empty()) {
         std::error_code size_error;
         const auto requested_size =
-            std::filesystem::file_size(args.project, size_error);
+            std::filesystem::file_size(open_project, size_error);
         if (!size_error && requested_size > 0) {
             std::string best_candidate;
             std::uintmax_t best_delta =
@@ -344,7 +387,8 @@ int main(int argc, char** argv) {
 
     if (session_id.empty()) {
         const auto opened =
-            cli.execute({"open", "--path", eda_fixer::to_windows_path(args.project)});
+            cli.execute({"open", "--path",
+                         eda_fixer::to_windows_path(open_project)});
         if (!opened.ok || !opened.body.contains("value") ||
             !opened.body["value"].is_object()) {
             std::cerr << opened.raw << '\n';
@@ -432,19 +476,66 @@ int main(int argc, char** argv) {
         });
     }
 
-    std::cout << json({
-                     {"ok", true},
-                     {"sessionId", session_id},
-                     {"projectPath", args.project},
-                     {"projectId", project_id},
-                     {"schematicName",
-                      string_field(*selected_schematic, "name")},
-                     {"pageName",
-                      string_field(*selected_page, "name")},
-                     {"pageUuid",
-                      string_field(*selected_page, "uuid")},
-                     {"available", choices},
-                 }).dump(2)
-              << '\n';
+    json result = {
+        {"ok", true},
+        {"sessionId", session_id},
+        {"projectPath", args.project},
+        {"projectId", project_id},
+        {"schematicName",
+         string_field(*selected_schematic, "name")},
+        {"pageName", string_field(*selected_page, "name")},
+        {"pageUuid", string_field(*selected_page, "uuid")},
+        {"available", choices},
+    };
+
+    if (args.drc) {
+        const std::string page_uuid =
+            string_field(*selected_page, "uuid");
+        if (page_uuid.empty()) {
+            return fail("Selected schematic page has no UUID");
+        }
+        const std::string code =
+            "const pageUuid = " + json(page_uuid).dump() + "; " +
+            "const tabId = await "
+            "eda.dmt_EditorControl.openDocument(pageUuid); " +
+            "const ready = tabId ? await "
+            "eda.dmt_EditorControl.waitForDocumentReady(tabId) : false; " +
+            "if (!ready) return { stage: 'document-not-ready', tabId }; " +
+            "const consistent = await "
+            "eda.sch_Document.waitForAllDocsConsistent({" +
+            "timeoutMs:60000}); " +
+            "const afterDrc = await "
+            "eda.sch_Drc.check(true, false, true); " +
+            "return { stage: '', tabId, consistent, afterDrc };";
+        eda_fixer::EdaCli session_cli(args.cli, session_id);
+        const auto drc_response = session_cli.invoke(code);
+        if (!drc_response.ok ||
+            !drc_response.body.contains("value") ||
+            !drc_response.body["value"].is_object()) {
+            if (!drc_response.body.is_null()) {
+                std::cerr << drc_response.body.dump(2) << '\n';
+            } else {
+                std::cerr << drc_response.error << '\n'
+                          << drc_response.raw << '\n';
+            }
+            return fail("Failed to run reopened-project DRC");
+        }
+        const json& drc_value = drc_response.body["value"];
+        if (drc_value.value("stage", std::string{}).size() != 0) {
+            std::cerr << drc_value.dump(2) << '\n';
+            return fail("Reopened project document is not ready");
+        }
+        if (!drc_value.contains("afterDrc") ||
+            !drc_value["afterDrc"].is_array()) {
+            std::cerr << drc_value.dump(2) << '\n';
+            return fail("Reopened-project DRC returned no results");
+        }
+        result["drcReady"] = true;
+        result["drcConsistent"] =
+            drc_value.value("consistent", json(nullptr));
+        result["drc"] = drc_value["afterDrc"];
+    }
+
+    std::cout << result.dump(2) << '\n';
     return 0;
 }

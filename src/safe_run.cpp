@@ -748,6 +748,30 @@ int recover(const Arguments& args, const json& failure) {
             {"startedAtUnix", unix_now()},
         };
     }
+
+    const std::string recorded_rollback =
+        transaction.value(
+            "rollbackFingerprint", std::string{});
+    const std::string post_apply =
+        transaction.value(
+            "postApplyFingerprint", std::string{});
+    const std::string expected_fingerprint =
+        !recorded_rollback.empty() ? recorded_rollback : post_apply;
+    if (!expected_fingerprint.empty() &&
+        rollback_fingerprint != expected_fingerprint) {
+        transaction["status"] = "conflict";
+        transaction["observedFingerprint"] = rollback_fingerprint;
+        transaction["expectedRollbackFingerprint"] =
+            expected_fingerprint;
+        transaction["conflictReason"] =
+            "project fingerprint changed after apply; rollback refused";
+        transaction["finishedAtUnix"] = unix_now();
+        std::string persist_error;
+        persist_transaction(args, transaction, persist_error);
+        return fail(
+            "Project changed after apply; automatic rollback refused");
+    }
+
     transaction["status"] = "rolling_back";
     transaction["lastFailure"] = failure;
     transaction["rollbackFingerprint"] = rollback_fingerprint;
@@ -1366,6 +1390,83 @@ int main(int argc, char** argv) {
             });
     }
 
+    close_eda_for_recovery(args);
+
+    ProcessResult difference;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        difference =
+            run_tool("snapshot", {"compare", "--project", args.project_path,
+                                  "--root", args.snapshot_root});
+        if (interruption_requested()) {
+            break;
+        }
+        if (difference.exit_code == 0 &&
+            difference.value.is_object() &&
+            !difference.value.value("identical", true)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+
+    if (interruption_requested()) {
+        return recover(
+            args,
+            {
+                {"stage", "interrupted"},
+                {"signal", static_cast<int>(g_interruption_signal)},
+                {"reason", "termination signal received"},
+                {"result", applied.value},
+            });
+    }
+    if (difference.exit_code != 0 || !difference.value.is_object()) {
+        std::cerr << difference.raw << '\n';
+        return recover(
+            args,
+            {
+                {"stage", "snapshot_compare"},
+                {"exitCode", difference.exit_code},
+                {"raw", difference.raw},
+                {"result", applied.value},
+            });
+    }
+    if (difference.value.value("identical", true)) {
+        std::cerr << "No persisted project change was detected\n";
+        return recover(
+            args,
+            {
+                {"stage", "no_persisted_change"},
+                {"compare", difference.value},
+                {"result", applied.value},
+            });
+    }
+
+    const std::string post_apply_fingerprint =
+        difference.value.value("projectFingerprint", std::string{});
+    if (post_apply_fingerprint.empty()) {
+        return recover(
+            args,
+            {
+                {"stage", "project_fingerprint"},
+                {"reason",
+                 "post-apply project fingerprint is missing"},
+                {"result", applied.value},
+            });
+    }
+
+    transaction["postApplyFingerprint"] = post_apply_fingerprint;
+    transaction["postApplyCapturedAtUnix"] = unix_now();
+    if (!persist_transaction(args, transaction, transaction_error)) {
+        return recover(
+            args,
+            {
+                {"stage", "transaction_journal"},
+                {"reason",
+                 "cannot persist post-apply fingerprint: " +
+                     transaction_error},
+                {"result", applied.value},
+            });
+    }
+
     const std::size_t before_count =
         applied.value.contains("beforeDrc") &&
                 applied.value["beforeDrc"].is_array()
@@ -1537,66 +1638,95 @@ int main(int argc, char** argv) {
             });
     }
 
-    ProcessResult difference;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        difference =
-            run_tool("snapshot", {"compare", "--project", args.project_path,
-                                  "--root", args.snapshot_root});
-        if (interruption_requested()) {
-            break;
+    const ProcessResult cold_context =
+        run_tool("context",
+                 {"--project", args.project_path,
+                  "--schematic", args.schematic,
+                  "--page", args.page,
+                  "--new-session",
+                  "--cli", args.cli,
+                  "--drc"});
+    const bool cold_context_ok =
+        cold_context.exit_code == 0 &&
+        cold_context.value.is_object() &&
+        cold_context.value.value("ok", false);
+    const std::string cold_session =
+        cold_context_ok
+            ? cold_context.value.value(
+                  "sessionId", std::string{})
+            : std::string{};
+    bool cold_ready =
+        cold_context_ok && !cold_session.empty() &&
+        cold_context.value.value("drcReady", false) &&
+        cold_context.value.contains("drc") &&
+        cold_context.value["drc"].is_array();
+
+    json cold_missing = json::array();
+    json cold_unexpected = json::array();
+    std::size_t cold_drc_count = 0;
+    if (cold_ready) {
+        const auto cold_fingerprints =
+            fingerprint_map(cold_context.value["drc"]);
+        cold_drc_count = cold_fingerprints.size();
+        for (const auto& entry : after_fingerprints) {
+            if (cold_fingerprints.find(entry.first) ==
+                cold_fingerprints.end()) {
+                cold_missing.push_back({
+                    {"fingerprint", entry.first},
+                    {"problem", entry.second},
+                });
+            }
         }
-        if (difference.exit_code == 0 &&
-            difference.value.is_object() &&
-            !difference.value.value("identical", true)) {
-            break;
+        for (const auto& entry : cold_fingerprints) {
+            if (after_fingerprints.find(entry.first) ==
+                after_fingerprints.end()) {
+                cold_unexpected.push_back({
+                    {"fingerprint", entry.first},
+                    {"problem", entry.second},
+                });
+            }
         }
-        std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 
-    if (interruption_requested()) {
-        return recover(
-            args,
-            {
-                {"stage", "interrupted"},
-                {"signal", static_cast<int>(g_interruption_signal)},
-                {"reason", "termination signal received"},
-                {"result", applied.value},
-            });
+    if (!cold_session.empty()) {
+        Arguments cold_args = args;
+        cold_args.session = cold_session;
+        close_eda_for_recovery(cold_args);
     }
-    if (difference.exit_code != 0 || !difference.value.is_object()) {
-        std::cerr << difference.raw << '\n';
+    if (!cold_ready) {
+        std::cerr << cold_context.raw << '\n';
         return recover(
             args,
             {
-                {"stage", "snapshot_compare"},
-                {"exitCode", difference.exit_code},
-                {"raw", difference.raw},
-                {"result", applied.value},
-            });
-    }
-    if (difference.value.value("identical", true)) {
-        std::cerr << "No persisted project change was detected\n";
-        return recover(
-            args,
-            {
-                {"stage", "no_persisted_change"},
-                {"compare", difference.value},
-                {"result", applied.value},
-            });
-    }
-
-    const std::string post_apply_fingerprint =
-        difference.value.value("projectFingerprint", std::string{});
-    if (post_apply_fingerprint.empty()) {
-        return recover(
-            args,
-            {
-                {"stage", "project_fingerprint"},
+                {"stage", "cold_reopen"},
                 {"reason",
-                 "post-apply project fingerprint is missing"},
+                 "reopened project did not produce DRC results"},
+                {"exitCode", cold_context.exit_code},
                 {"result", applied.value},
             });
     }
+    if (!cold_missing.empty() || !cold_unexpected.empty()) {
+        std::cerr << json({
+                          {"status", "cold_drc_mismatch"},
+                          {"missing", cold_missing},
+                          {"unexpected", cold_unexpected},
+                      }).dump(2)
+                  << '\n';
+        return recover(
+            args,
+            {
+                {"stage", "cold_drc_mismatch"},
+                {"reason",
+                 "reopened project DRC differs from saved-session DRC"},
+                {"missing", cold_missing},
+                {"unexpected", cold_unexpected},
+                {"result", applied.value},
+            });
+    }
+
+    transaction["coldStartVerified"] = true;
+    transaction["coldStartVerifiedAtUnix"] = unix_now();
+    transaction["coldDrcCount"] = cold_drc_count;
     transaction["status"] = "verified";
     transaction["postApplyFingerprint"] = post_apply_fingerprint;
     transaction["verifiedAtUnix"] = unix_now();
@@ -1617,6 +1747,8 @@ int main(int argc, char** argv) {
                      {"ok", true},
                      {"status", "applied_and_verified"},
                      {"transactionArtifact", "transaction.json"},
+                       {"coldStartVerified", true},
+                       {"coldDrcCount", cold_drc_count},
                      {"drcBefore", before_count},
                      {"drcAfter", after_count},
                      {"drcRegression",
