@@ -601,7 +601,26 @@ introduced  新引入的问题
   --apply
 ```
 
-执行失败或出现新增 DRC 时，总控会关闭会话、停止服务、恢复快照并再次校验。
+执行器会先关闭原 EDA 会话并记录工程写入后的 SHA-256 指纹，再以 `--new-session` 新开工程并执行 `context --drc` 冷启动复测。会话内 DRC 与重开后的 DRC 指纹集合必须完全一致；失败、回归或指纹不一致时，总控会携带 `--expect-fingerprint` 恢复快照并再次校验。
+
+每次真实写入还会在计划目录原子维护 `transaction.json`（临时文件、`fsync`、同目录 `rename`）：
+
+- `applying`：准备写入，记录 `preApplyFingerprint`；
+- `verifying`：已记录关闭会话后的 `postApplyFingerprint`；
+- `verified`：会话内 DRC、持久化变化和冷启动 DRC 均通过；
+- `rolling_back`：已记录待回滚指纹，准备恢复；
+- `rolled_back`、`aborted`、`conflict`、`rollback_failed`：终态或需人工处理状态。
+
+恢复前会再次核对当前工程指纹。若成功修复后用户又做了修改，自动回滚和 `fix --rollback` 都会拒绝覆盖，并保留当前工程；需要处理时由人工比较 rescue 与当前版本。
+
+中断后恢复持久化事务：
+
+```bash
+./build/eda-fixer safe-run \
+  --recover-transaction /path/to/run/transaction.json
+```
+
+`--recover-transaction` 是幂等的：`verified`、`rolled_back`、`aborted` 返回 `already_terminal`；`applying`、`verifying` 只有在工程仍等于写入前指纹时才标记 `aborted`；其他无法证明修改归属的情况标记 `conflict`，不会覆盖工程。
 
 ### 6. 创建快照
 
@@ -652,6 +671,8 @@ introduced  新引入的问题
 默认恢复会先把当前工程整体移动到 rescue 目录，再重建快照内容并校验哈希；
 传入 `--in-place` 时先在 rescue 保存当前文件，再按文件覆盖、删除多余文件并做
 SHA-256 全量校验，不依赖重命名工程目录。
+
+`snapshot restore --expect-fingerprint <sha256>` 会在救援备份和写入之前校验当前工程指纹；不匹配则拒绝恢复。`fix --rollback` 和 `safe_run` 自动恢复都使用该保护。
 
 ## LLM 属性修改示例
 
@@ -730,6 +751,7 @@ SHA-256 全量校验，不依赖重命名工程目录。
 - 禁止将 API Key、SSH 私钥、本地配置和编译产物提交到仓库。
 - 快照创建和恢复使用 SHA-256 校验。
 - 底层 `snapshot restore` 必须显式传入 `--apply`；`fix --rollback` 和 `safe_run` 自动回滚只在用户显式发起恢复或已批准执行失败后触发。
+- 回滚支持 `--expect-fingerprint`；存在 `transaction.json` 时，`fix --rollback` 必须确认当前工程仍等于成功修复后的 `postApplyFingerprint`，否则拒绝覆盖后续修改。
 - 电气动作必须在上层计划中存在有效审批记录。
 - `apply_plan` 是默认构建中唯一允许调用 EDA 组件更新和持久化 API 的可执行程序；`propose`、`set_value` 和 `rename_designator` 只读。
 
@@ -934,7 +956,12 @@ ctest --test-dir build --output-on-failure
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、直线/铜弧/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘及缺失边数回退/实心与网格覆铜/`pcb_PrimitiveFill`/孔洞距离、隔离器件排除、配置校验与未知键拒绝、生效配置回显、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
 - `main_pipeline_contract`：验证主流程复用多 PCB 检测、项目位号汇总和统一可配置子进程超时；
-- `safe_run_rollback`：验证动作失败、DRC 回归和 SIGTERM 中断时都能终止子进程并恢复快照；
+- `safe_run_rollback`：验证动作失败、DRC 回归、SIGTERM 中断和后续外部修改冲突时都能安全终止或拒绝覆盖；
+- `snapshot_fingerprint_contract`：验证目录工程与 `.epro2` 的稳定工程指纹及`restore --expect-fingerprint` 冲突保护；
+- `safe_run_recovery`：验证持久化事务冷恢复的终态幂等、无修改中止、未知修改冲突和中断回滚续跑；
+- `safe_run_cold_verify`：验证关闭后重新打开工程的 DRC 不一致会触发回滚；
+- `safe_run_fault_injection`：验证 `apply_plan` 崩溃、`safe_run` 被 SIGKILL、目录不可写和文件大小限制下的安全失败；
+- `fix_rollback_guard`：验证手动回滚只允许仍处于已验证后状态的工程；
 - `safety_chain_contract`：验证默认构建不包含旧写入原型，且 `propose`、`set_value`、`rename_designator` 拒绝直接写入；
 - `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `detect_safety_contract`：验证 `pcb_PrimitiveFill`、网格 `Poured`、覆铜板边检查、NGON 回退和规则回显契约，防止检测数据源再次被跳过；
