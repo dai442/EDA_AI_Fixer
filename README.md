@@ -60,12 +60,17 @@ tools execute only policy-approved changes and verify the result.
 | 设计意图诊断 | 网表级孤立器件和电源缺失去耦检测，仅给建议 |
 | 协同问题分析 | 同一元件的多个问题形成 `review_together` 组，提示整体评审 |
 | 事务总控 | `safe-run` 校验基线、执行、回归检查、失败恢复 |
-| 回滚回归测试 | 覆盖 `apply_plan` 失败、引入新 DRC 与 SIGTERM 中断三条自动恢复路径 |
+| 回滚回归测试 | 覆盖 `apply_plan` 失败、DRC 回归、SIGTERM、外部修改冲突、SIGKILL、目录不可写、文件大小限制和手动回滚保护 |
 | 快照 | 完整工程复制、SHA-256 清单和完整性校验 |
 | 差异与恢复 | 文件差异比较、rescue 备份和快照恢复 |
 | 运行指标 | 成功率、回滚率、动作分布、问题类型和选择来源统计 |
 | 变异测试 | 控制面 16 个对抗用例 + 任意 `.eprj3/.epro2` 副本 5 类结构变异，输出 JSON/Markdown 报告 |
 | 修复与回滚评测 | 在真实工程副本上执行 `detect -> plan -> approve -> safe_run -> detect`，统计修复成功率与失败回滚率 |
+| 跨进程工程锁 | Python/C++ 共用 FNV-1a 64 位工程锁身份，覆盖 Web、`safe_run`、`apply_plan`、快照恢复、`fix --rollback` 和检测 worker |
+| 持久化后台任务 | SQLite 任务存储、检测 worker、阶段进度/事件、心跳、取消、孤儿任务回收和 Studio 异步检测 |
+| 事务一致性 | `transaction.json` 写前日志、原子 JSON、写入后指纹、冷启动重开 DRC 复测、冲突拒绝恢复和事务冷恢复 |
+| Windows 桌面 Studio | Windows 启动器、自动拉起 WSL 服务、Edge/Chrome `--app` 独立窗口、全屏按钮和桌面 Replay 快捷方式 |
+| Studio 学术展示 | `?demo=1` 学术研究风格、原创 Figure 1 封面、方法边界/验证流程面板、历史真实运行回放和自定义图标 |
 
 ## 安全策略
 
@@ -171,6 +176,23 @@ Windows 盘符路径。
 收到 `SIGINT` 或 `SIGTERM` 时会尽快终止当前子进程，关闭本次 EDA 会话，并用
 运行前快照执行回滚和一致性校验；外层不会再用固定 120 秒超时直接杀掉正在
 提交的事务。
+
+### 工程锁与桌面入口环境变量
+
+```bash
+# 可选：工程锁目录，默认 eda-fixer-locks-<uid>
+export EDA_FIXER_LOCK_ROOT="/tmp/eda-fixer-locks"
+
+# 仅由已持锁的父进程传给子进程；普通调用不要手动设置
+export EDA_FIXER_PROJECT_LOCK_HELD=1
+
+# 可选：Web 服务地址、端口与访问 token
+export EDA_WEB_HOST="127.0.0.1"
+export EDA_WEB_PORT="8787"
+export EDA_WEB_TOKEN="your-local-token"
+```
+
+桌面启动器读取 Windows 环境中的 `EDA_WEB_PORT` 和 `EDA_WEB_TOKEN`。如果自定义端口或在 WSL 中启用 token，请确保 Windows 与 WSL 侧配置一致；否则可先在浏览器中访问带 token 的 URL 建立会话 Cookie。
 
 ## 使用流程
 
@@ -736,6 +758,12 @@ SHA-256 全量校验，不依赖重命名工程目录。
 - 原理图快照示例含有 `COMPANION_MISSING` 格式警告，不影响当前验证，但需在最终测试工程中修正。
 - Web 控制台已提供审批、执行、报告、回滚、多模型对比和指标面板；指标目前以文本/JSON 展示，尚无图形化趋势看板。
 
+- Windows 桌面入口目前依赖 Edge/Chrome `--app` 模式，不是签名的独立 `.exe` 安装包。
+- 历史真实回放依赖本机已有成功任务数据库，不能在未运行过检测的机器或空 `runs/.jobs` 上凭空生成数据。
+- 学术封面是项目内原创概念示意，不代表具体工程实测值。
+- 跨进程工程锁是本机文件锁，不是分布式锁；外部编辑器绕过锁修改工程时，回滚阶段仍由工程指纹检查拦截。
+- 如果只在 WSL 设置 `EDA_WEB_TOKEN`，Windows 桌面启动器还需要在 Windows 环境读取同名变量，或先完成带 token 的 Cookie 初始化。
+
 ## 下一阶段
 
 1. 为真实 EDA 多轮会话补充更细的取消与失败诊断；确定性子进程已有可配置超时，`safe_run` 已覆盖中断回滚。
@@ -951,6 +979,8 @@ Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `con
 ctest --test-dir build --output-on-failure
 ```
 
+当前工作副本完整 `ctest` 为 55 项。
+
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、直线/铜弧/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘及缺失边数回退/实心与网格覆铜/`pcb_PrimitiveFill`/孔洞距离、隔离器件排除、配置校验与未知键拒绝、生效配置回显、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
@@ -966,12 +996,19 @@ ctest --test-dir build --output-on-failure
 - `eda_cli_resolution`：验证 `EDA_CLI`、`PATH` 和家目录展开的跨环境 CLI 解析，并检查源码不含个人硬编码路径；
 - `detect_safety_contract`：验证 `pcb_PrimitiveFill`、网格 `Poured`、覆铜板边检查、NGON 回退和规则回显契约，防止检测数据源再次被跳过；
 - `visual_capture_contract`：验证强电/弱电与过孔间距证据的边界回传、双对象高亮、间距标尺和安全截图返回契约；
-- `studio_contract`：验证 Studio 路由、CSRF、只读检测调用、问题归组、工程隔离证据查询、按需截图生成、自动启动参数和禁止直接写入契约；
+- `studio_contract`：验证 Studio 路由、CSRF、只读检测调用、异步任务/取消/刷新恢复、问题归组、工程隔离证据查询、展示模式、学术封面/图标、历史回放标记和禁止直接写入契约；
 - `mutation_control_plane`：验证策略门禁、Agent 计划护栏、干净对照和快照回滚；
 - `mutation_project_contract`：验证 `.eprj3/.epro2` 解析、临时 `.eprj3` 转换、变异应用、会话固定和报告契约。
 - `repair_evaluation_contract`：验证修复决策路由、计划筛选和报告契约；
 - `plan_project_designators`：验证自动位号分配会避开全工程已占用位号；
 - `detect_project_designators`：验证 `.eprj3/.epro2` 全工程位号清单提取。
+
+- `job_store_contract`：验证 SQLite 任务存储、状态流转、进度事件、心跳、取消请求和孤儿任务回收；
+- `job_worker_contract`：验证检测 worker 的进度解析、成功/失败、取消和心跳契约；
+- `web_detect_jobs_contract`：验证异步检测 API、CSRF、任务查询、成功结果和 404；
+- `latest_detect_job_contract`：验证最新成功检测任务查询只选择 `detect` 与 `succeeded`；
+- `studio_academic_contract`：验证学术封面/图标路由、静态资源认证和 token 重定向参数保留；
+- `project_lock_contract`、`web_project_lock_contract`、`project_lock_cpp`、`cli_project_lock_contract`：验证 Python/C++ 工程锁身份、跨进程互斥、Web 项目操作和 CLI 写入持锁。
 
 ### 变异测试
 
@@ -1193,3 +1230,98 @@ Studio 检测通过持久化后台任务运行。
 
 - 异步队列只用于只读检测；真实写入仍必须同步走 `plan -> approve -> safe_run -> apply_plan`。
 - 当前面向本机单工程；任务记录和 `worker.log` 尚未自动轮转或清理。
+
+## 跨进程工程锁
+
+同一工程的 CLI、Web 和后台 worker 可能同时运行。项目通过本机文件锁避免并发写入互相覆盖。
+
+- Python 实现在 `scripts/project_lock.py`，C++ 实现在 `src/project_lock.hpp`。
+- 锁身份由规范化工程路径的 FNV-1a 64 位摘要生成；`.eprj3` 索引文件归一为其父目录，因此文件路径和目录路径映射同一把锁。
+- 默认锁目录为 `eda-fixer-locks-<uid>`；可用 `EDA_FIXER_LOCK_ROOT` 覆盖。
+- 父进程已持锁时设置 `EDA_FIXER_PROJECT_LOCK_HELD=1`，子工具跳过重复加锁；普通调用不要手动设置。
+- 覆盖范围：
+  - Web 项目操作先获取服务内串行锁，再按操作类型获取项目共享/独占锁；
+  - `safe_run` 在整个事务期间持有独占锁；
+  - 独立 `apply_plan`、`snapshot restore`、`fix --rollback` 持有独占锁；
+  - `snapshot create/compare` 使用共享锁；
+  - 后台检测 worker 运行 `detect_all.py` 时持有共享锁。
+- `runId` 作用域的 Web 请求会从 run-state 解析工程路径；无法解析时退化为按 run ID 的锁作用域。
+- 该锁用于本机进程间互斥，不是分布式锁；外部编辑器绕过锁修改工程时，后续回滚仍由工程指纹检查拦截。
+
+## Windows 桌面 Studio
+
+Studio 可以脱离浏览器地址栏运行。桌面启动器由以下文件组成：
+
+- `desktop/studio.ps1`：检查或启动 WSL 中的 Studio 服务，等待 `/api/health`，再用 Edge/Chrome `--app` 打开 1600×980 独立窗口；
+- `desktop/Studio.cmd`：双击启动入口；
+- `desktop/Studio-Replay.cmd`：自动选择最新成功检测任务并打开历史真实回放；
+- `desktop/Studio-Stop.cmd`：停止 WSL 后台服务；
+- `desktop/install_windows_launcher.ps1`：安装桌面文件夹与两个快捷方式；
+- `desktop/EDA-AI-Fixer.ico`：Windows 桌面与窗口图标。
+
+安装桌面快捷方式：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w desktop/install_windows_launcher.ps1)"
+```
+
+安装后在 Windows 桌面得到：
+
+- `EDA AI Fixer Studio`：打开 `/studio?demo=1`；
+- `EDA AI Fixer Studio Replay`：查询本机最新成功检测任务后打开 `/studio?demo=1&replayJob=<jobId>`；
+- `EDA AI Fixer Studio` 文件夹：包含 PowerShell/CMD 启动器和图标。
+
+也可以从 WSL 直接调用：
+
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w desktop/studio.ps1)"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w desktop/studio.ps1)" -Replay
+./web/stop.sh
+```
+
+桌面入口默认使用 Windows 侧的 `EDA_WEB_PORT` 和 `EDA_WEB_TOKEN`。如果自定义端口或启用 token，请保证 Windows 与 WSL 环境一致；也可以先用带 `token` 的 URL 在浏览器建立 Cookie。当前入口依赖 Edge/Chrome 的 `--app` 模式，不是签名 `.exe` 安装包。
+
+## Studio 学术展示模式与真实回放
+
+### 学术展示模式
+
+桌面入口默认打开 `/studio?demo=1`。普通 `/studio` 仍保留原有只读工作台；`?demo=1` 只增加展示层，不改变检测、证据和任务 API。
+
+- 视觉采用暖白纸面、深海军蓝、低饱和青绿和酒红警示，标题使用衬线字体，面向论文/研究报告式展示；
+- 封面图：`web/studio-cover.svg`，展示 PCB 铜边间距、HV/LV 对象、规则边界与证据链；
+- 图标：`web/studio-icon.svg`，并转换为 `desktop/EDA-AI-Fixer.ico`；
+- 展示层包括任务进度环、阶段轨道（排队/启动/PCB 检测/合并/完成）、方法边界、验证流程和全屏按钮；
+- 页面中的实时指标和问题列表仍来自真实检测任务；封面和图表明确标为概念示意，不代表具体工程实测数据；
+- `web/studio.html` 仍是只读页面，不调用写入、审批或修复接口。
+
+### 历史真实运行回放
+
+完整安全演示板检测通常需要数分钟。展示模式支持回放本机已经成功的真实任务：
+
+```text
+http://127.0.0.1:8787/studio?demo=1&replayJob=<jobId>
+```
+
+回放不会伪造结果：
+
+- 只读取 `GET /api/detect/jobs?jobId=...`；
+- 只接受 `status=succeeded` 的检测任务；
+- 复用 Studio 已有的任务恢复和结果渲染链路；
+- 页面明确显示 `REAL RUN REPLAY` 和“历史真实运行回放”；
+- 数据依赖本机 `runs/.jobs/jobs.sqlite3`，该运行数据库不会提交到 Git。
+
+生成一条可回放的真实任务（只读项目）：
+
+```bash
+python3 scripts/verify_detect_job.py --project /path/to/board.eprj3 --timeout 900
+python3 scripts/latest_detect_job.py
+```
+
+`scripts/latest_detect_job.py` 支持 `--jobs-root` 和 `--kind`，默认查找 `runs/.jobs/jobs.sqlite3` 中最新的 `detect` 成功任务。`Studio-Replay.cmd` 和桌面 Replay 快捷方式会自动调用这个脚本。
+
+## 展示资源与访问控制
+
+- `/studio-cover.svg` 和 `/studio-icon.svg` 由本地 Web 服务提供，不依赖外部 CDN 或网络图片。
+- 启用 `EDA_WEB_TOKEN` 时，这两个资源与 `/studio` 使用同一认证检查。
+- 首次带 token 访问 `/studio` 时，重定向会保留 `project`、`schematic`、`page`、`autostart`、`demo` 和 `replayJob` 参数；不会把 token 带入重定向地址。
+- 封面和图标都是项目内原创 SVG；Windows `.ico` 由同一图标渲染生成，不含第三方素材。
