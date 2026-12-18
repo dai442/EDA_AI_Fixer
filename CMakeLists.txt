@@ -407,6 +407,12 @@ add_test(
 )
 
 add_test(
+  NAME eight_layer_contract
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_eight_layer_contract.py
+)
+
+add_test(
   NAME safety_chain_contract
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safety_chain_contract.py

@@ -953,6 +953,48 @@ python3 -u scripts/safety_reference_runner.py \
 
 导出目录必须尚不存在；该操作不会修改原始工程。
 
+### 自动生成八层板与真实检测验证
+
+`scripts/eight_layer_stackup.py` 负责把 EasyEDA Pro `.epcb2` 的物理叠层补丁为 8 层铜、7 层介质；`scripts/eight_layer_board_runner.py` 会使用源工程临时副本生成八层板、注入确定性测试走线、调用真实 EDA 检测并验证结果。源工程始终保持只读。
+
+生成后的叠层包含：
+
+- 铜层顺序：`Top(1) -> Inner1(15) -> Inner2(16) -> Inner3(17) -> Inner4(18) -> Inner5(19) -> Inner6(20) -> Bottom(2)`；
+- 介质层 ID：`361..367`；
+- 21 条 `LAYER_PHYS` 记录，标称总厚度约 `1.60mm`（`62.993mil`）；
+- 修改工程内所有 PCB 文档，并校验保存后仍保持八层顺序，防止 EDA 回写时退化。
+
+测试几何共 24 条走线、12 个强电/弱电网络对：
+
+- 每个铜层各 1 组同层间距，铜边间距 `1.00mm`，规则阈值 `2.54mm`；
+- `Top/Bottom`、`Inner1/Inner6`、`Inner2/Inner5`、`Inner3/Inner4` 各 1 组垂直交叉的跨层投影；
+- `projected` 预期 `12` 组违规，其中 `4` 组为重叠对象对；
+- `same-layer` 预期 `8` 组违规，跳过 `4` 组跨层对象对，且全部 8 个铜层 ID 都出现在检测证据中；
+- 所有问题保持 `policy.level=refuse`、`prototypeAllowed=false`。
+
+先执行不启动 EDA 的规划检查：
+
+~~~bash
+python3 scripts/eight_layer_board_runner.py '/path/to/project.eprj3' --dry-run
+~~~
+
+执行真实 headless EDA 验证并导出八层工程：
+
+~~~bash
+python3 -u scripts/eight_layer_board_runner.py '/path/to/project.eprj3' --timeout 300 --export-project '/new/path/EDA_FIXER_8Layer'
+~~~
+
+脚本复制临时工程，完成叠层补丁、打开 headless 会话、注入 24 条走线、依次运行 `projected` 和 `same-layer` 检测、保存并关闭会话，再检查源工程快照未变化且保存后的 PCB 仍保持八层。报告与检测产物写入：
+
+~~~text
+build/eight-layer-report/eight-layer-report.json
+build/eight-layer-report/eight-layer-report.md
+build/eight-layer-report/eight-layer-detection-projected.json
+build/eight-layer-report/eight-layer-detection-same-layer.json
+~~~
+
+`--export-project` 的目标目录必须尚不存在，导出索引会重命名为与目录同名。八层板是可重复生成的检测夹具：不注入盲孔/埋孔跨度，叠层参数用于二维图层与间距验证，不代表认证级叠层、爬电距离或安规签核结论。
+
 ### Web 只读检测
 
 Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `context` 与
@@ -979,12 +1021,13 @@ Web 控制台的“仅检测（只读）”入口和 `/studio` 都只执行 `con
 ctest --test-dir build --output-on-failure
 ```
 
-当前工作副本完整 `ctest` 为 55 项。
+当前工作副本完整 `ctest` 为 56 项。
 
 当前测试覆盖策略门禁、强电/弱电网络分类与铜边几何、网络影响分类、文件工程快照与恢复、自适应熔断、事务回滚与 DRC 缩减识别、Web 中文映射、模型配置、检测合并、元件元数据、规则与器件语义、决策校验、Agent 上下文/计划/复盘/多模态视觉，以及变异、修复和回滚评测契约：
 
 - `safety_clearance`：验证强/弱电网匹配、`5V`/`25V` 边界、2.54mm 阈值、直线/铜弧/过孔/旋转与圆角矩形焊盘/椭圆焊盘/正多边形焊盘及缺失边数回退/实心与网格覆铜/`pcb_PrimitiveFill`/孔洞距离、隔离器件排除、配置校验与未知键拒绝、生效配置回显、`projected/same-layer` 图层比较，以及按网络对聚合、Top-N 截断和告警排序；
 - `safety_reference_contract`：验证自动基准板的网络、几何数量、模式预期和报告判定逻辑；
+- `eight_layer_contract`：验证 4→8 层 `.epcb2` 补丁、无末尾换行兼容、幂等性、8+4 测试几何、两种模式判定、导出和保存后叠层检查；
 - `main_pipeline_contract`：验证主流程复用多 PCB 检测、项目位号汇总和统一可配置子进程超时；
 - `safe_run_rollback`：验证动作失败、DRC 回归、SIGTERM 中断和后续外部修改冲突时都能安全终止或拒绝覆盖；
 - `snapshot_fingerprint_contract`：验证目录工程与 `.epro2` 的稳定工程指纹及`restore --expect-fingerprint` 冲突保护；
