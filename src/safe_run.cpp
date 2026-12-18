@@ -53,6 +53,7 @@ struct Arguments {
     std::string project_path;
     std::string snapshot_root;
     std::string rescue;
+    std::string recover_transaction;
     bool apply = false;
     bool keep_server = false;
 };
@@ -72,7 +73,8 @@ void usage() {
         << "           --project-id ID --schematic NAME --page NAME \\\n"
         << "           --project-path DIR --snapshot-root DIR \\\n"
         << "           --rescue DIR [--apply] [--keep-server] "
-        << "[--cli PATH]\n";
+        << "[--cli PATH]\n"
+          << "  safe-run --recover-transaction TRANSACTION_JSON\n";
 }
 
 bool read_argument(int argc, char** argv, int& index,
@@ -686,6 +688,22 @@ json tripped_action_signatures(const Arguments& args) {
     return tripped;
 }
 
+void close_eda_for_recovery(const Arguments& args) {
+    if (!args.session.empty()) {
+        run_command(
+            fs::path(args.cli),
+            {"session", "close", "--session", args.session,
+             "--destroy"},
+            true, false);
+    }
+    if (!args.keep_server) {
+        run_command(fs::path(args.cli), {"stop"}, true, false);
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+    } else {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
 int recover(const Arguments& args, const json& failure) {
     std::cerr << "Verification failed; starting recovery\n";
     record_action_outcome(args, false);
@@ -693,16 +711,7 @@ int recover(const Arguments& args, const json& failure) {
         std::cerr << failure.dump(2) << '\n';
     }
 
-    run_command(fs::path(args.cli),
-                {"session", "close", "--session", args.session,
-                 "--destroy"},
-                true, false);
-    if (!args.keep_server) {
-        run_command(fs::path(args.cli), {"stop"}, true, false);
-        std::this_thread::sleep_for(std::chrono::seconds(5));
-    } else {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
+    close_eda_for_recovery(args);
 
     const ProcessResult rollback_baseline =
         run_tool("snapshot",
@@ -740,6 +749,7 @@ int recover(const Arguments& args, const json& failure) {
         };
     }
     transaction["status"] = "rolling_back";
+    transaction["lastFailure"] = failure;
     transaction["rollbackFingerprint"] = rollback_fingerprint;
     transaction["rollbackStartedAtUnix"] = unix_now();
     std::string transaction_error;
@@ -846,6 +856,252 @@ int recover(const Arguments& args, const json& failure) {
     return 1;
 }
 
+int recover_persisted_transaction(const std::string& journal_argument) {
+    const fs::path journal_path = fs::absolute(journal_argument);
+    json transaction = read_json_object(journal_path);
+    if (transaction.empty()) {
+        return fail(
+            "Transaction journal is missing or invalid: " +
+            journal_path.string());
+    }
+    if (transaction.value("format", std::string{}) !=
+        "EDA_AI_Fixer safe-run transaction v1") {
+        return fail("Unsupported transaction journal format");
+    }
+
+    Arguments args;
+    args.project_path =
+        transaction.value("projectPath", std::string{});
+    args.snapshot_root =
+        transaction.value("snapshotRoot", std::string{});
+    args.rescue = transaction.value("rescue", std::string{});
+    args.plan = transaction.value("plan", std::string{});
+    args.session = transaction.value("session", std::string{});
+    args.cli = transaction.value(
+        "cli", eda_fixer::default_eda_cli());
+    args.keep_server =
+        transaction.value("keepServer", false);
+    if (args.project_path.empty() || args.snapshot_root.empty() ||
+        args.rescue.empty() || args.plan.empty()) {
+        return fail(
+            "Transaction journal is missing required paths");
+    }
+
+    std::error_code path_error;
+    const fs::path expected_journal = fs::weakly_canonical(
+        transaction_state_path(args), path_error);
+    if (path_error) {
+        return fail("Cannot resolve transaction journal path");
+    }
+    const fs::path actual_journal = fs::weakly_canonical(
+        journal_path, path_error);
+    if (path_error || expected_journal != actual_journal) {
+        return fail(
+            "Transaction journal path does not match its plan directory");
+    }
+
+    std::optional<eda_fixer::ProjectLock> project_lock;
+    if (!eda_fixer::project_lock_held_by_ancestor()) {
+        project_lock.emplace(
+            args.project_path,
+            eda_fixer::default_project_lock_root(),
+            "exclusive",
+            "safe_run:recover",
+            0.0);
+        try {
+            project_lock->acquire();
+        } catch (const std::exception& error) {
+            return fail(error.what());
+        }
+        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+    }
+
+    transaction = read_json_object(journal_path);
+    const std::string status =
+        transaction.value("status", std::string{});
+    const std::string artifact = journal_path.filename().string();
+
+    if (status == "verified" || status == "rolled_back" ||
+        status == "aborted") {
+        std::cout << json({
+                         {"ok", true},
+                         {"status", "already_terminal"},
+                         {"transactionStatus", status},
+                         {"transactionArtifact", artifact},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+    if (status == "conflict" ||
+        status == "rollback_failed" ||
+        status == "rollback_unverified") {
+        std::cout << json({
+                         {"ok", false},
+                         {"status", "manual_review_required"},
+                         {"transactionStatus", status},
+                         {"transactionArtifact", artifact},
+                     }).dump(2)
+                  << '\n';
+        return 1;
+    }
+    if (status != "applying" && status != "verifying" &&
+        status != "rolling_back") {
+        return fail("Unsupported transaction status: " + status);
+    }
+
+    close_eda_for_recovery(args);
+    const ProcessResult current =
+        run_tool("snapshot",
+                 {"compare", "--project", args.project_path,
+                  "--root", args.snapshot_root},
+                 false);
+    const std::string observed =
+        current.exit_code == 0 && current.value.is_object()
+            ? current.value.value(
+                  "projectFingerprint", std::string{})
+            : std::string{};
+    const std::string pre_apply =
+        transaction.value(
+            "preApplyFingerprint", std::string{});
+    const std::string rollback_fingerprint =
+        transaction.value(
+            "rollbackFingerprint", std::string{});
+
+    if (observed.empty()) {
+        transaction["status"] = "conflict";
+        transaction["observedFingerprint"] = std::string{};
+        transaction["conflictReason"] =
+            "cannot determine current project fingerprint";
+        transaction["finishedAtUnix"] = unix_now();
+        std::string persist_error;
+        persist_transaction(args, transaction, persist_error);
+
+        std::cout << json({
+                         {"ok", false},
+                         {"status", "conflict"},
+                         {"transactionStatus", "conflict"},
+                         {"reason", transaction["conflictReason"]},
+                         {"transactionArtifact", artifact},
+                     }).dump(2)
+                  << '\n';
+        return 1;
+    }
+
+    if (status == "rolling_back" &&
+        !pre_apply.empty() && observed == pre_apply) {
+        transaction["status"] = "rolled_back";
+        transaction["recoveryVerified"] = true;
+        transaction["recoveredAtUnix"] = unix_now();
+        transaction["finishedAtUnix"] = unix_now();
+        transaction["postRollbackFingerprint"] = observed;
+        transaction["recoverySource"] =
+            "cold_start_already_restored";
+        std::string persist_error;
+        if (!persist_transaction(
+                args, transaction, persist_error)) {
+            return fail(
+                "Recovery verified but transaction journal "
+                "could not be updated: " + persist_error);
+        }
+        json run_state = read_json_object(run_state_path(args));
+        run_state["status"] = "rolled_back";
+        run_state["recoveryVerified"] = true;
+        run_state["rollbackArtifact"] = "rollback.json";
+        write_json_object(run_state_path(args), run_state);
+
+        std::cout << json({
+                         {"ok", true},
+                         {"status", "rolled_back"},
+                         {"recoveryVerified", true},
+                         {"recoverySource",
+                          "cold_start_already_restored"},
+                         {"transactionArtifact", artifact},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
+    if ((status == "applying" || status == "verifying") &&
+        !pre_apply.empty() && observed == pre_apply) {
+        transaction["status"] = "aborted";
+        transaction["recoveryVerified"] = true;
+        transaction["finishedAtUnix"] = unix_now();
+        transaction["observedFingerprint"] = observed;
+        transaction["abortReason"] =
+            "project still matches pre-apply fingerprint";
+        std::string persist_error;
+        if (!persist_transaction(
+                args, transaction, persist_error)) {
+            return fail(
+                "Recovery verified but transaction journal "
+                "could not be updated: " + persist_error);
+        }
+        json run_state = read_json_object(run_state_path(args));
+        run_state["status"] = "aborted";
+        run_state["recoveryVerified"] = true;
+        write_json_object(run_state_path(args), run_state);
+
+        std::cout << json({
+                         {"ok", true},
+                         {"status", "aborted"},
+                         {"recoveryVerified", true},
+                         {"reason", transaction["abortReason"]},
+                         {"transactionArtifact", artifact},
+                     }).dump(2)
+                  << '\n';
+        return 0;
+    }
+
+    if (status == "rolling_back" &&
+        !rollback_fingerprint.empty() &&
+        observed == rollback_fingerprint) {
+        json failure = transaction.value(
+            "lastFailure", json::object());
+        if (!failure.is_object() || failure.empty()) {
+            failure = {
+                {"stage", "cold_recovery"},
+                {"reason", "resuming persisted rollback"},
+            };
+        }
+        recover(args, failure);
+        const json final_transaction =
+            read_json_object(journal_path);
+        return final_transaction.value(
+                   "status", std::string{}) == "rolled_back"
+                   ? 0
+                   : 1;
+    }
+
+    transaction["status"] = "conflict";
+    transaction["observedFingerprint"] = observed;
+    transaction["expectedRollbackFingerprint"] =
+        rollback_fingerprint;
+    transaction["conflictReason"] =
+        "project fingerprint does not match a safe recovery state";
+    transaction["finishedAtUnix"] = unix_now();
+    std::string persist_error;
+    persist_transaction(args, transaction, persist_error);
+
+    json run_state = read_json_object(run_state_path(args));
+    run_state["status"] = "recovery_conflict";
+    run_state["transactionArtifact"] = artifact;
+    run_state["observedFingerprint"] = observed;
+    write_json_object(run_state_path(args), run_state);
+
+    std::cout << json({
+                     {"ok", false},
+                     {"status", "conflict"},
+                     {"transactionStatus", "conflict"},
+                     {"reason", transaction["conflictReason"]},
+                     {"observedFingerprint", observed},
+                     {"expectedRollbackFingerprint",
+                      rollback_fingerprint},
+                     {"transactionArtifact", artifact},
+                 }).dump(2)
+              << '\n';
+    return 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -886,6 +1142,9 @@ int main(int argc, char** argv) {
             parsed = read_argument(argc, argv, i, args.snapshot_root);
         } else if (option == "--rescue") {
             parsed = read_argument(argc, argv, i, args.rescue);
+        } else if (option == "--recover-transaction") {
+            parsed = read_argument(
+                argc, argv, i, args.recover_transaction);
         } else {
             return fail("Unknown option: " + option);
         }
@@ -897,6 +1156,11 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_interruption);
     std::signal(SIGTERM, handle_interruption);
     std::signal(SIGPIPE, SIG_IGN);
+
+    if (!args.recover_transaction.empty()) {
+        return recover_persisted_transaction(
+            args.recover_transaction);
+    }
 
     if (args.session.empty() || args.project_id.empty() ||
         args.schematic.empty() || args.page.empty() ||
@@ -1048,6 +1312,9 @@ int main(int argc, char** argv) {
         {"snapshotRoot", fs::absolute(args.snapshot_root).string()},
         {"rescue", fs::absolute(args.rescue).string()},
         {"plan", fs::absolute(args.plan).string()},
+        {"session", args.session},
+        {"cli", args.cli},
+        {"keepServer", args.keep_server},
         {"preApplyFingerprint", baseline_fingerprint},
         {"snapshotFingerprint",
          baseline.value.value("snapshotFingerprint", std::string{})},

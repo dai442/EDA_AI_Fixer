@@ -483,3 +483,10 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_snapshot_fingerprint_contract.py
           $<TARGET_FILE:snapshot>
 )
+
+add_test(
+  NAME safe_run_recovery
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_safe_run_recovery.py
+          $<TARGET_FILE:safe_run>
+)
