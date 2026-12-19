@@ -136,6 +136,36 @@
       box-shadow: 0 0 0 3px rgba(63, 224, 197, 0.12);
       transform: translateY(-1px);
     }
+    .file-drop-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 125;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: rgba(2, 7, 14, 0.78);
+      backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+    .file-drop-card {
+      border: 2px dashed var(--accent);
+      border-radius: 18px;
+      padding: 26px 34px;
+      background: rgba(13, 27, 46, 0.95);
+      text-align: center;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.38);
+    }
+    .file-drop-card strong {
+      display: block;
+      color: var(--text);
+      font-size: 22px;
+    }
+    .file-drop-card span {
+      display: block;
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
     .drop-icon {
       width: 54px;
       height: 54px;
@@ -475,6 +505,244 @@
       min-height: 240px;
     }
     .inline-evidence img { max-height: 360px; }
+    .studio-ai-panel {
+      margin-top: 0;
+      padding: 20px;
+      border: 1px solid rgba(98, 168, 255, 0.34);
+      border-radius: 14px;
+      background:
+        linear-gradient(135deg, rgba(98, 168, 255, 0.09), rgba(63, 224, 197, 0.035)),
+        rgba(7, 17, 31, 0.72);
+    }
+    .studio-ai-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .studio-ai-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .studio-ai-title h3 { margin: 0; font-size: 15px; }
+    .studio-ai-badge {
+      border: 1px solid rgba(98, 168, 255, 0.45);
+      border-radius: 999px;
+      padding: 3px 8px;
+      color: var(--accent-2);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .studio-ai-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .studio-ai-select {
+      min-width: 150px;
+      max-width: 230px;
+      background: #091524;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    .studio-ai-select:focus {
+      outline: none;
+      border-color: var(--accent-2);
+    }
+    .studio-ai-button {
+      border: 1px solid rgba(98, 168, 255, 0.52);
+      border-radius: 10px;
+      padding: 8px 12px;
+      color: #dceeff;
+      background: rgba(98, 168, 255, 0.16);
+      font-weight: 800;
+    }
+    .studio-ai-button:disabled,
+    .studio-ai-select:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .studio-ai-key-button {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+      color: var(--muted);
+      background: rgba(7, 17, 31, 0.62);
+      font-weight: 700;
+    }
+    .studio-ai-key-button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .studio-ai-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 130;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: rgba(2, 7, 14, 0.72);
+      backdrop-filter: blur(8px);
+    }
+    .studio-ai-modal-card {
+      width: min(480px, 100%);
+      display: grid;
+      gap: 14px;
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--panel);
+      color: var(--text);
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.42);
+    }
+    .studio-ai-modal-card h3 { margin: 0; font-size: 18px; }
+    .studio-ai-modal-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+    .studio-ai-modal-field { display: grid; gap: 7px; }
+    .studio-ai-modal-field label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .studio-ai-modal-field input {
+      width: 100%;
+      padding: 11px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #091524;
+      color: var(--text);
+      outline: none;
+    }
+    .studio-ai-modal-field input:focus {
+      border-color: var(--accent-2);
+      box-shadow: 0 0 0 3px rgba(98, 168, 255, 0.12);
+    }
+    .studio-ai-modal-error {
+      min-height: 18px;
+      color: var(--danger);
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+    .studio-ai-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .studio-ai-modal-actions button {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 9px 13px;
+      background: transparent;
+      color: var(--text);
+      font-weight: 800;
+    }
+    .studio-ai-modal-actions .studio-ai-modal-clear {
+      margin-right: auto;
+      border-color: rgba(255, 59, 92, 0.4);
+      color: #ffd1da;
+      background: rgba(255, 59, 92, 0.08);
+    }
+    .studio-ai-modal-actions .studio-ai-modal-save {
+      border-color: var(--accent);
+      color: #04111d;
+      background: var(--accent);
+    }
+    .studio-ai-modal-actions button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .studio-ai-status {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+    .studio-ai-output {
+      display: grid;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .studio-ai-summary,
+    .studio-ai-section,
+    .studio-ai-candidate {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(7, 17, 31, 0.56);
+      padding: 10px 11px;
+    }
+    .studio-ai-summary { line-height: 1.68; }
+    .studio-ai-section h4 {
+      margin: 0 0 7px;
+      font-size: 13px;
+    }
+    .studio-ai-section ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+    .studio-ai-candidate.recommended {
+      border-color: rgba(63, 224, 197, 0.55);
+      background: rgba(63, 224, 197, 0.07);
+    }
+    .studio-ai-section .studio-ai-candidate { margin-top: 8px; }
+    .studio-ai-candidates {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .studio-ai-candidates h4 {
+      grid-column: 1 / -1;
+      margin-bottom: 0;
+    }
+    .studio-ai-candidates .studio-ai-candidate { margin-top: 0; }
+    .studio-ai-candidate-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .studio-ai-candidate p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.68;
+    }
+    .studio-ai-ranking {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .studio-ai-rank {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 3px 8px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .studio-ai-note {
+      margin: 0;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.65;
+    }
     .evidence-inline-note {
       margin: 8px 0 0;
       color: var(--muted);
@@ -1556,6 +1824,120 @@
       border-color: #d4cbbb;
       border-radius: 3px;
     }
+    .demo-mode .studio-ai-panel {
+      border-color: #c9c0ae;
+      border-radius: 4px;
+      background: #f7f2e8;
+    }
+    .demo-mode .studio-ai-title h3,
+    .demo-mode .studio-ai-section h4,
+    .demo-mode .studio-ai-summary,
+    .demo-mode .studio-ai-candidate-head {
+      color: #17263a;
+    }
+    .demo-mode .studio-ai-title h3 {
+      font-family: Georgia, "Noto Serif SC", "Songti SC", serif;
+      font-weight: 600;
+    }
+    .demo-mode .studio-ai-badge {
+      color: #276b58;
+      border-color: #a9c4b8;
+      background: rgba(39, 107, 88, 0.08);
+    }
+    .demo-mode .studio-ai-select {
+      background: #fffdf8;
+      color: #263b51;
+      border-color: #c9c0ae;
+    }
+    .demo-mode .studio-ai-button {
+      background: #276b58;
+      color: #fff;
+      border-color: #276b58;
+    }
+    .demo-mode .studio-ai-status,
+    .demo-mode .studio-ai-section ul,
+    .demo-mode .studio-ai-candidate p,
+    .demo-mode .studio-ai-note,
+    .demo-mode .studio-ai-rank {
+      color: #68798b;
+    }
+    .demo-mode .studio-ai-summary,
+    .demo-mode .studio-ai-section,
+    .demo-mode .studio-ai-candidate {
+      background: #fffdf8;
+      border-color: #d5ccbb;
+      color: #263b51;
+    }
+    .demo-mode .studio-ai-candidate.recommended {
+      border-color: #a9c4b8;
+      background: #f1f7f2;
+    }
+    .demo-mode .studio-ai-rank { border-color: #d5ccbb; }
+
+    .demo-mode .studio-ai-key-button {
+      background: #fffdf8;
+      border-color: #c9c0ae;
+      color: #52657a;
+    }
+    .demo-mode .studio-ai-modal {
+      background: rgba(22, 34, 48, 0.46);
+      backdrop-filter: blur(6px);
+    }
+    .demo-mode .studio-ai-modal-card {
+      background: #fbf8f1;
+      border-color: #c9c0ae;
+      border-radius: 4px;
+      box-shadow: 0 18px 48px rgba(27, 43, 63, 0.18);
+      color: #17263a;
+    }
+    .demo-mode .studio-ai-modal-card h3 {
+      color: #17263a;
+      font-family: Georgia, "Noto Serif SC", "Songti SC", serif;
+      font-weight: 600;
+    }
+    .demo-mode .studio-ai-modal-card p,
+    .demo-mode .studio-ai-modal-field label {
+      color: #68798b;
+    }
+    .demo-mode .studio-ai-modal-field input {
+      background: #fffdf8;
+      border-color: #c9c0ae;
+      color: #263b51;
+    }
+    .demo-mode .studio-ai-modal-actions button {
+      background: #fffdf8;
+      border-color: #c9c0ae;
+      color: #263b51;
+    }
+    .demo-mode .studio-ai-modal-actions .studio-ai-modal-save {
+      background: #276b58;
+      border-color: #276b58;
+      color: #fff;
+    }
+    .demo-mode .studio-ai-modal-actions .studio-ai-modal-clear {
+      background: #f8eef0;
+      border-color: #bf96a0;
+      color: #7c2e40;
+    }
+    .demo-mode .studio-ai-modal-error { color: #8c3147; }
+
+    .demo-mode .file-drop-overlay {
+      background: rgba(247, 242, 232, 0.82);
+      backdrop-filter: blur(5px);
+    }
+    .demo-mode .file-drop-card {
+      background: #fbf8f1;
+      border-color: #276b58;
+      border-radius: 4px;
+      box-shadow: 0 18px 48px rgba(27, 43, 63, 0.2);
+    }
+    .demo-mode .file-drop-card strong {
+      color: #17263a;
+      font-family: Georgia, "Noto Serif SC", "Songti SC", serif;
+      font-weight: 600;
+    }
+    .demo-mode .file-drop-card span { color: #68798b; }
+
     .demo-mode .instance-button {
       background: #f8f4eb;
       border-color: #d3cab8;
@@ -1725,6 +2107,931 @@
       document.documentElement.classList.add("demo-mode");
     }
   </script>
+<style id="studio-blue-white-theme">
+  :root,
+  html.demo-mode {
+    --bg: #f1f6fd;
+    --panel: #ffffff;
+    --panel-2: #f7fbff;
+    --line: #cbdced;
+    --text: #17324f;
+    --muted: #5f7892;
+    --accent: #1f63d6;
+    --accent-2: #4f8ff7;
+    --blue: #1f63d6;
+    --danger: #d97706;
+    --danger-bg: #fff3e2;
+    --warn: #bd7410;
+    --ok: #0e777f;
+  }
+
+  html,
+  body,
+  html.demo-mode,
+  .demo-mode body {
+    background:
+      radial-gradient(circle at 10% 0%, rgba(37, 99, 235, 0.1), transparent 32rem),
+      radial-gradient(circle at 92% 8%, rgba(96, 165, 250, 0.14), transparent 30rem),
+      linear-gradient(180deg, #fafdff 0%, #edf4fc 100%);
+    color: var(--text);
+  }
+
+  a { color: var(--accent); }
+
+  .demo-backdrop {
+    background:
+      radial-gradient(circle at 88% 10%, rgba(59, 130, 246, 0.11), transparent 32rem),
+      radial-gradient(circle at 8% 0%, rgba(96, 165, 250, 0.1), transparent 30rem),
+      linear-gradient(180deg, #fbfdff 0%, #edf4fc 100%);
+  }
+
+  .demo-backdrop::before {
+    background-image:
+      linear-gradient(rgba(37, 99, 235, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(37, 99, 235, 0.05) 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+
+  .topbar,
+  .demo-mode .topbar {
+    background: rgba(255, 255, 255, 0.93);
+    border-bottom: 1px solid #d3e2f1;
+    box-shadow: 0 4px 18px rgba(22, 74, 142, 0.06);
+  }
+
+  .brand,
+  .demo-mode .brand {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 760;
+  }
+
+  .brand-mark,
+  .demo-mode .brand-mark {
+    background: linear-gradient(145deg, #2563eb, #60a5fa);
+    border: 1px solid #2563eb;
+    color: #fff;
+    border-radius: 10px;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.24);
+    font-family: "Segoe UI", sans-serif;
+  }
+
+  .top-meta,
+  .demo-mode .top-meta,
+  .demo-top-clock {
+    color: #59758f;
+  }
+
+  .demo-hud-chip,
+  .pill,
+  .demo-mode .pill {
+    background: #f5f9ff;
+    border: 1px solid #c9ddef;
+    color: #4d6b88;
+    border-radius: 999px;
+  }
+
+  .pill.ok,
+  .demo-mode .pill.ok {
+    color: #1b5db8;
+    border-color: #a6c8ea;
+    background: #edf6ff;
+  }
+
+  .demo-hud-chip .dot,
+  .demo-live-eyebrow .dot {
+    background: #2563eb;
+    box-shadow: none;
+  }
+
+  .demo-pill {
+    color: #1d5fc4 !important;
+    border-color: #a9c7eb !important;
+    background: #eef6ff !important;
+    border-radius: 999px !important;
+  }
+
+  .demo-fullscreen {
+    border: 1px solid #bdd4eb;
+    border-radius: 999px;
+    background: #fff;
+    color: #1d5fc4;
+  }
+
+  .demo-fullscreen:hover {
+    background: #2563eb;
+    color: #fff;
+  }
+
+  .eyebrow { color: var(--accent); }
+  h1 { color: #143a66; }
+  .hero p { color: #5b748d; }
+
+  .ai-boundary,
+  .demo-mode .ai-boundary {
+    border-color: #bcd7f3;
+    background: #edf6ff;
+    color: #1b5fc0;
+    border-radius: 12px;
+    font-family: "Segoe UI", sans-serif;
+  }
+
+  .academic-cover {
+    background: #fff;
+    border: 1px solid #c8dcf0;
+    border-radius: 16px;
+    box-shadow: 0 14px 36px rgba(22, 74, 142, 0.08);
+  }
+
+  .academic-cover .kicker {
+    color: #2563eb;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+
+  .academic-cover h1 {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 760;
+  }
+
+  .academic-cover .subtitle { color: #2e5275; }
+  .academic-cover .abstract { color: #607a92; }
+
+  .academic-tag {
+    background: #eef6ff;
+    border-color: #bcd5ee;
+    color: #1b5fc0;
+    border-radius: 999px;
+  }
+
+  .academic-tag.warn {
+    background: #fff4e4;
+    border-color: #e5aa56;
+    color: #a65a08;
+  }
+
+  .academic-cover-figure {
+    background: #f7fbff;
+    border-color: #c9ddef;
+    border-radius: 12px;
+  }
+
+  .academic-cover-figure img {
+    border-color: #d1e2f2;
+    border-radius: 8px;
+  }
+
+  .academic-cover-figure figcaption {
+    color: #607990;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+
+  .demo-command-deck {
+    background: #fff;
+    border: 1px solid #c8dcf0;
+    border-top: 3px solid #2563eb;
+    border-radius: 16px;
+    box-shadow: 0 14px 36px rgba(22, 74, 142, 0.07);
+  }
+
+  .demo-gauge-ring {
+    background: conic-gradient(
+      #2563eb var(--demo-progress, 0%),
+      #dfeaf7 0
+    );
+  }
+
+  .demo-gauge-ring::after {
+    background: #fff;
+    border-color: #c7daed;
+    box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.03);
+  }
+
+  .demo-gauge-value {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    font-weight: 800;
+  }
+
+  .demo-gauge-label,
+  .demo-live-meta,
+  .demo-chain-label {
+    color: #617b94;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+
+  .demo-live-eyebrow {
+    color: #2563eb;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+
+  .demo-live h2 {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 760;
+  }
+
+  .demo-live p { color: #58728b; }
+
+  .demo-live-phase {
+    color: #1d5fc4;
+    border-color: #a8c6e9;
+    background: #eef6ff;
+    border-radius: 999px;
+  }
+
+  .demo-boundary-card {
+    background: #f6faff;
+    border-color: #cbdcf0;
+    border-radius: 12px;
+  }
+
+  .demo-boundary-card .label { color: #2563eb; }
+  .demo-boundary-card h3 {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    font-weight: 700;
+  }
+  .demo-boundary-card ul { color: #4e6a85; }
+  .demo-boundary-card li::before { color: #0e777f; }
+  .demo-boundary-card li.warn::before { color: #d97706; }
+
+  .demo-chain { border-top-color: #d1e1f1; }
+
+  .demo-chain-node {
+    background: #f7fbff;
+    border-color: #cbdcef;
+    border-left-color: #94b4d5;
+    border-radius: 8px;
+  }
+
+  .demo-chain-node .num { color: #718ba4; }
+  .demo-chain-node strong {
+    color: #284a68;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    font-weight: 650;
+  }
+  .demo-chain-node em { color: #738ba2; }
+  .demo-chain-node.is-active {
+    background: #eef6ff;
+    border-color: #9dc3ed;
+    border-left-color: #2563eb;
+  }
+  .demo-chain-node.is-active .num { color: #2563eb; }
+
+  .panel,
+  .demo-mode .panel {
+    background: #fff;
+    border-color: #cbdced;
+    border-radius: 16px;
+    color: #17324f;
+    box-shadow: 0 12px 32px rgba(22, 74, 142, 0.07);
+  }
+
+  .import-panel,
+  .demo-mode .import-panel {
+    background: #fff;
+    border-color: #c8dcf0;
+    border-radius: 16px;
+  }
+
+  .demo-mode .import-panel::before { color: #69849d; }
+  .import-panel.dragging,
+  .demo-mode .import-panel.dragging {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+
+  .drop-icon,
+  .demo-mode .drop-icon {
+    background: #edf5ff;
+    border-color: #b8d3ef;
+    color: #1f63d6;
+    border-radius: 12px;
+  }
+
+  .import-panel h2,
+  .demo-mode .import-panel h2 { color: #143a66; }
+  .import-panel p,
+  .demo-mode .import-panel p { color: #607a93; }
+  .field label,
+  .demo-mode .field label { color: #5b7690; }
+
+  .field input,
+  .demo-mode .field input {
+    background: #f8fbff;
+    border-color: #c7dcee;
+    border-radius: 10px;
+    color: #17324f;
+  }
+
+  .field input:focus,
+  .demo-mode .field input:focus {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+  }
+
+  .primary,
+  .demo-mode .primary {
+    border-radius: 10px;
+    background: linear-gradient(135deg, #1f5fd0, #4b8df8);
+    color: #fff;
+    box-shadow: 0 8px 22px rgba(37, 99, 235, 0.22);
+  }
+
+  .primary:hover:not(:disabled),
+  .demo-mode .primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #174eae, #3479e9);
+  }
+
+  .readonly-note,
+  .demo-mode .readonly-note { color: #1c6cc3; }
+
+  .progress,
+  .demo-mode .progress {
+    background: #fff;
+    border-color: #c8dcf0;
+    border-top: 3px solid #2563eb;
+    border-radius: 16px;
+  }
+
+  .demo-mode .progress::before { color: #66829b; }
+  .progress-title,
+  .demo-mode .progress-title { color: #143a66; }
+  #progressStep,
+  .demo-mode #progressStep { color: #5d7892; }
+
+  .scanbar,
+  .demo-mode .scanbar {
+    background: #dcebf9;
+    border-radius: 999px;
+  }
+
+  .progress-fill,
+  .demo-mode .progress-fill {
+    background: linear-gradient(90deg, #2563eb, #60a5fa);
+    border-radius: 999px;
+  }
+
+  .progress-cancel,
+  .demo-mode .progress-cancel {
+    border-color: #e4aa5a;
+    background: #fff4e4;
+    color: #a65a08;
+    border-radius: 999px;
+  }
+
+  .progress-cancel:hover:not(:disabled),
+  .demo-mode .progress-cancel:hover:not(:disabled) {
+    background: #ffe9cc;
+  }
+
+  .error-box,
+  .demo-mode .error-box {
+    border: 1px solid #e2a554;
+    background: #fff4e4;
+    color: #8f4d08;
+    border-radius: 12px;
+    box-shadow: none;
+  }
+
+  .danger-banner,
+  .demo-mode .danger-banner {
+    border: 1px solid #e3a552;
+    border-left: 5px solid #d97706;
+    border-radius: 16px;
+    background:
+      linear-gradient(110deg, #fff2df 0%, #fffaf3 62%, #ffffff 100%);
+    box-shadow: 0 14px 36px rgba(217, 119, 6, 0.1);
+  }
+
+  .danger-kicker,
+  .demo-mode .danger-kicker {
+    color: #b65d08;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    letter-spacing: 0.12em;
+  }
+
+  .danger-banner h2,
+  .demo-mode .danger-banner h2 {
+    color: #6d3907;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 800;
+  }
+
+  .danger-banner p,
+  .demo-mode .danger-banner p { color: #805321; }
+
+  .danger-stamp,
+  .demo-mode .danger-stamp {
+    border: 2px solid #d97706;
+    border-radius: 10px;
+    background: #fff3e2;
+    color: #ad5a05;
+    transform: none;
+    animation: none;
+    box-shadow: none;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    letter-spacing: 0.08em;
+  }
+
+  .safe-banner,
+  .demo-mode .safe-banner {
+    border-color: #a8c9ee;
+    border-left: 5px solid #2563eb;
+    background: linear-gradient(110deg, #eaf4ff 0%, #f9fcff 65%, #ffffff 100%);
+    box-shadow: 0 14px 36px rgba(37, 99, 235, 0.08);
+  }
+
+  .safe-banner .danger-kicker,
+  .demo-mode .safe-banner .danger-kicker { color: #1d5fc4; }
+  .safe-banner p,
+  .demo-mode .safe-banner p { color: #345b84; }
+  .safe-banner .danger-stamp,
+  .demo-mode .safe-banner .danger-stamp {
+    border-color: #3b82f6;
+    background: #eef6ff;
+    color: #1d5fc4;
+    animation: none;
+  }
+
+  .stats { gap: 12px; }
+
+  .stat,
+  .demo-mode .stat {
+    background: #fff;
+    border: 1px solid #d1e0ef;
+    border-top: 3px solid #3b82f6;
+    border-radius: 12px;
+    box-shadow: 0 8px 22px rgba(22, 74, 142, 0.05);
+  }
+
+  .stat:nth-child(1),
+  .demo-mode .stat:nth-child(1) { border-top-color: #2563eb; }
+  .stat:nth-child(2),
+  .demo-mode .stat:nth-child(2) { border-top-color: #3b82f6; }
+  .stat:nth-child(3),
+  .demo-mode .stat:nth-child(3) { border-top-color: #60a5fa; }
+  .stat:nth-child(4),
+  .demo-mode .stat:nth-child(4) { border-top-color: #0e777f; }
+  .stat:nth-child(5),
+  .demo-mode .stat:nth-child(5) { border-top-color: #1f63d6; }
+  .stat:nth-child(6),
+  .demo-mode .stat:nth-child(6) { border-top-color: #4f8ff7; }
+
+  .stat.danger,
+  .demo-mode .stat.danger { border-top-color: #d97706; }
+
+  .stat span,
+  .demo-mode .stat span { color: #68829a; }
+  .stat strong,
+  .demo-mode .stat strong { color: #17324f; }
+  .stat.danger strong,
+  .demo-mode .stat.danger strong { color: #b85d06; }
+  .stat.ok strong,
+  .demo-mode .stat.ok strong { color: #1d5fc4; }
+
+  .section-card,
+  .demo-mode .section-card {
+    background: #fff;
+    border-color: #cbdced;
+    border-radius: 14px;
+  }
+
+  .section-title h3,
+  .demo-mode .section-title h3 {
+    color: #17324f;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 750;
+  }
+
+  .metric,
+  .demo-mode .metric {
+    background: #f5f9ff;
+    border-color: #d1e1f2;
+    border-radius: 10px;
+  }
+
+  .metric span,
+  .demo-mode .metric span { color: #69829a; }
+  .metric strong,
+  .demo-mode .metric strong { color: #17324f; }
+
+  .evidence-section,
+  .demo-mode .evidence-section {
+    background: #fff;
+    border-color: #cbdced;
+    border-radius: 14px;
+  }
+
+  .evidence-summary,
+  .demo-mode .evidence-summary { color: #607a92; }
+
+  .evidence-empty,
+  .demo-mode .evidence-empty {
+    background: #f6faff;
+    border-color: #c8dcef;
+    border-radius: 10px;
+    color: #5b7690;
+  }
+
+  .evidence-card,
+  .demo-mode .evidence-card {
+    background: #f7fbff;
+    border-color: #cbdcef;
+    border-radius: 12px;
+  }
+
+  .evidence-image-button,
+  .demo-mode .evidence-image-button {
+    background: #eef4fb;
+    border: 1px solid #c8dbed;
+    border-radius: 10px;
+  }
+
+  .board-tab,
+  .demo-mode .board-tab {
+    background: #f5f9ff;
+    border-color: #c7dbef;
+    color: #4c6a88;
+    border-radius: 999px;
+  }
+
+  .board-tab.active,
+  .demo-mode .board-tab.active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+  }
+
+  .issue-card,
+  .demo-mode .issue-card {
+    background: #fff;
+    border: 1px solid #cfdfef;
+    border-radius: 12px;
+    color: #17324f;
+  }
+
+  .issue-card:hover,
+  .demo-mode .issue-card:hover {
+    border-color: #86b3ee;
+    box-shadow: 0 8px 22px rgba(37, 99, 235, 0.07);
+    transform: none;
+  }
+
+  .issue-card.active,
+  .demo-mode .issue-card.active {
+    border-color: #2563eb;
+    border-left: 3px solid #2563eb;
+    background: #eef6ff;
+    box-shadow: none;
+  }
+
+  .issue-card.refuse,
+  .demo-mode .issue-card.refuse {
+    border-left: 4px solid #d97706;
+  }
+
+  .issue-card.refuse.active,
+  .demo-mode .issue-card.refuse.active {
+    border-color: #d97706;
+    background: #fff6e9;
+    border-left-color: #d97706;
+  }
+
+  .tag,
+  .demo-mode .tag {
+    border-color: #c7dbee;
+    border-radius: 999px;
+    background: #f4f9ff;
+    color: #56728e;
+  }
+
+  .tag.refuse,
+  .demo-mode .tag.refuse {
+    color: #a95a06;
+    border-color: #e3a753;
+    background: #fff4e4;
+  }
+
+  .tag.confirm,
+  .demo-mode .tag.confirm {
+    color: #a66a0c;
+    border-color: #e6bf7b;
+    background: #fff8e9;
+  }
+
+  .tag.auto,
+  .demo-mode .tag.auto {
+    color: #176e86;
+    border-color: #9cc8d8;
+    background: #eef9fb;
+  }
+
+  .tag.suggest,
+  .demo-mode .tag.suggest {
+    color: #1d5fc4;
+    border-color: #a9c8ec;
+    background: #eef6ff;
+  }
+
+  .detail-panel,
+  .demo-mode .detail-panel {
+    background: #fff;
+    border-color: #cbdced;
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(22, 74, 142, 0.07);
+  }
+
+  .detail-title,
+  .demo-mode .detail-title {
+    color: #17324f;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-weight: 750;
+  }
+
+  .inline-evidence,
+  .demo-mode .inline-evidence {
+    background: #f6faff;
+    border-color: #c9ddee;
+    border-radius: 12px;
+  }
+
+  .evidence-item,
+  .demo-mode .evidence-item {
+    background: #f7fbff;
+    border-color: #d1e2f2;
+    border-radius: 10px;
+  }
+
+  .evidence-item span,
+  .demo-mode .evidence-item span { color: #6b839b; }
+  .evidence-item strong,
+  .demo-mode .evidence-item strong { color: #17324f; }
+
+  .group-count,
+  .demo-mode .group-count {
+    border-color: #cbdeef;
+    background: #f4f9ff;
+    color: #55718e;
+    border-radius: 999px;
+  }
+
+  .scope-chip,
+  .demo-mode .scope-chip {
+    border-color: #c9ddef;
+    background: #f4f9ff;
+    color: #4f6d89;
+    border-radius: 999px;
+  }
+
+  .scope-chip:hover,
+  .demo-mode .scope-chip:hover {
+    border-color: #86b3ee;
+    background: #eaf4ff;
+    color: #1d5fc4;
+  }
+
+  .instance-button,
+  .demo-mode .instance-button {
+    background: #f7fbff;
+    border-color: #cbddef;
+    color: #2c4d6b;
+    border-radius: 9px;
+  }
+
+  .instance-button.active,
+  .demo-mode .instance-button.active {
+    border-color: #2563eb;
+    background: #eef6ff;
+  }
+
+  .pair-item,
+  .demo-mode .pair-item {
+    background: #f7fbff;
+    border-color: #d0e1f1;
+    color: #55708b;
+    border-radius: 10px;
+  }
+
+  details,
+  .demo-mode details { border-top-color: #d3e2f1; }
+
+  summary,
+  .demo-mode summary { color: #1d5fc4; }
+
+  pre,
+  .demo-mode pre {
+    background: #f4f8fd;
+    border-color: #cbddef;
+    color: #274766;
+  }
+
+  .demo-mode ::-webkit-scrollbar-track { background: #e8f0fa; }
+  .demo-mode ::-webkit-scrollbar-thumb { background: #9bb7d5; }
+
+  footer,
+  .demo-mode footer { color: #6f879f; }
+
+  .studio-ai-panel,
+  .demo-mode .studio-ai-panel {
+    background: #fff;
+    border-color: #c6dcf2;
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(22, 74, 142, 0.07);
+  }
+
+  .studio-ai-title h3,
+  .studio-ai-section h4,
+  .studio-ai-summary,
+  .studio-ai-candidate-head,
+  .demo-mode .studio-ai-title h3,
+  .demo-mode .studio-ai-section h4,
+  .demo-mode .studio-ai-summary,
+  .demo-mode .studio-ai-candidate-head {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  }
+
+  .studio-ai-badge,
+  .demo-mode .studio-ai-badge {
+    color: #1d5fc4;
+    border-color: #a9c8ec;
+    background: #eef6ff;
+  }
+
+  .studio-ai-select,
+  .demo-mode .studio-ai-select {
+    background: #f8fbff;
+    border-color: #c7dcee;
+    color: #17324f;
+  }
+
+  .studio-ai-button,
+  .demo-mode .studio-ai-button {
+    background: linear-gradient(135deg, #1f5fd0, #4b8df8);
+    border-color: #2563eb;
+    color: #fff;
+  }
+
+  .studio-ai-key-button,
+  .demo-mode .studio-ai-key-button {
+    background: #fff;
+    border-color: #bfd5ed;
+    color: #1d5fc4;
+  }
+
+  .studio-ai-status,
+  .demo-mode .studio-ai-status,
+  .studio-ai-section ul,
+  .demo-mode .studio-ai-section ul,
+  .studio-ai-candidate p,
+  .demo-mode .studio-ai-candidate p,
+  .studio-ai-note,
+  .demo-mode .studio-ai-note,
+  .studio-ai-rank,
+  .demo-mode .studio-ai-rank {
+    color: #607a92;
+  }
+
+  .studio-ai-summary,
+  .studio-ai-section,
+  .studio-ai-candidate,
+  .demo-mode .studio-ai-summary,
+  .demo-mode .studio-ai-section,
+  .demo-mode .studio-ai-candidate {
+    background: #f7fbff;
+    border-color: #d0e1f2;
+    color: #294a68;
+    border-radius: 12px;
+  }
+
+  .studio-ai-candidate.recommended,
+  .demo-mode .studio-ai-candidate.recommended {
+    border-color: #84b4ee;
+    background: #eef6ff;
+  }
+
+  .studio-ai-rank,
+  .demo-mode .studio-ai-rank { border-color: #c9ddef; }
+
+  .studio-ai-modal,
+  .demo-mode .studio-ai-modal {
+    background: rgba(15, 38, 66, 0.3);
+    backdrop-filter: blur(6px);
+  }
+
+  .studio-ai-modal-card,
+  .demo-mode .studio-ai-modal-card {
+    background: #fff;
+    border-color: #c6daf0;
+    border-radius: 16px;
+    color: #17324f;
+    box-shadow: 0 24px 64px rgba(22, 74, 142, 0.22);
+  }
+
+  .studio-ai-modal-card h3,
+  .demo-mode .studio-ai-modal-card h3 {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+    font-weight: 760;
+  }
+
+  .studio-ai-modal-card p,
+  .demo-mode .studio-ai-modal-card p,
+  .studio-ai-modal-field label,
+  .demo-mode .studio-ai-modal-field label { color: #607a92; }
+
+  .studio-ai-modal-field input,
+  .demo-mode .studio-ai-modal-field input {
+    background: #f8fbff;
+    border-color: #c6daed;
+    color: #17324f;
+  }
+
+  .studio-ai-modal-actions button,
+  .demo-mode .studio-ai-modal-actions button {
+    background: #fff;
+    border-color: #c6d9ed;
+    color: #2b4e6d;
+  }
+
+  .studio-ai-modal-actions .studio-ai-modal-save,
+  .demo-mode .studio-ai-modal-actions .studio-ai-modal-save {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+  }
+
+  .studio-ai-modal-actions .studio-ai-modal-clear,
+  .demo-mode .studio-ai-modal-actions .studio-ai-modal-clear {
+    background: #fff4e4;
+    border-color: #e3a753;
+    color: #a65a08;
+  }
+
+  .studio-ai-modal-error,
+  .demo-mode .studio-ai-modal-error { color: #a65a08; }
+
+  .file-drop-overlay,
+  .demo-mode .file-drop-overlay {
+    background: rgba(233, 243, 255, 0.86);
+    backdrop-filter: blur(5px);
+  }
+
+  .file-drop-card,
+  .demo-mode .file-drop-card {
+    background: #fff;
+    border-color: #2563eb;
+    border-radius: 16px;
+    box-shadow: 0 20px 56px rgba(22, 74, 142, 0.18);
+  }
+
+  .file-drop-card strong,
+  .demo-mode .file-drop-card strong {
+    color: #143a66;
+    font-family: "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+
+  .file-drop-card span,
+  .demo-mode .file-drop-card span { color: #607a92; }
+
+  .demo-phase-rail { border-color: #d0e1f1; }
+  .demo-phase-step {
+    border-color: #cbddef;
+    background: #f7fbff;
+    color: #68829a;
+  }
+  .demo-phase-step.done {
+    border-color: #b5d0ee;
+    background: #eef6ff;
+    color: #1d5fc4;
+  }
+  .demo-phase-step.active {
+    border-color: #2563eb;
+    background: #2563eb;
+    color: #fff;
+  }
+
+  .demo-result-strip {
+    background: #f7fbff;
+    border-color: #c9ddef;
+    border-radius: 12px;
+  }
+  .demo-result-kicker { color: #2563eb; }
+  .demo-result-title { color: #143a66; }
+  .demo-result-chip {
+    background: #fff;
+    border-color: #c7dbee;
+    color: #56728e;
+    border-radius: 999px;
+  }
+  .demo-result-chip.ok {
+    color: #1d5fc4;
+    border-color: #a6c7ea;
+  }
+</style>
+
 </head>
 <body>
   <header class="topbar">
@@ -1829,6 +3136,10 @@
         <div id="evidenceGallery" class="evidence-gallery hidden"></div>
       </section>
       <div id="boardTabs" class="board-tabs"></div>
+      <section
+        id="studioAiPanel"
+        class="panel studio-ai-panel"
+      ></section>
       <div class="workbench">
         <section>
           <div class="section-title">
@@ -1858,6 +3169,7 @@
     const $ = (id) => document.getElementById(id);
     const state = {
       busy: false,
+      replay: false,
       detection: null,
       detectionSerial: 0,
       activeJobId: "",
@@ -1867,10 +3179,15 @@
       groups: [],
       primarySafetyIssue: null,
       projectContext: null,
+      agentContextToken: "",
       selectedBoardIndex: null,
       selectedGroupIndex: -1,
       selectedIssue: null,
     };
+
+    const studioAiState = new Map();
+    let studioAiModels = [];
+    let studioAiModelsPromise = null;
 
     const codeLabels = {
       HIGH_LOW_VOLTAGE_CLEARANCE: "强电与弱电安全间距不足",
@@ -2173,7 +3490,8 @@
       }
     }
 
-    function resumeSavedDetection() {
+    function resumeSavedDetection(options = {}) {
+      const replay = Boolean(options && options.replay);
       let saved = null;
       try {
         saved = JSON.parse(
@@ -2194,6 +3512,7 @@
       state.activeJobId = String(saved.jobId);
       state.busy = true;
       state.cancelling = false;
+      state.replay = replay;
       $("projectPath").value = projectContext.project;
       $("schematic").value = projectContext.schematic;
       $("page").value = projectContext.page;
@@ -2219,8 +3538,29 @@
       return true;
     }
 
+function clearReplayMode() {
+  state.replay = false;
+  const query = new URLSearchParams(location.search);
+  if (query.has("replayJob")) {
+    query.delete("replayJob");
+    const nextQuery = query.toString();
+    history.replaceState(
+      null,
+      "",
+      location.pathname
+        + (nextQuery ? "?" + nextQuery : "")
+        + location.hash
+    );
+  }
+  sessionStorage.removeItem("eda-studio-detect-job");
+  document.documentElement.dataset.demoReplay = "false";
+  delete document.documentElement.dataset.replayJob;
+  document.dispatchEvent(
+    new CustomEvent("studio-live-detection-start")
+  );
+}
+
     async function startDetection(projectOverride = "") {
-      if (state.busy) return;
       const project = String(
         projectOverride || $("projectPath").value || ""
       ).trim();
@@ -2229,6 +3569,20 @@
         showError("请先选择工程路径，或把工程拖入页面。");
         return;
       }
+if (state.busy && !state.replay) return;
+if (state.busy && state.replay) {
+  state.detectionSerial += 1;
+  state.busy = false;
+  state.activeJobId = "";
+  state.cancelling = false;
+  $("detectButton").disabled = false;
+  $("cancelDetectButton").classList.add("hidden");
+  $("progress").classList.add("hidden");
+}
+clearReplayMode();
+state.agentContextToken = "";
+studioAiState.clear();
+
       const projectContext = {
         serial: ++state.detectionSerial,
         project,
@@ -2642,6 +3996,11 @@
         `;
         $("detailPanel").innerHTML =
           '<div class="detail-empty">当前筛选条件下没有问题。</div>';
+        const aiHost = $("studioAiPanel");
+        if (aiHost) {
+          aiHost.innerHTML =
+            '<div class="detail-empty">当前筛选条件下没有问题可供 AI 研判。</div>';
+        }
         return;
       }
       $("issueList").innerHTML = groups.map((group, index) => `
@@ -2796,6 +4155,685 @@
       `;
     }
 
+    const studioAiActionLabels = {
+      set_property: "设置属性",
+      connect_pin: "连接引脚",
+      set_no_connect: "标记不连接",
+      remove_dangling_wire: "移除悬空导线",
+      rename_designator: "重命名位号",
+    };
+
+    function studioAiIssueKey(issue) {
+      const evidence = issue?.evidence || {};
+      return String(
+        issue?.fingerprint
+        || issue?.issueId
+        || [
+          issue?.code,
+          issue?.designator,
+          issue?.pcbName,
+          evidence.highVoltageNet,
+          evidence.lowVoltageNet,
+          issue?._index ?? "",
+        ].filter(Boolean).join("|")
+      );
+    }
+
+    function studioAiRiskLabel(value) {
+      const key = String(value || "").toLowerCase();
+      return confidenceLabels[key] || String(value || "未知");
+    }
+
+    async function loadStudioAiModels() {
+      if (studioAiModelsPromise) return studioAiModelsPromise;
+      studioAiModelsPromise = request("/api/models", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: "{}",
+      }).then((response) => {
+        const data = response?.data || response || {};
+        const models = Array.isArray(data.models) ? data.models : [];
+        studioAiModels = models.filter(
+          (item) => item && typeof item === "object"
+        );
+        return studioAiModels;
+      }).catch((error) => {
+        studioAiModels = [];
+        studioAiModelsPromise = null;
+        throw error;
+      });
+      return studioAiModelsPromise;
+    }
+
+    function populateStudioAiModelSelect(select, preferred = "") {
+      select.innerHTML = "";
+      if (!studioAiModels.length) {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "默认模型";
+        select.appendChild(option);
+        return;
+      }
+      for (const model of studioAiModels) {
+        const name = String(model.name || "").trim();
+        const modelId = String(model.model || "").trim();
+        const value = name || modelId;
+        if (!value) continue;
+        const option = document.createElement("option");
+        option.value = value;
+        option.dataset.configured =
+          model.apiKeyConfigured === false ? "false" : "true";
+        let optionLabel = modelId && modelId !== value
+          ? `${value} (${modelId})`
+          : value;
+        if (model.apiKeyConfigured === false) {
+          optionLabel += " · 未配置密钥";
+        }
+        option.textContent = optionLabel;
+        select.appendChild(option);
+      }
+      const options = Array.from(select.options);
+      const values = options.map((option) => option.value);
+      const firstConfigured = options.find(
+        (option) => option.dataset.configured === "true"
+      );
+      if (preferred && values.includes(preferred)) {
+        select.value = preferred;
+      } else if (firstConfigured) {
+        select.value = firstConfigured.value;
+      } else if (values.length) {
+        select.value = values[0];
+      }
+    }
+
+    async function ensureStudioAgentContextToken() {
+      if (state.agentContextToken) return state.agentContextToken;
+      const jobId = String(state.activeJobId || "").trim();
+      if (!jobId) return "";
+      const response = await request(
+        "/api/studio-agent-context",
+        {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({jobId}),
+        }
+      );
+      const token = String(
+        response?.agentContextToken || ""
+      ).trim();
+      if (token) state.agentContextToken = token;
+      return token;
+    }
+
+    function appendStudioAiTextList(output, title, items) {
+      if (!Array.isArray(items) || !items.length) return;
+      const section = document.createElement("section");
+      section.className = "studio-ai-section";
+      const heading = document.createElement("h4");
+      heading.textContent = title;
+      const list = document.createElement("ul");
+      for (const item of items) {
+        const value = String(item ?? "").trim();
+        if (!value) continue;
+        const node = document.createElement("li");
+        node.textContent = value;
+        list.appendChild(node);
+      }
+      if (!list.children.length) return;
+      section.append(heading, list);
+      output.appendChild(section);
+    }
+
+    function studioAiSelectedModel(value) {
+      const text = String(value || "").trim();
+      if (!text) return null;
+      return studioAiModels.find((model) => {
+        const name = String(model.name || "").trim();
+        const modelId = String(model.model || "").trim();
+        return name === text || modelId === text;
+      }) || null;
+    }
+
+    function studioAiModelStatus(value) {
+      const selected = studioAiSelectedModel(value);
+      if (selected && selected.apiKeyConfigured === false) {
+        const envName = String(
+          selected.apiKeyEnv || "API 密钥"
+        ).trim() || "API 密钥";
+        return (
+          `模型 ${value} 未配置 ${envName}。`
+          + "请点击“本地密钥”填写，密钥只保存在本机，不会提交到 Git。"
+        );
+      }
+      return (
+        "选择模型后生成当前问题的只读安全研判；"
+        + "AI 不参与检测判定。"
+      );
+    }
+
+    async function refreshStudioAiModels() {
+      studioAiModelsPromise = null;
+      studioAiModels = [];
+      return loadStudioAiModels();
+    }
+
+    function openStudioAiCredentialModal(
+      envName,
+      modelName,
+      onSaved
+    ) {
+      const existing = document.querySelector(".studio-ai-modal");
+      if (existing) existing.remove();
+
+      const overlay = document.createElement("div");
+      overlay.className = "studio-ai-modal";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+
+      const form = document.createElement("form");
+      form.className = "studio-ai-modal-card";
+      const heading = document.createElement("h3");
+      heading.textContent = "配置本地模型密钥";
+      const description = document.createElement("p");
+      description.textContent =
+        `请输入 ${modelName || "当前模型"} 使用的 ${envName}。`
+        + "密钥只保存在当前电脑的仓库根目录 .env.local（权限 600），"
+        + "不会返回页面，也不会提交到 Git。";
+
+      const field = document.createElement("div");
+      field.className = "studio-ai-modal-field";
+      const label = document.createElement("label");
+      label.htmlFor = "studioAiLocalKeyInput";
+      label.textContent = envName;
+      const input = document.createElement("input");
+      input.id = "studioAiLocalKeyInput";
+      input.type = "password";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.placeholder = "请输入使用者的本地 API 密钥";
+      field.append(label, input);
+
+      const error = document.createElement("div");
+      error.className = "studio-ai-modal-error";
+      error.setAttribute("role", "alert");
+
+      const actions = document.createElement("div");
+      actions.className = "studio-ai-modal-actions";
+      const clearButton = document.createElement("button");
+      clearButton.type = "button";
+      clearButton.className = "studio-ai-modal-clear";
+      clearButton.textContent = "清除本机密钥";
+      const closeButton = document.createElement("button");
+      closeButton.type = "button";
+      closeButton.textContent = "关闭";
+      const saveButton = document.createElement("button");
+      saveButton.type = "submit";
+      saveButton.className = "studio-ai-modal-save";
+      saveButton.textContent = "保存到本机";
+      actions.append(clearButton, closeButton, saveButton);
+      form.append(heading, description, field, error, actions);
+      overlay.appendChild(form);
+
+      function close() {
+        overlay.remove();
+      }
+
+      function setBusy(busy) {
+        saveButton.disabled = busy;
+        clearButton.disabled = busy;
+        closeButton.disabled = busy;
+        input.disabled = busy;
+      }
+
+      async function persist(key) {
+        setBusy(true);
+        error.textContent = "";
+        try {
+          const response = await request(
+            "/api/studio-local-key",
+            {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({
+                envName,
+                key,
+              }),
+            }
+          );
+          if (!response?.ok) {
+            throw new Error(
+              response?.error || "保存本机密钥失败。"
+            );
+          }
+          close();
+          if (typeof onSaved === "function") {
+            onSaved(response);
+          }
+        } catch (err) {
+          error.textContent = localizedError(
+            String(err?.message || err)
+          );
+          setBusy(false);
+        }
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const key = input.value.trim();
+        if (!key) {
+          error.textContent = "请输入 API 密钥。";
+          input.focus();
+          return;
+        }
+        await persist(key);
+      });
+
+      clearButton.addEventListener("click", async () => {
+        const confirmed = window.confirm(
+          `确认清除本机保存的 ${envName}？`
+        );
+        if (!confirmed) return;
+        await persist("");
+      });
+
+      closeButton.addEventListener("click", close);
+      overlay.addEventListener("click", (event) => {
+        if (event.target === overlay) close();
+      });
+      overlay.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") close();
+      });
+
+      document.body.appendChild(overlay);
+      window.setTimeout(() => input.focus(), 0);
+    }
+
+    function renderStudioAiResult(
+      output,
+      status,
+      result,
+      fallbackModel
+    ) {
+      output.innerHTML = "";
+      const decision = result?.decision
+        && typeof result.decision === "object"
+        ? result.decision
+        : {};
+      const candidates = Array.isArray(decision.candidates)
+        ? decision.candidates
+        : [];
+      const recommendedId = String(
+        decision.recommendedCandidateId || ""
+      );
+      const context = result?.context
+        && typeof result.context === "object"
+        ? result.context
+        : {};
+      const contextSummary = context.used
+        ? `；已加载关联问题 ${number(context.relatedIssueCount, 0)} 项、历史决策 ${number(context.similarHistoryCount, 0)} 条`
+        : "；当前仅基于本问题证据";
+      const duration = Number.isFinite(Number(result.durationMs))
+        ? `${Number(result.durationMs)} ms`
+        : "未知耗时";
+      status.textContent =
+        `模型 ${result.model || fallbackModel || "-"} 已完成研判（${duration}）` +
+        `${contextSummary}。AI 仅提供只读建议，不参与检测判定。`;
+
+      const summary = document.createElement("div");
+      summary.className = "studio-ai-summary";
+      summary.textContent =
+        String(decision.decisionSummary || "").trim()
+        || "模型没有返回决策摘要。";
+      output.appendChild(summary);
+
+      if (
+        Array.isArray(decision.riskRanking)
+        && decision.riskRanking.length
+      ) {
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = "候选方案风险排序";
+        const ranking = document.createElement("div");
+        ranking.className = "studio-ai-ranking";
+        for (const [index, candidateId] of decision.riskRanking.entries()) {
+          const chip = document.createElement("span");
+          chip.className = "studio-ai-rank";
+          chip.textContent = `${index + 1}. ${candidateId}`;
+          ranking.appendChild(chip);
+        }
+        section.append(heading, ranking);
+        output.appendChild(section);
+      }
+
+      appendStudioAiTextList(
+        output,
+        "AI 使用的检测证据",
+        decision.evidenceUsed
+      );
+
+      const candidateSection = document.createElement("section");
+      candidateSection.className = "studio-ai-section studio-ai-candidates";
+      const candidateHeading = document.createElement("h4");
+      candidateHeading.textContent = "候选修复策略（只读建议）";
+      candidateSection.appendChild(candidateHeading);
+      for (const [index, candidate] of candidates.entries()) {
+        const item = document.createElement("div");
+        item.className = "studio-ai-candidate"
+          + (String(candidate.candidateId || "") === recommendedId
+            ? " recommended"
+            : "");
+        const head = document.createElement("div");
+        head.className = "studio-ai-candidate-head";
+        const candidateId = String(
+          candidate.candidateId || `candidate-${index + 1}`
+        );
+        const action = String(candidate.action || "manual_review");
+        const left = document.createElement("span");
+        left.textContent =
+          `${candidateId} · ${studioAiActionLabels[action] || action}`;
+        const right = document.createElement("span");
+        right.textContent =
+          `${candidateId === recommendedId ? "推荐 · " : ""}` +
+          `风险${studioAiRiskLabel(candidate.riskLevel)} · ` +
+          `置信度${studioAiRiskLabel(candidate.confidence)}`;
+        head.append(left, right);
+        item.appendChild(head);
+        const reason = document.createElement("p");
+        reason.textContent =
+          `理由：${candidate.reason || "未提供"}`;
+        const impact = document.createElement("p");
+        impact.textContent =
+          `影响：${candidate.impact || "未提供"}`;
+        item.append(reason, impact);
+        candidateSection.appendChild(item);
+      }
+      if (!candidates.length) {
+        const empty = document.createElement("p");
+        empty.className = "studio-ai-note";
+        empty.textContent =
+          "模型未返回候选方案，请人工复核问题证据。";
+        candidateSection.appendChild(empty);
+      }
+      output.appendChild(candidateSection);
+
+      appendStudioAiTextList(
+        output,
+        "仍需补充的上下文",
+        decision.contextGaps
+      );
+
+      const note = document.createElement("p");
+      note.className = "studio-ai-note";
+      note.textContent =
+        "以上内容仅为 AI 建议，不能替代确定性检测结论，也不会直接修改工程。"
+        + "任何写入仍须在完整控制台经过人工审批、快照和回滚保护。";
+      output.appendChild(note);
+    }
+
+    function renderStudioAiPanel(host, issue) {
+      if (!host || !issue) return;
+      host.innerHTML = "";
+      const issueKey = studioAiIssueKey(issue);
+      const saved = studioAiState.get(issueKey) || null;
+
+      const head = document.createElement("div");
+      head.className = "studio-ai-head";
+      const title = document.createElement("div");
+      title.className = "studio-ai-title";
+      const heading = document.createElement("h3");
+      heading.textContent = "AI 安全研判";
+      const badge = document.createElement("span");
+      badge.className = "studio-ai-badge";
+      badge.textContent = "只读建议 · 不参与检测判定";
+      title.append(heading, badge);
+
+      const controls = document.createElement("div");
+      controls.className = "studio-ai-controls";
+      const modelSelect = document.createElement("select");
+      modelSelect.className = "studio-ai-select";
+      modelSelect.setAttribute("aria-label", "选择 AI 模型");
+      const loadingOption = document.createElement("option");
+      loadingOption.value = "";
+      loadingOption.textContent = "加载模型...";
+      modelSelect.appendChild(loadingOption);
+      modelSelect.disabled = true;
+      const keyButton = document.createElement("button");
+      keyButton.type = "button";
+      keyButton.className = "studio-ai-key-button";
+      keyButton.textContent = "本地密钥";
+      keyButton.disabled = true;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "studio-ai-button";
+      button.textContent = "生成 AI 研判";
+      button.disabled = true;
+      controls.append(modelSelect, keyButton, button);
+      head.append(title, controls);
+
+      const status = document.createElement("div");
+      status.className = "studio-ai-status";
+      status.textContent = "加载模型列表后即可生成当前问题的只读安全研判。";
+      const output = document.createElement("div");
+      output.className = "studio-ai-output";
+      host.append(head, status, output);
+
+      if (saved?.result) {
+        button.textContent = "重新生成 AI 研判";
+        renderStudioAiResult(
+          output,
+          status,
+          saved.result,
+          saved.model
+        );
+      }
+
+      loadStudioAiModels()
+        .then(() => {
+          if (!host.isConnected) return;
+          populateStudioAiModelSelect(
+            modelSelect,
+            saved?.model || ""
+          );
+          modelSelect.disabled = false;
+          keyButton.disabled = false;
+          button.disabled = false;
+          if (!saved?.result) {
+            status.textContent = studioAiModelStatus(
+              modelSelect.value
+            );
+          }
+        })
+        .catch(() => {
+          if (!host.isConnected) return;
+          populateStudioAiModelSelect(modelSelect, "");
+          modelSelect.disabled = false;
+          button.disabled = false;
+          if (!saved?.result) {
+            status.textContent =
+              "模型列表加载失败，将尝试使用默认模型。";
+          }
+        });
+
+      function refreshAfterCredentialChange(exchange) {
+        const preferred = modelSelect.value
+          || saved?.model
+          || "";
+        status.textContent = "正在刷新模型配置...";
+        refreshStudioAiModels()
+          .then(() => {
+            if (!host.isConnected) return;
+            populateStudioAiModelSelect(modelSelect, preferred);
+            if (exchange?.configured === false) {
+              status.textContent = studioAiModelStatus(
+                modelSelect.value
+              );
+            } else {
+              status.textContent =
+                "本机密钥已保存，点击“生成 AI 研判”。";
+            }
+          })
+          .catch(() => {
+            status.textContent =
+              "模型列表刷新失败，请刷新页面后重试。";
+          });
+      }
+
+      modelSelect.addEventListener("change", () => {
+        if (saved?.result) return;
+        status.textContent = studioAiModelStatus(
+          modelSelect.value
+        );
+      });
+
+      keyButton.addEventListener("click", () => {
+        const selectedModel = studioAiSelectedModel(
+          modelSelect.value
+        );
+        if (!selectedModel) {
+          status.textContent = "请先等待模型列表加载完成。";
+          return;
+        }
+        const envName = String(
+          selectedModel.apiKeyEnv || ""
+        ).trim();
+        if (!envName) {
+          status.textContent =
+            "当前模型未声明 API 密钥环境变量。";
+          return;
+        }
+        openStudioAiCredentialModal(
+          envName,
+          selectedModel.name || selectedModel.model || "",
+          refreshAfterCredentialChange
+        );
+      });
+
+      button.addEventListener("click", async () => {
+        const selectedModel = String(
+          modelSelect.value || ""
+        ).trim();
+        const selectedConfig = studioAiSelectedModel(
+          selectedModel
+        );
+        if (
+          selectedConfig
+          && selectedConfig.apiKeyConfigured === false
+        ) {
+          const envName = String(
+            selectedConfig.apiKeyEnv || ""
+          ).trim();
+          status.textContent = studioAiModelStatus(
+            selectedModel
+          );
+          if (envName) {
+            openStudioAiCredentialModal(
+              envName,
+              selectedConfig.name
+                || selectedConfig.model
+                || selectedModel,
+              refreshAfterCredentialChange
+            );
+          }
+          return;
+        }
+
+        button.disabled = true;
+        modelSelect.disabled = true;
+        keyButton.disabled = true;
+        status.textContent = "正在准备检测上下文...";
+        output.innerHTML = "";
+
+        try {
+          let contextToken = "";
+          if (state.activeJobId) {
+            try {
+              contextToken = await ensureStudioAgentContextToken();
+            } catch (error) {
+              contextToken = "";
+            }
+          }
+
+          status.textContent = "模型正在分析当前问题证据...";
+          const payload = {
+            issue,
+            request:
+              "请基于确定性检测证据说明该问题的风险、优先级、"
+              + "可行修复策略、方案风险和需要人工确认的点。"
+              + "只提供只读建议，不得声称已修改工程，"
+              + "也不得替代确定性检测结论。",
+            project: String(
+              state.projectContext?.project || ""
+            ),
+            schematic: String(
+              state.projectContext?.schematic || ""
+            ),
+            page: String(
+              state.projectContext?.page || ""
+            ),
+          };
+          if (selectedModel) payload.model = selectedModel;
+          if (contextToken) {
+            payload.agentContextToken = contextToken;
+          }
+
+          const response = await request("/api/decide", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload),
+          });
+          if (
+            !response?.ok
+            || !response.data
+            || typeof response.data !== "object"
+            || !response.data.decision
+          ) {
+            throw new Error(
+              response?.error
+              || response?.stderr
+              || response?.stdout
+              || "AI 研判接口没有返回有效结果。"
+            );
+          }
+
+          const result = response.data;
+          const modelName = selectedModel
+            || String(result.model || "");
+          studioAiState.set(issueKey, {
+            result,
+            model: modelName,
+          });
+          button.textContent = "重新生成 AI 研判";
+          renderStudioAiResult(
+            output,
+            status,
+            result,
+            modelName
+          );
+        } catch (error) {
+          status.textContent = "AI 研判失败。";
+          output.innerHTML = "";
+          const rawMessage = String(error?.message || error);
+          const missingKey = rawMessage.match(
+            /API key environment is not set:\s*([A-Z0-9_]+)/i
+          );
+          const box = document.createElement("div");
+          box.className = "studio-ai-section";
+          box.style.whiteSpace = "pre-wrap";
+          box.textContent = missingKey
+            ? `模型凭据未配置：${missingKey[1]}。请点击“本地密钥”填写并保存到本机后再试。`
+            : localizedError(rawMessage);
+          output.appendChild(box);
+        } finally {
+          if (host.isConnected) {
+            button.disabled = false;
+            modelSelect.disabled = false;
+            keyButton.disabled = false;
+          }
+        }
+      });
+    }
+
     function renderIssueDetail(group, issue) {
       if (!issue) return;
       state.selectedIssue = issue;
@@ -2878,6 +4916,10 @@
           openLightbox(button.dataset.evidenceId);
         });
       }
+      renderStudioAiPanel(
+        $("studioAiPanel"),
+        issue
+      );
     }
 
     function selectPrimarySafetyIssue(issues) {
@@ -3146,17 +5188,63 @@
     });
 
     const dropZone = $("dropZone");
-  ["dragenter", "dragover"].forEach((name) => {
-    dropZone.addEventListener(name, (event) => {
-      event.preventDefault();
-      dropZone.classList.add("dragging");
-    });
+  const fileDropOverlay = document.createElement("div");
+  fileDropOverlay.className = "file-drop-overlay hidden";
+  fileDropOverlay.innerHTML = `
+    <div class="file-drop-card">
+      <div class="drop-icon">↧</div>
+      <strong>松开即可导入工程</strong>
+      <span>支持 .eprj3 工程索引/文件夹和 .epro2 归档；只读检测，不修改源文件。</span>
+    </div>
+  `;
+  document.body.appendChild(fileDropOverlay);
+
+  function hasFileDrag(event) {
+    const transfer = event.dataTransfer;
+    if (!transfer) return false;
+    if (transfer.files && transfer.files.length) return true;
+    return Array.from(transfer.types || []).includes("Files");
+  }
+
+  function showFileDropHint() {
+    dropZone.classList.add("dragging");
+    fileDropOverlay.classList.remove("hidden");
+  }
+
+  function hideFileDropHint() {
+    dropZone.classList.remove("dragging");
+    fileDropOverlay.classList.add("hidden");
+  }
+
+  document.addEventListener("dragenter", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    showFileDropHint();
   });
-  ["dragleave", "drop"].forEach((name) => {
-    dropZone.addEventListener(name, (event) => {
-      event.preventDefault();
-      dropZone.classList.remove("dragging");
-    });
+
+  document.addEventListener("dragover", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    showFileDropHint();
+  });
+
+  document.addEventListener("dragleave", (event) => {
+    if (!hasFileDrag(event)) return;
+    if (
+      !event.relatedTarget
+      || !document.documentElement.contains(event.relatedTarget)
+    ) {
+      hideFileDropHint();
+    }
+  });
+
+  document.addEventListener("drop", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    hideFileDropHint();
+    handleProjectDrop(event);
   });
 
   function isAbsoluteProjectPath(value) {
@@ -3235,7 +5323,7 @@
     };
   }
 
-  dropZone.addEventListener("drop", async (event) => {
+  async function handleProjectDrop(event) {
     const transfer = event.dataTransfer;
     if (!transfer) return;
     try {
@@ -3272,7 +5360,7 @@
         || "无法读取拖入工程的完整路径。请粘贴完整路径，或拖入整个工程文件夹。"
       );
     }
-  });
+  }
 
   $("cancelDetectButton").addEventListener(
       "click",
@@ -3285,7 +5373,7 @@
       sessionStorage.removeItem("eda-studio-detect-job");
       $("projectPath").value = initialProject;
       if (initial.get("autostart") === "1") startDetection();
-    } else {
+    } else if (!initial.get("replayJob")) {
       resumeSavedDetection();
     }
   </script>
@@ -3297,6 +5385,37 @@
       const root = document.documentElement;
       root.classList.add("demo-mode");
       const byId = (id) => document.getElementById(id);
+      let replayMode = Boolean(params.get("replayJob"));
+
+      function updateReplayChrome() {
+        const pill = document.querySelector(".demo-pill");
+        if (pill) {
+          pill.textContent = replayMode
+            ? "REAL RUN REPLAY"
+            : "RESEARCH DEMO";
+        }
+        const kicker = document.querySelector(".demo-result-kicker");
+        if (kicker) {
+          kicker.textContent = replayMode
+            ? "REAL RUN REPLAY / ARCHIVED RESULT"
+            : "ANALYSIS COMPLETE / VERIFIED EVIDENCE";
+        }
+        const title = document.querySelector(".demo-result-title");
+        if (title) {
+          title.textContent = replayMode
+            ? "历史真实运行回放 · 已加载归档结果"
+            : "只读检测结果已加载";
+        }
+        root.dataset.demoReplay = replayMode ? "true" : "false";
+        if (replayMode) {
+          const currentReplay = String(
+            params.get("replayJob") || ""
+          ).trim();
+          if (currentReplay) root.dataset.replayJob = currentReplay;
+        } else {
+          delete root.dataset.replayJob;
+        }
+      }
 
       function addBackdrop() {
         if (document.querySelector(".demo-backdrop")) return;
@@ -3321,7 +5440,7 @@
 
         const demoPill = document.createElement("span");
         demoPill.className = "pill demo-pill";
-        demoPill.textContent = params.get("replayJob")
+        demoPill.textContent = replayMode
           ? "REAL RUN REPLAY"
           : "RESEARCH DEMO";
         meta.insertBefore(demoPill, meta.firstChild);
@@ -3378,7 +5497,7 @@
             <div class="academic-tags">
               <span class="academic-tag">只读检测</span>
               <span class="academic-tag">2D 工程筛查</span>
-              <span class="academic-tag">禁止自动放行</span>
+              <span class="academic-tag warn">禁止自动放行</span>
               <span class="academic-tag">非认证签核</span>
             </div>
           </div>
@@ -3470,7 +5589,7 @@
       function addResultStrip() {
         const results = byId("results");
         if (!results || results.querySelector(".demo-result-strip")) return;
-        const replay = Boolean(params.get("replayJob"));
+        const replay = replayMode;
         const strip = document.createElement("div");
         strip.className = "demo-result-strip";
         strip.innerHTML = `
@@ -3600,7 +5719,7 @@
               dangerBanner.querySelector("h2").textContent.trim();
             const count =
               issueCount && issueCount.textContent.trim();
-            title = params.get("replayJob")
+            title = replayMode
               ? "历史真实运行回放"
               : "分析完成";
             message = [bannerTitle || "只读检测结果已加载", count]
@@ -3678,8 +5797,8 @@
           params.get("replayJob") || ""
         ).trim();
         if (!replayJob) return;
-        root.dataset.demoReplay = "true";
-        root.dataset.replayJob = replayJob;
+        replayMode = true;
+        updateReplayChrome();
 
         let envelope = null;
         try {
@@ -3689,7 +5808,16 @@
           envelope = await window.request(
             "/api/detect/jobs?jobId=" + encodeURIComponent(replayJob)
           );
-        } catch (error) {
+  if (
+  String(
+    new URLSearchParams(location.search).get("replayJob")
+    || ""
+  )
+  !== replayJob
+) {
+  return;
+}
+      } catch (error) {
           const box = byId("errorBox");
           if (box) {
             box.textContent = "历史真实运行回放失败：" +
@@ -3740,8 +5868,16 @@
           }
           return;
         }
-        window.resumeSavedDetection();
+        window.resumeSavedDetection({replay: true});
       }
+
+      document.addEventListener(
+        "studio-live-detection-start",
+        () => {
+          replayMode = false;
+          updateReplayChrome();
+        }
+      );
 
       addBackdrop();
       addTopbarHud();
@@ -3749,6 +5885,7 @@
       addCommandDeck();
       addProgressRail();
       addResultStrip();
+      updateReplayChrome();
       installTelemetry();
       loadReplayJob();
       root.dataset.demoReady = "true";

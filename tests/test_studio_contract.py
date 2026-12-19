@@ -15,6 +15,9 @@ README = (ROOT / "README.md").read_text(encoding="utf-8")
 DROP = (ROOT / "web" / "studio_drop.py").read_text(
     encoding="utf-8"
 )
+START_SCRIPT = (ROOT / "web" / "start.sh").read_text(
+    encoding="utf-8"
+)
 
 
 for marker in (
@@ -77,8 +80,34 @@ for marker in (
     "demo-result-strip",
     "requestFullscreen",
     "replayJob",
+    "file-drop-overlay",
+    "hasFileDrag",
+    "handleProjectDrop",
+    "document.addEventListener(\"dragover\"",
+    "document.addEventListener(\"drop\"",
+    "本地密钥",
+    "studio-ai-modal",
+    "studio-ai-modal-save",
+    "openStudioAiCredentialModal",
+    "overlay.appendChild(form);",
+    "apiKeyConfigured",
+    "/api/studio-local-key",
+    "AI 安全研判",
+    "只读建议 · 不参与检测判定",
+    "renderStudioAiPanel",
+    "loadStudioAiModels",
+    "候选修复策略（只读建议）",
+    "AI 仅提供只读建议，不参与检测判定",
+    'request("/api/models"',
+    'request("/api/decide"',
+    '"/api/studio-agent-context"',
+    "studio-ai-panel",
     "loadReplayJob",
     "REAL RUN REPLAY",
+    "clearReplayMode",
+    "studio-live-detection-start",
+    "replayMode",
+    "resumeSavedDetection({replay: true})",
     "历史真实运行回放",
     "academic-cover",
     "studio-cover.svg",
@@ -94,6 +123,36 @@ assert 'request("/api/detect"' not in STUDIO
 assert STUDIO.count('request("/api/detect/jobs"') == 1
 assert STUDIO.count('request("/api/detect/jobs/cancel"') == 1
 assert 'resumeSavedDetection();' in STUDIO
+assert 'id="studioAiPanel"' in STUDIO
+assert 'id="studio-blue-white-theme"' in STUDIO
+assert "--danger: #d97706" in STUDIO
+assert "border-left: 4px solid #d97706" in STUDIO
+assert '<span class="academic-tag warn">禁止自动放行</span>' in STUDIO
+assert "data-studio-ai-panel" not in STUDIO
+assert (
+    STUDIO.index('id="boardTabs"')
+    < STUDIO.index('id="studioAiPanel"')
+    < STUDIO.index('class="workbench"')
+)
+assert "studio-ai-candidates" in STUDIO
+assert "当前筛选条件下没有问题可供 AI 研判。" in STUDIO
+assert 'dropZone.addEventListener("drop"' not in STUDIO
+assert "def configure_local_model_key(" in SERVER
+assert "def update_local_env_file(" in SERVER
+assert 'parsed.path == "/api/studio-local-key"' in SERVER
+assert 'apiKeyConfigured' in SERVER
+assert '.env.local' in START_SCRIPT
+assert "set -a" in START_SCRIPT
+assert "history.replaceState" in STUDIO
+assert 'query.delete("replayJob")' in STUDIO
+assert "state.busy && state.replay" in STUDIO
+assert 'if (!initial.get("replayJob"))' in STUDIO
+assert 'resumeSavedDetection({replay: true})' in STUDIO
+assert 'title = params.get("replayJob")' not in STUDIO
+assert (
+    'demoPill.textContent = params.get("replayJob")'
+    not in STUDIO
+)
 assert STUDIO.count('request("/api/studio-evidence"') == 1
 assert STUDIO.count('request("/api/studio-evidence/capture"') == 1
 assert "loadEvidenceGallery()" not in STUDIO
@@ -138,6 +197,8 @@ assert 'parsed.path == "/api/studio-evidence"' in SERVER
 assert 'parsed.path == "/api/studio-evidence/capture"' in SERVER
 assert "def load_studio_evidence(" in SERVER
 assert "def capture_studio_evidence(" in SERVER
+assert "def cache_studio_job_context(" in SERVER
+assert 'parsed.path == "/api/studio-agent-context"' in SERVER
 assert "def acquire_managed_headless_project(" in SERVER
 assert "def release_managed_headless_project(" in SERVER
 assert 'env=session["env"]' in SERVER
@@ -398,5 +459,76 @@ with tempfile.TemporaryDirectory() as temp_dir:
         roots=[drop_root],
     )
     assert archive_matches == [str(archive.resolve())]
+
+
+with tempfile.TemporaryDirectory() as temp_dir:
+    runs_root = Path(temp_dir) / "runs"
+    store = MODULE.JobStore(MODULE.jobs_root_for(runs_root))
+    job_id = store.enqueue(
+        "detect",
+        {
+            "project": "/tmp/studio-ai-demo.eprj3",
+            "schematic": "Schematic1",
+            "page": "P1",
+        },
+    )
+    store.complete(
+        job_id,
+        {
+            "ok": True,
+            "issues": [],
+            "pcb": {"pcbTotal": 1},
+            "pcbBoards": [{"pcbName": "Demo"}],
+        },
+    )
+    cached = MODULE.cache_studio_job_context(
+        {"jobId": job_id},
+        str(runs_root),
+    )
+    assert cached["ok"] is True
+    assert cached["jobId"] == job_id
+    token = cached["agentContextToken"]
+    cache_dir = runs_root / ".detect-cache"
+    assert (cache_dir / f"{token}.detect.json").is_file()
+    assert (cache_dir / f"{token}.context.json").is_file()
+
+
+with tempfile.TemporaryDirectory() as temp_dir:
+    env_file = Path(temp_dir) / ".env.local"
+    secret = "sk-test-value"
+    saved = MODULE.configure_local_model_key(
+        {
+            "envName": "DEEPSEEK_API_KEY",
+            "key": secret,
+        },
+        allowed_env_names={"DEEPSEEK_API_KEY"},
+        env_path=env_file,
+        apply_environment=False,
+    )
+    assert saved == {
+        "ok": True,
+        "envName": "DEEPSEEK_API_KEY",
+        "configured": True,
+        "persistent": True,
+    }
+    assert env_file.is_file()
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    content = env_file.read_text(encoding="utf-8")
+    assert "DEEPSEEK_API_KEY" in content
+    assert secret in content
+
+    cleared = MODULE.configure_local_model_key(
+        {
+            "envName": "DEEPSEEK_API_KEY",
+            "key": "",
+        },
+        allowed_env_names={"DEEPSEEK_API_KEY"},
+        env_path=env_file,
+        apply_environment=False,
+    )
+    assert cleared["configured"] is False
+    assert "DEEPSEEK_API_KEY" not in env_file.read_text(
+        encoding="utf-8"
+    )
 
 print("Studio contract tests passed")

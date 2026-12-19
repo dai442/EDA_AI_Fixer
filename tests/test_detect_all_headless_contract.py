@@ -5,6 +5,7 @@ import importlib.util
 import shutil
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 
@@ -24,6 +25,7 @@ for marker in (
     "def open_headless_session(",
     "def close_headless_session(",
     "def prepare_windows_project_copy(",
+    "convert_epro2_to_eprj3",
     "def project_needs_windows_copy(",
     "EDA_FIXER_SESSION_ID",
     "existing_session_id",
@@ -155,6 +157,46 @@ with tempfile.TemporaryDirectory() as temp_dir:
         assert Path(temporary_root).is_dir()
         shutil.rmtree(temporary_root)
         assert not Path(temporary_root).exists()
+    finally:
+        module._cli_helper_module = original_helper
+
+
+with tempfile.TemporaryDirectory() as temp_dir:
+    temp = Path(temp_dir)
+    archive = temp / "Project.epro2"
+    archive.write_bytes(b"dummy-archive")
+    work_root = temp / "win-work"
+    work_root.mkdir()
+
+    helper = FakeHelper(work_root, "C:\\Temp\\Project.epro2")
+
+    def resolve_layout(path, schematic_name="", page_name=""):
+        helper.calls.append(("resolve", str(path)))
+        return types.SimpleNamespace(kind="epro2")
+
+    def convert_archive(layout, destination_parent, project_name):
+        helper.calls.append(("convert", project_name))
+        root = destination_parent / project_name
+        root.mkdir(parents=True)
+        index = root / f"{project_name}.eprj3"
+        index.write_text("{}", encoding="utf-8")
+        return types.SimpleNamespace(index_path=index)
+
+    helper.resolve_project_layout = resolve_layout
+    helper.convert_epro2_to_eprj3 = convert_archive
+    original_helper = module._cli_helper_module
+    module._cli_helper_module = lambda: helper
+    try:
+        converted, temporary_root = (
+            module.prepare_windows_project_copy(archive)
+        )
+        converted_path = Path(converted)
+        assert converted_path.is_file()
+        assert converted_path.name == "converted-project.eprj3"
+        assert ("convert", "converted-project") in helper.calls
+        scoped_root = Path(temporary_root)
+        assert scoped_root.parent == work_root
+        shutil.rmtree(scoped_root)
     finally:
         module._cli_helper_module = original_helper
 

@@ -444,6 +444,18 @@ def prepare_windows_project_copy(project):
         )
     )
     try:
+        if source.is_file() and source.suffix.lower() == ".epro2":
+            archive_layout = helper.resolve_project_layout(
+                str(source),
+                "",
+                "",
+            )
+            converted = helper.convert_epro2_to_eprj3(
+                archive_layout,
+                temporary_root,
+                "converted-project",
+            )
+            return str(converted.index_path), str(temporary_root)
         if source.is_dir():
             target = temporary_root / source.name
             shutil.copytree(source, target)
@@ -539,13 +551,21 @@ def main():
             open_project = resolve_headless_project_path(
                 args.project
             )
-            if project_needs_windows_copy(open_project):
+            is_epro2 = (
+                Path(open_project).suffix.lower() == ".epro2"
+            )
+            if is_epro2 or project_needs_windows_copy(open_project):
                 execution_project, temporary_project_root = (
                     prepare_windows_project_copy(open_project)
                 )
+                action = (
+                    "EPRO2 工程已转换为临时 EPROJ3"
+                    if is_epro2
+                    else "WSL 工程已复制到 Windows 临时目录"
+                )
                 print(
-                    "[detect-all] WSL 工程已复制到 Windows "
-                    "临时目录: " + execution_project,
+                    "[detect-all] " + action + ": "
+                    + execution_project,
                     file=sys.stderr,
                     flush=True,
                 )

@@ -2,6 +2,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Load local runtime secrets (both files are ignored by Git).
+for env_file in "$ROOT/.env" "$ROOT/.env.local"; do
+  if [ -f "$env_file" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$env_file"
+    set +a
+  fi
+done
 PORT="${EDA_WEB_PORT:-8787}"
 HOST="${EDA_WEB_HOST:-127.0.0.1}"
 TOKEN="${EDA_WEB_TOKEN:-}"

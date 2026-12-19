@@ -86,6 +86,7 @@ READ_ONLY_LOCK_PATHS = frozenset({
     "/api/visual-review",
     "/api/studio-evidence",
     "/api/studio-evidence/capture",
+    "/api/studio-agent-context",
     "/api/agent-context",
     "/api/agent-plan",
     "/api/agent-plan-fill",
@@ -650,6 +651,171 @@ def cache_detect_context(
     )
     cleanup_detect_cache(cache_dir)
     return token
+
+
+def cache_studio_job_context(payload, runs_root):
+    job_id = str(payload.get("jobId", "") or "").strip()
+    if not job_id or not re.fullmatch(r"[A-Za-z0-9._-]+", job_id):
+        raise ValueError("valid detection jobId is required")
+
+    jobs_root = jobs_root_for(runs_root)
+    store = JobStore(jobs_root)
+    job = store.get(job_id)
+    if job is None:
+        raise ValueError("detection job not found")
+    if str(job.get("kind") or "") != "detect":
+        raise ValueError("job is not a detection job")
+    if str(job.get("status") or "") != "succeeded":
+        raise ValueError("detection job has not succeeded")
+
+    detection = job.get("result")
+    if not isinstance(detection, dict):
+        raise ValueError("detection job has no result object")
+
+    job_payload = (
+        job.get("payload")
+        if isinstance(job.get("payload"), dict)
+        else {}
+    )
+    project = normalize_project_path(
+        job_payload.get("project", "")
+    )
+    token = cache_detect_context(
+        detection,
+        project,
+        str(job_payload.get("schematic", "")).strip(),
+        str(job_payload.get("page", "")).strip(),
+        runs_root,
+    )
+    return {
+        "ok": True,
+        "jobId": job_id,
+        "agentContextToken": token,
+    }
+
+
+LOCAL_ENV_FILENAME = ".env.local"
+
+
+def configured_model_key_envs():
+    result = run_binary(
+        [str(PROPOSE_BIN), "--list-models"],
+        timeout=30,
+    )
+    if not result.get("ok"):
+        raise RuntimeError("failed to read configured models")
+    data = result.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("model list returned no data")
+    models = data.get("models")
+    if not isinstance(models, list):
+        raise RuntimeError("model list returned no models")
+    envs = set()
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        env_name = str(model.get("apiKeyEnv") or "").strip()
+        if env_name:
+            envs.add(env_name)
+    return envs
+
+
+def update_local_env_file(path, env_name, value):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pattern = re.compile(
+        r"^\s*(?:export\s+)?"
+        + re.escape(env_name)
+        + r"\s*="
+    )
+    remaining = []
+    if target.is_file():
+        remaining = [
+            line
+            for line in target.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if not pattern.match(line)
+        ]
+    if value:
+        escaped = value.replace("'", "'\"'\"'")
+        remaining.append(
+            f"export {env_name}='{escaped}'"
+        )
+    content = ""
+    if remaining:
+        content = "\n".join(remaining).rstrip("\n") + "\n"
+    fd, temp_name = tempfile.mkstemp(
+        prefix=".env.local-",
+        dir=str(target.parent),
+    )
+    try:
+        with os.fdopen(
+            fd,
+            "w",
+            encoding="utf-8",
+            newline="\n",
+        ) as handle:
+            handle.write(content)
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, target)
+    except Exception:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+    return target
+
+
+def configure_local_model_key(
+    payload,
+    allowed_env_names=None,
+    env_path=None,
+    apply_environment=True,
+):
+    env_name = str(
+        payload.get("envName", "") or ""
+    ).strip().upper()
+    if not re.fullmatch(
+        r"[A-Z][A-Z0-9_]{1,63}",
+        env_name,
+    ):
+        raise ValueError("invalid API key environment name")
+    allowed = (
+        set(allowed_env_names)
+        if allowed_env_names is not None
+        else configured_model_key_envs()
+    )
+    if env_name not in allowed:
+        raise ValueError(
+            "API key environment is not used by configured models"
+        )
+    raw_key = payload.get("key", "")
+    if not isinstance(raw_key, str):
+        raise ValueError("API key must be a string")
+    key = raw_key.strip()
+    if (
+        len(key) > 4096
+        or "\n" in key
+        or "\r" in key
+        or "\\x00" in key
+    ):
+        raise ValueError("invalid API key value")
+    target = (
+        Path(env_path)
+        if env_path
+        else REPO_ROOT / LOCAL_ENV_FILENAME
+    )
+    update_local_env_file(target, env_name, key)
+    if apply_environment:
+        if key:
+            os.environ[env_name] = key
+        else:
+            os.environ.pop(env_name, None)
+    return {
+        "ok": True,
+        "envName": env_name,
+        "configured": bool(key),
+        "persistent": True,
+    }
 
 
 def build_agent_context_file(payload, issue_path, runs_root):
@@ -2121,14 +2287,47 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/models":
-                self.send_json(
-                    run_binary([str(PROPOSE_BIN), "--list-models"], timeout=30)
+                result = run_binary(
+                    [str(PROPOSE_BIN), "--list-models"],
+                    timeout=30,
                 )
+                data = result.get("data")
+                if (
+                    isinstance(data, dict)
+                    and isinstance(data.get("models"), list)
+                ):
+                    for model in data["models"]:
+                        if not isinstance(model, dict):
+                            continue
+                        env_name = str(
+                            model.get("apiKeyEnv") or ""
+                        ).strip()
+                        model["apiKeyConfigured"] = (
+                            True
+                            if not env_name
+                            else bool(os.environ.get(env_name))
+                        )
+                self.send_json(result)
                 return
 
             if parsed.path == "/api/model-compare":
                 self.send_json(
                     run_model_comparison(payload)
+                )
+                return
+
+            if parsed.path == "/api/studio-local-key":
+                self.send_json(
+                    configure_local_model_key(payload)
+                )
+                return
+
+            if parsed.path == "/api/studio-agent-context":
+                self.send_json(
+                    cache_studio_job_context(
+                        payload,
+                        self.runs_root,
+                    )
                 )
                 return
 
