@@ -7,7 +7,32 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#ifdef _WIN32
+#include <process.h>
+inline int test_process_id() {
+    return _getpid();
+}
+inline void test_set_env(const char* name, const char* value, int) {
+    _putenv_s(name, value);
+}
+inline void test_unset_env(const char* name) {
+    _putenv_s(name, "");
+}
+#else
 #include <unistd.h>
+inline int test_process_id() {
+    return static_cast<int>(::getpid());
+}
+inline void test_set_env(
+    const char* name,
+    const char* value,
+    int overwrite) {
+    ::setenv(name, value, overwrite);
+}
+inline void test_unset_env(const char* name) {
+    ::unsetenv(name);
+}
+#endif
 
 int main() {
   using eda_fixer::ProjectLock;
@@ -19,7 +44,7 @@ int main() {
   }
 
   const auto root = std::filesystem::temp_directory_path()
-      / ("eda_fixer_cpp_lock_" + std::to_string(::getpid()));
+      / ("eda_fixer_cpp_lock_" + std::to_string(test_process_id()));
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root);
   const auto project = root / "board.epro2";
@@ -42,20 +67,20 @@ int main() {
   if (project_lock_key(eprj3) != project_lock_key(root)) {
     throw std::runtime_error(".eprj3 index must lock its project directory");
   }
-  ::setenv(
+  test_set_env(
       "EDA_FIXER_LOCK_ROOT",
       (root / "custom-locks").string().c_str(),
       1);
   if (eda_fixer::default_project_lock_root() != root / "custom-locks") {
     throw std::runtime_error("default project lock root override failed");
   }
-  ::unsetenv("EDA_FIXER_LOCK_ROOT");
+  test_unset_env("EDA_FIXER_LOCK_ROOT");
 
-  ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+  test_set_env("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
   if (!eda_fixer::project_lock_held_by_ancestor()) {
     throw std::runtime_error("ancestor lock marker was not detected");
   }
-  ::unsetenv("EDA_FIXER_PROJECT_LOCK_HELD");
+  test_unset_env("EDA_FIXER_PROJECT_LOCK_HELD");
 
   {
     ProjectLock first(
