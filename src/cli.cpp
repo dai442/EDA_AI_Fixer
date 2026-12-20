@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
+#include "process_runner.hpp"
 
 namespace {
 
@@ -27,16 +27,6 @@ void usage() {
         << "  eda-fixer safe-run [safe-run options]\n"
         << "  eda-fixer snapshot [snapshot command]\n\n"
         << "Run '<command> --help' for command-specific options.\n";
-}
-
-std::filesystem::path executable_directory() {
-    std::error_code error;
-    const std::filesystem::path executable =
-        std::filesystem::read_symlink("/proc/self/exe", error);
-    if (error) {
-        return std::filesystem::current_path();
-    }
-    return executable.parent_path();
 }
 
 }  // namespace
@@ -73,28 +63,19 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const std::filesystem::path child = executable_directory() / it->second;
-    if (!std::filesystem::is_regular_file(child)) {
+    const std::filesystem::path child =
+        eda_fixer::tool_executable_path(it->second);
+    std::error_code file_error;
+    if (!std::filesystem::is_regular_file(child, file_error)) {
         std::cerr << "Command binary not found: " << child << '\n';
         return 1;
     }
 
-    std::vector<std::string> storage;
-    storage.reserve(static_cast<std::size_t>(argc - 1));
-    storage.push_back(child.string());
+    std::vector<std::string> arguments;
+    arguments.reserve(static_cast<std::size_t>(argc - 2));
     for (int i = 2; i < argc; ++i) {
-        storage.emplace_back(argv[i]);
+        arguments.emplace_back(argv[i]);
     }
 
-    std::vector<char*> child_argv;
-    child_argv.reserve(storage.size() + 1);
-    for (std::string& argument : storage) {
-        child_argv.push_back(argument.data());
-    }
-    child_argv.push_back(nullptr);
-
-    execv(child.c_str(), child_argv.data());
-
-    std::cerr << "Failed to execute " << child << '\n';
-    return 1;
+    return eda_fixer::run_process_inherit(child, arguments);
 }
