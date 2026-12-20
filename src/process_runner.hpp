@@ -703,6 +703,14 @@ inline CapturedProcessResult run_capture_posix(
 
 }  // namespace process_detail
 
+inline unsigned long current_process_id() {
+#ifdef _WIN32
+    return static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
 inline std::filesystem::path executable_directory() {
 #ifdef _WIN32
     std::array<wchar_t, 32768> buffer{};

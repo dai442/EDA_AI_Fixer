@@ -1,6 +1,7 @@
 #include <array>
 #include <optional>
 #include "project_lock.hpp"
+#include "process_runner.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -17,11 +18,7 @@
 #include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "drc_fingerprint.hpp"
 #include "eda_cli.hpp"
@@ -41,6 +38,14 @@ void handle_interruption(int signal_number) {
 
 bool interruption_requested() {
     return g_interruption_signal != 0;
+}
+
+void mark_project_lock_held() {
+#ifdef _WIN32
+    _putenv_s("EDA_FIXER_PROJECT_LOCK_HELD", "1");
+#else
+    ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+#endif
 }
 
 struct Arguments {
@@ -92,234 +97,78 @@ int fail(const std::string& message) {
 }
 
 fs::path executable_directory() {
-    std::error_code error;
-    const fs::path executable = fs::read_symlink("/proc/self/exe", error);
-    return error ? fs::current_path() : executable.parent_path();
-}
-
-bool drain_pipe(int descriptor, std::string& output) {
-    std::array<char, 4096> buffer{};
-    while (true) {
-        const ssize_t count =
-            read(descriptor, buffer.data(), buffer.size());
-        if (count > 0) {
-            output.append(buffer.data(),
-                          static_cast<std::size_t>(count));
-            continue;
-        }
-        if (count == 0) {
-            return true;
-        }
-        if (errno == EINTR) {
-            continue;
-        }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            return false;
-        }
-        return true;
-    }
-}
-
-void try_reap(pid_t pid, int& status, bool& reaped) {
-    if (reaped) {
-        return;
-    }
-    pid_t waited = 0;
-    do {
-        waited = waitpid(pid, &status, WNOHANG);
-    } while (waited < 0 && errno == EINTR);
-    if (waited == pid) {
-        reaped = true;
-    }
-}
-
-void signal_process_group(pid_t pid, int signal_number) {
-    if (kill(-pid, signal_number) != 0) {
-        kill(pid, signal_number);
-    }
-}
-
-void terminate_child(pid_t pid, int& status, bool& reaped) {
-    signal_process_group(pid, SIGTERM);
-    const auto grace_deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!reaped &&
-           std::chrono::steady_clock::now() < grace_deadline) {
-        try_reap(pid, status, reaped);
-        if (!reaped) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(50));
-        }
-    }
-    if (!reaped) {
-        signal_process_group(pid, SIGKILL);
-        while (!reaped) {
-            const pid_t waited = waitpid(pid, &status, 0);
-            if (waited == pid) {
-                reaped = true;
-            } else if (waited < 0 && errno != EINTR) {
-                break;
-            }
-        }
-    }
+    return eda_fixer::executable_directory();
 }
 
 ProcessResult run_command(const fs::path& executable,
                           const std::vector<std::string>& arguments,
                           bool parse_json,
                           bool honor_interruption = true) {
-    ProcessResult result;
-    if (honor_interruption && interruption_requested()) {
-        result.raw = "interrupted before starting subprocess\n";
-        result.exit_code =
-            128 + static_cast<int>(g_interruption_signal);
-        return result;
-    }
-
-    int output_pipe[2] = {-1, -1};
-    if (pipe(output_pipe) != 0) {
-        result.raw = "pipe failed";
-        return result;
-    }
-
-    const std::string executable_path = executable.string();
-    std::vector<char*> child_arguments;
-    child_arguments.reserve(arguments.size() + 2);
-    child_arguments.push_back(
-        const_cast<char*>(executable_path.c_str()));
-    for (const std::string& argument : arguments) {
-        child_arguments.push_back(
-            const_cast<char*>(argument.c_str()));
-    }
-    child_arguments.push_back(nullptr);
-
-    const pid_t child = fork();
-    if (child < 0) {
-        close(output_pipe[0]);
-        close(output_pipe[1]);
-        result.raw = "fork failed";
-        return result;
-    }
-    if (child == 0) {
-        setpgid(0, 0);
-        std::signal(SIGINT, SIG_DFL);
-        std::signal(SIGTERM, SIG_DFL);
-        std::signal(SIGPIPE, SIG_DFL);
-        close(output_pipe[0]);
-        dup2(output_pipe[1], STDOUT_FILENO);
-        dup2(output_pipe[1], STDERR_FILENO);
-        if (output_pipe[1] > STDERR_FILENO) {
-            close(output_pipe[1]);
-        }
-        execvp(executable_path.c_str(), child_arguments.data());
-        const char* message =
-            "exec failed for requested subprocess\n";
-        write(STDERR_FILENO, message, std::strlen(message));
-        _exit(127);
-    }
-
-    close(output_pipe[1]);
-    setpgid(child, child);
-    const int flags = fcntl(output_pipe[0], F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(output_pipe[0], F_SETFL, flags | O_NONBLOCK);
-    }
-
-    const int timeout_seconds =
+    eda_fixer::ProcessRunOptions options;
+    options.timeout_seconds =
         eda_fixer::subprocess_timeout_seconds();
-    const auto started = std::chrono::steady_clock::now();
-    const auto timeout_deadline =
-        started + std::chrono::seconds(timeout_seconds);
-    std::chrono::steady_clock::time_point child_exit_time{};
-    bool child_exit_seen = false;
-    int status = 0;
-    bool reaped = false;
-    bool output_closed = false;
-    bool interrupted = false;
-    bool timed_out = false;
+    options.honor_interruption = honor_interruption;
+    options.interruption_requested = []() {
+        return interruption_requested();
+    };
+    options.interruption_signal = []() {
+        return static_cast<int>(g_interruption_signal);
+    };
 
-    while (true) {
-        if (!output_closed) {
-            pollfd item{};
-            item.fd = output_pipe[0];
-            item.events = POLLIN | POLLHUP;
-            const int ready = poll(&item, 1, 100);
-            if (ready > 0 &&
-                (item.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
-                output_closed = drain_pipe(output_pipe[0], result.raw);
-            }
-        } else {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(50));
-        }
+    const eda_fixer::CapturedProcessResult captured =
+        eda_fixer::run_process_capture(
+            executable,
+            arguments,
+            options);
 
-        try_reap(child, status, reaped);
-        const auto now = std::chrono::steady_clock::now();
-        if (reaped && output_closed) {
-            break;
+    ProcessResult result;
+    result.exit_code = captured.exit_code;
+    result.raw = captured.raw;
+
+    if (!captured.error.empty()) {
+        if (!result.raw.empty() && result.raw.back() != '\n') {
+            result.raw.push_back('\n');
         }
-        if (reaped) {
-            if (!child_exit_seen) {
-                child_exit_time = now;
-                child_exit_seen = true;
-            } else if (now - child_exit_time >=
-                       std::chrono::milliseconds(250)) {
-                break;
-            }
-        }
-        if (!interrupted && honor_interruption &&
-            interruption_requested()) {
-            interrupted = true;
-            break;
-        }
-        if (now >= timeout_deadline) {
-            timed_out = true;
-            break;
+        result.raw += captured.error;
+        if (result.raw.empty() || result.raw.back() != '\n') {
+            result.raw.push_back('\n');
         }
     }
 
-    if (interrupted || timed_out) {
-        terminate_child(child, status, reaped);
-    }
-    close(output_pipe[0]);
-
-    if (interrupted) {
-        result.exit_code =
-            128 + static_cast<int>(g_interruption_signal);
-    } else if (timed_out) {
-        result.exit_code = kTimeoutExitCode;
+    if (captured.timed_out) {
         std::cerr << "[safe-run] subprocess timed out after "
-                  << timeout_seconds << "s: "
+                  << options.timeout_seconds << "s: "
                   << executable.filename().string() << '\n';
-    } else if (WIFEXITED(status)) {
-        result.exit_code = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        result.exit_code = 128 + WTERMSIG(status);
-    } else {
-        result.exit_code = 1;
     }
 
     if (parse_json) {
-        const std::size_t start = result.raw.find('{');
-        const std::size_t end = result.raw.rfind('}');
-        if (start != std::string::npos && end != std::string::npos &&
-            end >= start) {
+        const std::size_t json_start = result.raw.find('{');
+        const std::size_t json_end = result.raw.rfind('}');
+        if (json_start != std::string::npos &&
+            json_end != std::string::npos &&
+            json_end >= json_start) {
             try {
-                result.value =
-                    json::parse(result.raw.substr(start, end - start + 1));
+                result.value = json::parse(
+                    result.raw.substr(
+                        json_start,
+                        json_end - json_start + 1));
             } catch (const std::exception&) {
                 result.value = nullptr;
             }
         }
     }
+
     return result;
 }
 
 ProcessResult run_tool(const std::string& name,
                        const std::vector<std::string>& arguments,
                        bool honor_interruption = true) {
-    return run_command(executable_directory() / name, arguments, true,
-                       honor_interruption);
+    return run_command(
+        eda_fixer::tool_executable_path(name),
+        arguments,
+        true,
+        honor_interruption);
 }
 
 std::size_t drc_count(const json& result) {
@@ -457,7 +306,7 @@ bool write_json_atomic(
 
     const fs::path temporary =
         path.string() + ".tmp." +
-        std::to_string(static_cast<long long>(getpid()));
+        std::to_string(static_cast<long long>(eda_fixer::current_process_id()));
     {
         std::ofstream output(
             temporary, std::ios::binary | std::ios::trunc);
@@ -476,6 +325,49 @@ bool write_json_atomic(
         output.close();
     }
 
+#ifdef _WIN32
+    const std::wstring temporary_wide = temporary.wstring();
+    const std::wstring path_wide = path.wstring();
+
+    HANDLE flush_handle = ::CreateFileW(
+        temporary_wide.c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (flush_handle == INVALID_HANDLE_VALUE) {
+        const DWORD flush_error = ::GetLastError();
+        fs::remove(temporary, filesystem_error);
+        error = "open failed: Windows error " +
+            std::to_string(static_cast<unsigned long>(flush_error));
+        return false;
+    }
+
+    const BOOL flushed = ::FlushFileBuffers(flush_handle);
+    const DWORD flush_error =
+        flushed ? ERROR_SUCCESS : ::GetLastError();
+    ::CloseHandle(flush_handle);
+
+    if (!flushed) {
+        fs::remove(temporary, filesystem_error);
+        error = "FlushFileBuffers failed: Windows error " +
+            std::to_string(static_cast<unsigned long>(flush_error));
+        return false;
+    }
+
+    if (!::MoveFileExW(
+            temporary_wide.c_str(),
+            path_wide.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD rename_error = ::GetLastError();
+        fs::remove(temporary, filesystem_error);
+        error = "atomic replace failed: Windows error " +
+            std::to_string(static_cast<unsigned long>(rename_error));
+        return false;
+    }
+#else
     const int descriptor = ::open(temporary.c_str(), O_RDONLY);
     if (descriptor < 0) {
         const int open_errno = errno;
@@ -520,6 +412,7 @@ bool write_json_atomic(
             return false;
         }
     }
+#endif
     return true;
 }
 
@@ -937,7 +830,7 @@ int recover_persisted_transaction(const std::string& journal_argument) {
         } catch (const std::exception& error) {
             return fail(error.what());
         }
-        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+        mark_project_lock_held();
     }
 
     transaction = read_json_object(journal_path);
@@ -1179,7 +1072,11 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, handle_interruption);
     std::signal(SIGTERM, handle_interruption);
+#ifdef _WIN32
+    std::signal(SIGBREAK, handle_interruption);
+#else
     std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     if (!args.recover_transaction.empty()) {
         return recover_persisted_transaction(
@@ -1227,7 +1124,7 @@ int main(int argc, char** argv) {
         } catch (const std::exception& error) {
             return fail(error.what());
         }
-        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+        mark_project_lock_held();
     }
 
     std::ifstream plan_input(args.plan, std::ios::binary);
