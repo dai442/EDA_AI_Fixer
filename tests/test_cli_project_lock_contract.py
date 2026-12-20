@@ -59,7 +59,8 @@ for marker in (
     "eda_fixer::project_lock_held_by_ancestor()",
     "eda_fixer::default_project_lock_root()",
     '"fix:rollback"',
-    '::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);',
+    'eda_fixer::set_process_environment(',
+    '"EDA_FIXER_PROJECT_LOCK_HELD", "1"',
 ):
     assert marker in FIX, marker
 

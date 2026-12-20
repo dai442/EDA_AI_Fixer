@@ -10,11 +10,11 @@
 #include <string>
 #include <vector>
 
-#include <sys/wait.h>
 
 #include "eda_cli.hpp"
 #include "json.hpp"
 #include "process_timeout.hpp"
+#include "process_runner.hpp"
 
 namespace {
 
@@ -82,38 +82,39 @@ std::string shell_quote(const std::string& value) {
 }
 
 fs::path executable_directory() {
-    std::error_code error;
-    const fs::path executable = fs::read_symlink("/proc/self/exe", error);
-    return error ? fs::current_path() : executable.parent_path();
+    return eda_fixer::executable_directory();
 }
 
 ProcessResult run_executable(const fs::path& executable,
                              const std::vector<std::string>& arguments,
-                             int timeout_seconds = 0) {
-    std::ostringstream command;
-    if (timeout_seconds > 0) {
-        command << eda_fixer::timeout_prefix(timeout_seconds);
+                             int timeout_seconds = -1) {
+    if (timeout_seconds < 0) {
+        timeout_seconds =
+            eda_fixer::subprocess_timeout_seconds();
     }
-    command << shell_quote(executable.string());
-    for (const std::string& argument : arguments) {
-        command << ' ' << shell_quote(argument);
-    }
-    command << " 2>&1";
+
+    eda_fixer::ProcessRunOptions options;
+    options.timeout_seconds = timeout_seconds;
+
+    const eda_fixer::CapturedProcessResult captured =
+        eda_fixer::run_process_capture(
+            executable,
+            arguments,
+            options);
 
     ProcessResult result;
-    FILE* pipe = popen(command.str().c_str(), "r");
-    if (pipe == nullptr) {
-        result.raw = "popen failed";
-        return result;
-    }
+    result.exit_code = captured.exit_code;
+    result.raw = captured.raw;
 
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        result.raw += buffer.data();
+    if (!captured.error.empty()) {
+        if (!result.raw.empty() && result.raw.back() != '\n') {
+            result.raw.push_back('\n');
+        }
+        result.raw += captured.error;
+        if (result.raw.empty() || result.raw.back() != '\n') {
+            result.raw.push_back('\n');
+        }
     }
-    const int status = pclose(pipe);
-    result.exit_code =
-        WIFEXITED(status) ? WEXITSTATUS(status) : status;
 
     std::size_t start = result.raw.rfind("\n{");
     if (start != std::string::npos) {
@@ -121,22 +122,27 @@ ProcessResult run_executable(const fs::path& executable,
     } else {
         start = result.raw.find('{');
     }
+
     const std::size_t end = result.raw.rfind('}');
-    if (start != std::string::npos && end != std::string::npos &&
+    if (start != std::string::npos &&
+        end != std::string::npos &&
         end >= start) {
         try {
-            result.value =
-                json::parse(result.raw.substr(start, end - start + 1));
+            result.value = json::parse(
+                result.raw.substr(start, end - start + 1));
         } catch (const std::exception&) {
             result.value = nullptr;
         }
     }
+
     return result;
 }
 
 ProcessResult run_tool(const std::string& name,
                        const std::vector<std::string>& arguments) {
-    return run_executable(executable_directory() / name, arguments);
+    return run_executable(
+        eda_fixer::tool_executable_path(name),
+        arguments);
 }
 
 fs::path find_repo_script(const std::string& relative) {
@@ -162,12 +168,7 @@ fs::path find_repo_script(const std::string& relative) {
 }
 
 std::string python_executable() {
-    if (const char* value = std::getenv("EDA_FIXER_PYTHON")) {
-        if (*value != '\0') {
-            return value;
-        }
-    }
-    return "python3";
+    return eda_fixer::default_python_executable();
 }
 
 bool write_json(const fs::path& path, const json& value) {

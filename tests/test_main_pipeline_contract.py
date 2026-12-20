@@ -10,6 +10,9 @@ resume_source = (ROOT / "src" / "resume.cpp").read_text(encoding="utf-8")
 plan_source = (ROOT / "src" / "plan.cpp").read_text(encoding="utf-8")
 fix_source = (ROOT / "src" / "fix.cpp").read_text(encoding="utf-8")
 safe_run_source = (ROOT / "src" / "safe_run.cpp").read_text(encoding="utf-8")
+process_runner_header = (ROOT / "src" / "process_runner.hpp").read_text(
+    encoding="utf-8"
+)
 eda_api_source = (ROOT / "src" / "eda_api.cpp").read_text(encoding="utf-8")
 timeout_header = (ROOT / "src" / "process_timeout.hpp").read_text(
     encoding="utf-8"
@@ -74,8 +77,13 @@ for source in (
 assert "timeout -k 5s 300s" not in eda_api_source
 assert "std::signal(SIGTERM" in safe_run_source
 assert '"interrupted"' in safe_run_source
-assert "terminate_child(" in safe_run_source
-assert "popen(" not in safe_run_source
+assert "run_process_capture(" in safe_run_source
+assert "terminate_posix_child(" in process_runner_header
+assert "CreateJobObjectW(" in process_runner_header
+assert "TerminateJobObject(" in process_runner_header
+for source in (fix_source, run_source, resume_source, safe_run_source):
+    assert "process_runner.hpp" in source
+    assert "popen(" not in source
 
 spec = importlib.util.spec_from_file_location(
     "detect_all_contract",

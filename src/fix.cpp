@@ -6,24 +6,22 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <poll.h>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "json.hpp"
 #include "eda_cli.hpp"
 #include "policy.hpp"
 #include "process_timeout.hpp"
+#include "process_runner.hpp"
+#include "platform_io.hpp"
 
 namespace {
 
@@ -130,77 +128,36 @@ std::string shell_quote(const std::string& value) {
 }
 
 fs::path executable_directory() {
-    std::error_code error;
-    const fs::path executable = fs::read_symlink("/proc/self/exe", error);
-    return error ? fs::current_path() : executable.parent_path();
+    return eda_fixer::executable_directory();
 }
 
 ProcessResult run_process(const fs::path& executable,
                           const std::vector<std::string>& arguments,
                           int timeout_seconds = 0) {
-    std::ostringstream command;
-    if (timeout_seconds > 0) {
-        command << eda_fixer::timeout_prefix(timeout_seconds);
-    }
-    command << shell_quote(executable.string());
-    for (const std::string& argument : arguments) {
-        command << ' ' << shell_quote(argument);
-    }
-    command << " 2>&1";
+    eda_fixer::ProcessRunOptions options;
+    options.timeout_seconds = timeout_seconds;
+    options.heartbeat_label =
+        "[fix] waiting for " + executable.filename().string();
+
+    const eda_fixer::CapturedProcessResult captured =
+        eda_fixer::run_process_capture(
+            executable,
+            arguments,
+            options);
 
     ProcessResult result;
-    FILE* pipe = popen(command.str().c_str(), "r");
-    if (pipe == nullptr) {
-        result.raw = "popen failed";
-        return result;
-    }
+    result.exit_code = captured.exit_code;
+    result.raw = captured.raw;
 
-    const int descriptor = fileno(pipe);
-    const auto started = std::chrono::steady_clock::now();
-    auto last_heartbeat = started;
-    bool finished = false;
-    while (!finished) {
-        pollfd item{};
-        item.fd = descriptor;
-        item.events = POLLIN | POLLHUP;
-        const int ready = poll(&item, 1, 1000);
-        if (ready < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            break;
+    if (!captured.error.empty()) {
+        if (!result.raw.empty() && result.raw.back() != '\n') {
+            result.raw.push_back('\n');
         }
-        if (ready == 0) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now - last_heartbeat >= std::chrono::seconds(5)) {
-                const auto elapsed =
-                    std::chrono::duration_cast<std::chrono::seconds>(
-                        now - started)
-                        .count();
-                std::cerr << "[fix] waiting for "
-                          << executable.filename().string()
-                          << " (" << elapsed << "s)\n";
-                last_heartbeat = now;
-            }
-            continue;
-        }
-
-        std::array<char, 4096> buffer{};
-        const ssize_t count =
-            read(descriptor, buffer.data(), buffer.size());
-        if (count > 0) {
-            result.raw.append(buffer.data(),
-                              static_cast<std::size_t>(count));
-        } else if (count == 0) {
-            finished = true;
-        } else if (errno != EAGAIN && errno != EWOULDBLOCK &&
-                   errno != EINTR) {
-            break;
+        result.raw += captured.error;
+        if (result.raw.empty() || result.raw.back() != '\n') {
+            result.raw.push_back('\n');
         }
     }
-    const int status = pclose(pipe);
-    result.exit_code =
-        WIFEXITED(status) ? WEXITSTATUS(status) : status;
 
     std::size_t start = result.raw.rfind("\n{");
     if (start != std::string::npos) {
@@ -208,22 +165,27 @@ ProcessResult run_process(const fs::path& executable,
     } else {
         start = result.raw.find('{');
     }
+
     const std::size_t end = result.raw.rfind('}');
-    if (start != std::string::npos && end != std::string::npos &&
+    if (start != std::string::npos &&
+        end != std::string::npos &&
         end >= start) {
         try {
-            result.value =
-                json::parse(result.raw.substr(start, end - start + 1));
+            result.value = json::parse(
+                result.raw.substr(start, end - start + 1));
         } catch (const std::exception&) {
             result.value = nullptr;
         }
     }
+
     return result;
 }
 
 ProcessResult run_tool(const std::string& name,
                        const std::vector<std::string>& arguments) {
-    return run_process(executable_directory() / name, arguments);
+    return run_process(
+        eda_fixer::tool_executable_path(name),
+        arguments);
 }
 
 json read_json(const fs::path& path) {
@@ -248,7 +210,7 @@ bool write_json(const fs::path& path, const json& value) {
 
     const fs::path temporary =
         path.string() + ".tmp." +
-        std::to_string(static_cast<long long>(getpid()));
+        std::to_string(static_cast<long long>(eda_fixer::current_process_id()));
     {
         std::ofstream output(
             temporary, std::ios::binary | std::ios::trunc);
@@ -265,35 +227,14 @@ bool write_json(const fs::path& path, const json& value) {
         output.close();
     }
 
-    const int descriptor = ::open(temporary.c_str(), O_RDONLY);
-    if (descriptor < 0) {
-        fs::remove(temporary, filesystem_error);
-        return false;
-    }
-    const int sync_result = ::fsync(descriptor);
-    ::close(descriptor);
-    if (sync_result != 0) {
+    std::string io_error;
+    if (!eda_fixer::flush_file_durable(temporary, io_error) ||
+        !eda_fixer::replace_file_atomic(temporary, path, io_error) ||
+        !eda_fixer::fsync_parent_directory(parent, io_error)) {
         fs::remove(temporary, filesystem_error);
         return false;
     }
 
-    fs::rename(temporary, path, filesystem_error);
-    if (filesystem_error) {
-        fs::remove(temporary, filesystem_error);
-        return false;
-    }
-    if (!parent.empty()) {
-        const int directory =
-            ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
-        if (directory < 0) {
-            return false;
-        }
-        const int directory_sync = ::fsync(directory);
-        ::close(directory);
-        if (directory_sync != 0) {
-            return false;
-        }
-    }
     return true;
 }
 
@@ -1437,7 +1378,10 @@ int rollback_run(const Arguments& args) {
         } catch (const std::exception& error) {
             return fail(error.what());
         }
-        ::setenv("EDA_FIXER_PROJECT_LOCK_HELD", "1", 1);
+        if (!eda_fixer::set_process_environment(
+            "EDA_FIXER_PROJECT_LOCK_HELD", "1")) {
+        return fail("Cannot set project lock marker");
+    }
     }
 
     const std::string session_id =
