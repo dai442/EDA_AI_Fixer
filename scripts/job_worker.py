@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +23,10 @@ from project_lock import (
     ProjectLock,
     ProjectLockTimeout,
     default_lock_root,
+)
+from process_control import (
+    popen_group_kwargs,
+    terminate_process_tree,
 )
 
 
@@ -93,7 +96,7 @@ def _run_detect_job_unlocked(
             errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            **popen_group_kwargs(hide_window=True),
         )
     except OSError as error:
         return store.fail(job_id, f"unable to start detect worker: {error}")
@@ -172,29 +175,17 @@ def _run_detect_job_unlocked(
         current = store.get(job_id)
         if current and current.get("cancel_requested"):
             cancelled = True
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=max(0.1, float(cancel_grace)))
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
+            terminate_process_tree(
+                process,
+                grace_seconds=max(0.1, float(cancel_grace)),
+            )
             break
         time.sleep(0.2)
 
     try:
         process.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
+        terminate_process_tree(process, grace_seconds=0.1)
     stdout_thread.join(timeout=5.0)
     stderr_thread.join(timeout=5.0)
 
