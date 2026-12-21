@@ -18,7 +18,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -52,15 +51,67 @@ from detect_all import (
 from eprj3_mutation_runner import discover_eda_cli
 from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
 from job_store import JobStore
+from process_control import (
+    popen_group_kwargs,
+    restrict_file_to_current_user,
+    terminate_process_tree,
+)
 
 PROJECT_LOCK_ROOT = default_lock_root()
 JOB_WORKER_SCRIPT = REPO_ROOT / "scripts" / "job_worker.py"
-FIX_BIN = REPO_ROOT / "build" / "eda-fixer"
-CONTEXT_BIN = REPO_ROOT / "build" / "context"
-DETECT_BIN = REPO_ROOT / "build" / "detect"
-PROPOSE_BIN = REPO_ROOT / "build" / "propose"
-DECIDE_BIN = REPO_ROOT / "build" / "decide"
-VISUAL_CAPTURE_BIN = REPO_ROOT / "build" / "visual_capture"
+BINARY_SUFFIX = ".exe" if os.name == "nt" else ""
+
+
+def resolve_binary_path(name: str) -> Path:
+    filename = name + BINARY_SUFFIX
+    candidates: list[Path] = []
+
+    override_dir = os.environ.get("EDA_FIXER_BIN_DIR", "").strip()
+    if override_dir:
+        candidates.append(Path(override_dir) / filename)
+
+    if getattr(sys, "frozen", False):
+        frozen_base = Path(
+            getattr(sys, "_MEIPASS", Path(sys.executable).parent)
+        )
+        candidates.extend(
+            [
+                Path(sys.executable).parent / "bin" / filename,
+                frozen_base / "bin" / filename,
+                frozen_base / filename,
+            ]
+        )
+
+    if os.name == "nt":
+        candidates.extend(
+            [
+                REPO_ROOT / "build-windows" / "Release" / filename,
+                REPO_ROOT / "build-windows" / filename,
+                REPO_ROOT / "build" / "Release" / filename,
+                REPO_ROOT / "build" / filename,
+                REPO_ROOT / "bin" / filename,
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                REPO_ROOT / "build" / filename,
+                REPO_ROOT / "bin" / filename,
+            ]
+        )
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0] if candidates else REPO_ROOT / "build" / filename
+
+
+FIX_BIN = resolve_binary_path("eda-fixer")
+CONTEXT_BIN = resolve_binary_path("context")
+DETECT_BIN = resolve_binary_path("detect")
+PROPOSE_BIN = resolve_binary_path("propose")
+DECIDE_BIN = resolve_binary_path("decide")
+VISUAL_CAPTURE_BIN = resolve_binary_path("visual_capture")
 DETECT_ALL = REPO_ROOT / "scripts" / "detect_all.py"
 STUDIO_EVIDENCE_MODES = (
     ("projected", "跨层投影检查"),
@@ -334,18 +385,11 @@ def web_cancel_grace_seconds() -> int:
 
 
 def stop_process_group(process, grace_seconds: int):
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    try:
-        return process.communicate(timeout=grace_seconds)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        return process.communicate()
+    terminate_process_tree(
+        process,
+        grace_seconds=grace_seconds,
+    )
+    return process.communicate()
 
 
 def run_fix(
@@ -373,7 +417,7 @@ def run_fix(
         text=True,
         encoding="utf-8",
         errors="replace",
-        start_new_session=True,
+        **popen_group_kwargs(hide_window=True),
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -404,7 +448,7 @@ def run_binary(command: list[str], timeout: int = 300, env=None):
         text=True,
         encoding="utf-8",
         errors="replace",
-        start_new_session=True,
+        **popen_group_kwargs(hide_window=True),
         env=env,
     )
     try:
@@ -757,7 +801,7 @@ def update_local_env_file(path, env_name, value):
             newline="\n",
         ) as handle:
             handle.write(content)
-        os.chmod(temp_name, 0o600)
+        restrict_file_to_current_user(temp_name)
         os.replace(temp_name, target)
     except Exception:
         Path(temp_name).unlink(missing_ok=True)
@@ -1811,7 +1855,7 @@ def spawn_detect_worker(jobs_root):
             cwd=str(REPO_ROOT),
             stdout=log_handle,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **popen_group_kwargs(hide_window=True),
         )
     return process.pid
 

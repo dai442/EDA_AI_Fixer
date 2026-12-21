@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import getpass
 import os
 import signal
 import subprocess
@@ -160,3 +161,38 @@ def terminate_process_tree(
     except OSError:
         pass
     process.wait()
+
+
+def restrict_file_to_current_user(path: str | Path) -> None:
+    target = str(path)
+
+    if os.name != "nt":
+        os.chmod(target, 0o600)
+        return
+
+    username = os.environ.get("USERNAME") or getpass.getuser()
+    if not username:
+        raise OSError("unable to determine current Windows user")
+
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(
+        [
+            "icacls",
+            target,
+            "/inheritance:r",
+            "/grant:r",
+            f"{username}:F",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=no_window,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise OSError(
+            f"icacls failed for {target}: {detail or result.returncode}"
+        )
