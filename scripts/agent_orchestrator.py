@@ -34,6 +34,7 @@ Rules:
 - Reserve the last available turn for the final model-proposal-v1 JSON object.
 - Write diagnosis, assumptions, uncertainties, and action rationales in Simplified Chinese.
 - Every action must reference evidence IDs actually returned by a tool.
+- Use exact evidenceId values returned by tool results. Never use issueId, componentId, net name, file path, or a guessed ID as evidenceId.
 - Prefer abstain or need_more_evidence when evidence is insufficient.
 - Final answer must be one JSON object only, with schemaVersion model-proposal-v1.
 - executionAllowed must be false and requiresHumanApproval must be true.
@@ -616,9 +617,21 @@ class AgentOrchestrator:
             rounds += 1
             allow_tools = round_index < self.max_tool_rounds - 1
             if not allow_tools:
+                allowed_evidence = ", ".join(
+                    sorted(known_evidence_ids)
+                ) or "(none)"
                 messages.append({
                     "role": "user",
-                    "content": FINALIZATION_PROMPT,
+                    "content": (
+                        FINALIZATION_PROMPT
+                        + " Observed evidence IDs: "
+                        + allowed_evidence
+                        + ". Copy only these exact evidenceId values into "
+                        + "diagnosis.evidenceIds and action.evidenceIds. "
+                        + "Never use issueId, componentId, net name, file path, "
+                        + "or a guessed ID as evidenceId. If none of these IDs "
+                        + "support an action, use abstain or need_more_evidence."
+                    ),
                 })
             try:
                 response = self._chat(messages, allow_tools=allow_tools)
@@ -710,11 +723,75 @@ class AgentOrchestrator:
                     rounds=rounds,
                     known_evidence_ids=known_evidence_ids,
                 )
-            return self._finalize_proposal(
+            result = self._finalize_proposal(
                 candidate,
                 rounds=rounds,
                 known_evidence_ids=known_evidence_ids,
             )
+            result_errors = [
+                str(item) for item in (result.get("errors") or [])
+            ]
+            if (
+                not result.get("ok")
+                and any(
+                    "proposal cites unobserved evidence" in item
+                    for item in result_errors
+                )
+            ):
+                allowed_evidence = ", ".join(
+                    sorted(known_evidence_ids)
+                ) or "(none)"
+                repair_messages = list(messages)
+                repair_messages.append({
+                    "role": "assistant",
+                    "content": _extract_content_text(
+                        message.get("content")
+                    ),
+                })
+                repair_messages.append({
+                    "role": "user",
+                    "content": (
+                        "Your previous proposal cited evidence IDs that were "
+                        + "not observed during this run. Use only these exact "
+                        + "observed evidence IDs: "
+                        + allowed_evidence
+                        + ". Return one corrected model-proposal-v1 JSON "
+                        + "object. Do not call tools. If the observed evidence "
+                        + "cannot support an action, set diagnosis.outcome to "
+                        + "abstain or need_more_evidence."
+                    ),
+                })
+                try:
+                    repaired_response = self._chat(
+                        repair_messages,
+                        allow_tools=False,
+                    )
+                    repaired_message = self._response_message(
+                        repaired_response
+                    )
+                    repaired_candidate = _extract_json_object(
+                        repaired_message.get("content")
+                    )
+                except Exception:
+                    repaired_candidate = None
+
+                if repaired_candidate is not None:
+                    repaired_result = self._finalize_proposal(
+                        repaired_candidate,
+                        rounds=rounds,
+                        known_evidence_ids=known_evidence_ids,
+                    )
+                    repaired_errors = " ".join(
+                        str(item)
+                        for item in (repaired_result.get("errors") or [])
+                    )
+                    if (
+                        repaired_result.get("ok")
+                        or "proposal cites unobserved evidence"
+                        not in repaired_errors
+                    ):
+                        return repaired_result
+            return result
 
         return self._error_result(
             "maximum tool rounds exceeded",
