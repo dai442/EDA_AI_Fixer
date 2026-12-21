@@ -11,6 +11,7 @@ $DistRoot = Join-Path $DistParent "EDA-AI-Fixer"
 $BinDir = Join-Path $DistRoot "bin"
 $WebDir = Join-Path $DistRoot "web"
 $ScriptsDir = Join-Path $DistRoot "scripts"
+$AssetsDir = Join-Path $DistRoot "assets"
 $RuntimeRoot = Join-Path $DistRoot "runtime\python"
 
 if (-not $PythonSource) {
@@ -72,6 +73,7 @@ foreach ($directory in @(
     $BinDir,
     $WebDir,
     $ScriptsDir,
+    $AssetsDir,
     $RuntimeRoot
 )) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
@@ -104,6 +106,12 @@ foreach ($name in $webFiles) {
 Get-ChildItem -LiteralPath (Join-Path $RepoRoot "scripts") `
     -Filter "*.py" -File |
     Copy-Item -Destination $ScriptsDir -Force
+
+$iconSource = Join-Path (Join-Path $RepoRoot "desktop") "EDA-AI-Fixer.ico"
+if (Test-Path -LiteralPath $iconSource) {
+    Copy-Item -LiteralPath $iconSource `
+        -Destination (Join-Path $AssetsDir "EDA-AI-Fixer.ico") -Force
+}
 
 foreach ($name in @(
     "models.example.json",
