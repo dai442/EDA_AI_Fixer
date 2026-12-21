@@ -60,6 +60,9 @@ from process_control import (
 
 PROJECT_LOCK_ROOT = default_lock_root()
 JOB_WORKER_SCRIPT = REPO_ROOT / "scripts" / "job_worker.py"
+AGENT_ORCHESTRATOR_SCRIPT = (
+    REPO_ROOT / "scripts" / "agent_orchestrator.py"
+)
 BINARY_SUFFIX = ".exe" if os.name == "nt" else ""
 
 
@@ -138,6 +141,7 @@ READ_ONLY_LOCK_PATHS = frozenset({
     "/api/visual-review",
     "/api/studio-evidence",
     "/api/studio-evidence/capture",
+    "/api/agent-run",
     "/api/studio-agent-context",
     "/api/agent-context",
     "/api/agent-plan",
@@ -736,6 +740,160 @@ def cache_studio_job_context(payload, runs_root):
         "ok": True,
         "jobId": job_id,
         "agentContextToken": token,
+    }
+
+
+def run_studio_agent(payload, runs_root):
+    job_id = str(payload.get("jobId", "") or "").strip()
+    if not job_id or not re.fullmatch(r"[A-Za-z0-9.\_-]+", job_id):
+        raise ValueError("valid detection jobId is required")
+
+    store = JobStore(jobs_root_for(runs_root))
+    job = store.get(job_id)
+    if job is None:
+        raise ValueError("detection job not found")
+    if str(job.get("kind") or "") != "detect":
+        raise ValueError("job is not a detection job")
+    if str(job.get("status") or "") != "succeeded":
+        raise ValueError("detection job has not succeeded")
+
+    detection = job.get("result")
+    if not isinstance(detection, dict):
+        raise ValueError("detection job has no result object")
+
+    job_payload = (
+        job.get("payload")
+        if isinstance(job.get("payload"), dict)
+        else {}
+    )
+    project = normalize_project_path(job_payload.get("project", ""))
+    schematic = str(job_payload.get("schematic", "")).strip()
+    page = str(job_payload.get("page", "")).strip()
+
+    detect_path = None
+    context_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-agent-detect.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            cached_detect = {
+                key: value
+                for key, value in detection.items()
+                if key != "planActions"
+            }
+            json.dump(cached_detect, handle, ensure_ascii=False)
+            detect_path = Path(handle.name)
+
+        context_info = {
+            "projectPath": project,
+            "projectId": str(
+                job_payload.get("projectId")
+                or detection.get("projectId")
+                or ""
+            ),
+            "schematicName": schematic,
+            "pageName": page,
+            "available": detection.get("available", []),
+        }
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix="-agent-context.json",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            json.dump(context_info, handle, ensure_ascii=False)
+            context_path = Path(handle.name)
+
+        script = Path(AGENT_ORCHESTRATOR_SCRIPT)
+        if not script.is_file():
+            raise RuntimeError(
+                "agent orchestrator script not found: " + str(script)
+            )
+
+        request_text = str(
+            payload.get("request")
+            or "Diagnose all detected issues and propose safe repair candidates."
+        ).strip()
+        model_name = str(payload.get("model", "") or "").strip()
+        focus_issue_id = str(
+            payload.get("focusIssueId", "") or ""
+        ).strip()
+        max_rounds_raw = payload.get("maxToolRounds", 6)
+        try:
+            max_rounds = int(max_rounds_raw)
+        except (TypeError, ValueError) as error:
+            raise ValueError("maxToolRounds must be an integer") from error
+        if max_rounds < 1 or max_rounds > 12:
+            raise ValueError("maxToolRounds must be between 1 and 12")
+
+        command = [
+            sys.executable,
+            "-u",
+            str(script),
+            "--detect-file",
+            str(detect_path),
+            "--context-file",
+            str(context_path),
+            "--request",
+            request_text,
+            "--max-tool-rounds",
+            str(max_rounds),
+        ]
+        if model_name:
+            command.extend(["--model", model_name])
+        if focus_issue_id:
+            command.extend(["--focus-issue-id", focus_issue_id])
+
+        rules_path = Path(
+            os.environ.get(
+                "EDA_RULES_FILE",
+                str(REPO_ROOT / "rules.json"),
+            )
+        )
+        if rules_path.is_file():
+            command.extend(["--rules-file", str(rules_path)])
+
+        result = run_binary(
+            command,
+            timeout=subprocess_timeout_seconds(),
+        )
+    finally:
+        if detect_path is not None:
+            detect_path.unlink(missing_ok=True)
+        if context_path is not None:
+            context_path.unlink(missing_ok=True)
+
+    data = result.get("data")
+    agent_run = (
+        data
+        if isinstance(data, dict)
+        and data.get("schemaVersion") == "agent-run-v1"
+        else None
+    )
+    if agent_run is None:
+        detail = (
+            result.get("stderr")
+            or result.get("stdout")
+            or "agent orchestrator did not return agent-run-v1"
+        )
+        return {
+            "ok": False,
+            "jobId": job_id,
+            "agentRun": None,
+            "readOnly": True,
+            "executionAllowed": False,
+            "error": str(detail).strip(),
+        }
+
+    return {
+        "ok": True,
+        "jobId": job_id,
+        "agentRun": agent_run,
+        "readOnly": True,
+        "executionAllowed": False,
     }
 
 
@@ -2364,6 +2522,17 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/studio-local-key":
                 self.send_json(
                     configure_local_model_key(payload)
+                )
+                return
+
+            if parsed.path == "/api/agent-run":
+                response = run_studio_agent(
+                    payload,
+                    self.runs_root,
+                )
+                self.send_json(
+                    response,
+                    200 if response.get("ok") else 502,
                 )
                 return
 

@@ -170,4 +170,73 @@ with tempfile.TemporaryDirectory() as temporary:
         fake_run.name, str(runs_root)
     ) == fake_run
 
+
+    fake_script = runs_root / "fake_agent_orchestrator.py"
+    fake_script_content = "\n".join([
+        "import json",
+        "import sys",
+        "from pathlib import Path",
+        "args = sys.argv[1:]",
+        "def arg(name):",
+        "    index = args.index(name)",
+        "    return args[index + 1] if index + 1 < len(args) else ''",
+        "detect = json.loads(Path(arg('--detect-file')).read_text(encoding='utf-8'))",
+        "context = json.loads(Path(arg('--context-file')).read_text(encoding='utf-8'))",
+        "print(json.dumps({",
+        "    'schemaVersion': 'agent-run-v1',",
+        "    'ok': True,",
+        "    'status': 'completed',",
+        "    'echo': {",
+        "        'issueCount': len(detect.get('issues', [])),",
+        "        'hasPlanActions': 'planActions' in detect,",
+        "        'projectPath': context.get('projectPath', ''),",
+        "        'modelArg': arg('--model'),",
+        "        'focusArg': arg('--focus-issue-id'),",
+        "    },",
+        "}))",
+    ])
+    fake_script.write_text(fake_script_content, encoding="utf-8")
+
+    jobs_store = server.JobStore(
+        server.jobs_root_for(str(runs_root))
+    )
+    job_id = jobs_store.enqueue(
+        "detect",
+        {
+            "project": "/tmp/demo.epro2",
+            "schematic": "Main",
+            "page": "Sheet_1",
+            "projectId": "pid-1",
+        },
+    )
+    claimed = jobs_store.claim_next("detect")
+    assert claimed is not None and claimed["id"] == job_id
+    jobs_store.complete(job_id, detect)
+
+    original_script = server.AGENT_ORCHESTRATOR_SCRIPT
+    server.AGENT_ORCHESTRATOR_SCRIPT = fake_script
+    try:
+        agent_result = server.run_studio_agent(
+            {
+                "jobId": job_id,
+                "model": "fake-model",
+                "request": "Diagnose all issues",
+                "focusIssueId": "issue-1",
+            },
+            str(runs_root),
+        )
+    finally:
+        server.AGENT_ORCHESTRATOR_SCRIPT = original_script
+
+    assert agent_result["ok"] is True, agent_result
+    assert agent_result["jobId"] == job_id
+    assert agent_result["readOnly"] is True
+    assert agent_result["executionAllowed"] is False
+    echo = agent_result["agentRun"]["echo"]
+    assert echo["issueCount"] == 2
+    assert echo["hasPlanActions"] is False
+    assert echo["projectPath"].endswith("demo.epro2")
+    assert echo["modelArg"] == "fake-model"
+    assert echo["focusArg"] == "issue-1"
+
 print("web agent context tests passed")
