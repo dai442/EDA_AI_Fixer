@@ -676,3 +676,92 @@ def assert_valid(name: str, value: Any) -> None:
     errors = validate_contract(name, value)
     if errors:
         raise ContractError("; ".join(errors))
+
+AGENT_TOOLS_FILE = "agent-tools.json"
+
+
+def load_agent_tools() -> dict[str, Any]:
+    return json.loads(
+        (CONTRACTS_DIR / AGENT_TOOLS_FILE).read_text(encoding="utf-8")
+    )
+
+
+def validate_tool_catalog(value: Any) -> list[str]:
+    errors: list[str] = []
+    if not _object(value, "tools", errors):
+        return errors
+
+    _allowed_keys(
+        value,
+        {"schemaVersion", "readOnly", "tools"},
+        "tools",
+        errors,
+    )
+    _required(
+        value,
+        ("schemaVersion", "readOnly", "tools"),
+        "tools",
+        errors,
+    )
+
+    if value.get("schemaVersion") != "agent-tools-v1":
+        errors.append("tools.schemaVersion: must equal agent-tools-v1")
+    if value.get("readOnly") is not True:
+        errors.append("tools.readOnly: must be true")
+
+    tools = value.get("tools")
+    if not isinstance(tools, list) or not tools:
+        errors.append("tools.tools: must be a non-empty array")
+        return errors
+
+    seen: set[str] = set()
+    for index, tool in enumerate(tools):
+        path = f"tools.tools[{index}]"
+        if not _object(tool, path, errors):
+            continue
+        _allowed_keys(
+            tool,
+            {"name", "access", "mutation", "description", "parameters"},
+            path,
+            errors,
+        )
+        _required(
+            tool,
+            ("name", "access", "mutation", "description", "parameters"),
+            path,
+            errors,
+        )
+        name = tool.get("name")
+        if not _nonempty_string(name):
+            errors.append(f"{path}.name: must be non-empty")
+        elif name in seen:
+            errors.append(f"{path}.name: duplicate tool {name}")
+        else:
+            seen.add(name)
+
+        if tool.get("access") != "read":
+            errors.append(f"{path}.access: only read is allowed")
+        if tool.get("mutation") is not False:
+            errors.append(f"{path}.mutation: must be false")
+        if not _nonempty_string(tool.get("description")):
+            errors.append(f"{path}.description: must be non-empty")
+
+        parameters = tool.get("parameters")
+        if not isinstance(parameters, dict):
+            errors.append(f"{path}.parameters: must be an object")
+        else:
+            if parameters.get("type") != "object":
+                errors.append(f"{path}.parameters.type: must equal object")
+            if not isinstance(parameters.get("properties"), dict):
+                errors.append(
+                    f"{path}.parameters.properties: must be an object"
+                )
+            if parameters.get("additionalProperties") is not False:
+                errors.append(
+                    f"{path}.parameters.additionalProperties: must be false"
+                )
+
+    return errors
+
+
+VALIDATORS["agent-tools"] = validate_tool_catalog

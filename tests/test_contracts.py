@@ -151,4 +151,13 @@ assert any(
     for error in contracts.validate_model_proposal(invalid_proposal)
 )
 
+
+tool_catalog = contracts.load_agent_tools()
+assert contracts.validate_contract("agent-tools", tool_catalog) == []
+assert tool_catalog["readOnly"] is True
+assert all(
+    tool["access"] == "read" and tool["mutation"] is False
+    for tool in tool_catalog["tools"]
+)
+
 print("contract schema tests passed")

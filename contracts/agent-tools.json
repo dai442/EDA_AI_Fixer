@@ -1,0 +1,195 @@
+{
+  "schemaVersion": "agent-tools-v1",
+  "readOnly": true,
+  "tools": [
+    {
+      "name": "project_summary",
+      "access": "read",
+      "mutation": false,
+      "description": "Return project summary, issue counts and policy-level counts.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_issues",
+      "access": "read",
+      "mutation": false,
+      "description": "List issues with optional code, designator, net and policy filters.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "code": {
+            "type": "string"
+          },
+          "designator": {
+            "type": "string"
+          },
+          "net": {
+            "type": "string"
+          },
+          "policyLevel": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_issue",
+      "access": "read",
+      "mutation": false,
+      "description": "Return one issue and its evidence records by issue id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "issueId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_drc_evidence",
+      "access": "read",
+      "mutation": false,
+      "description": "Return evidence-v1 records for one issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "issueId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inspect_component",
+      "access": "read",
+      "mutation": false,
+      "description": "Inspect component properties, pins, connected nets and issues.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "designator": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "designator"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "query_net",
+      "access": "read",
+      "mutation": false,
+      "description": "Inspect net members and issues associated with a net.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "net": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        },
+        "required": [
+          "net"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "related_issues",
+      "access": "read",
+      "mutation": false,
+      "description": "Find issues related to a focus issue by component, net or target.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "issueId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "similar_history",
+      "access": "read",
+      "mutation": false,
+      "description": "Find similar historical AI decision records for an issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [
+          "issueId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_rules",
+      "access": "read",
+      "mutation": false,
+      "description": "Search configured rule values by key or value text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "maxResults": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
