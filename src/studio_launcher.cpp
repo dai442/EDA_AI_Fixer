@@ -395,6 +395,9 @@ int run_launcher(std::vector<std::string> arguments) {
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+    ::SetConsoleOutputCP(CP_UTF8);
+    ::SetConsoleCP(CP_UTF8);
+
     std::vector<std::string> arguments;
     arguments.reserve(argc > 1 ? static_cast<std::size_t>(argc - 1) : 0);
     for (int index = 1; index < argc; ++index) {
