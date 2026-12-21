@@ -6324,7 +6324,6 @@ resetStudioAgentRunPanel();
           ? renderInlineEvidence(issue)
           : "";
       host.innerHTML = `
-        <p class="muted">${escapeHtml(issueDescription(issue))}</p>
         <div class="evidence-grid">
           ${keyEvidence.map(([label, value]) => `
             <div class="evidence-item">
