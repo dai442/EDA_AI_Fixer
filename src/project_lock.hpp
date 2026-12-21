@@ -123,6 +123,8 @@ inline bool native_lock_is_busy_error(int error) {
 
 #ifdef _WIN32
 
+constexpr DWORD kProjectLockByteOffset = 0x00100000;
+
 struct ProjectLockRegistryState {
     bool exclusive = false;
     int shared = 0;
@@ -175,6 +177,7 @@ inline bool native_try_lock(
     int& error_code) {
     HANDLE handle = reinterpret_cast<HANDLE>(native_handle);
     OVERLAPPED overlap{};
+    overlap.Offset = kProjectLockByteOffset;
     DWORD flags = LOCKFILE_FAIL_IMMEDIATELY;
     if (!shared) {
         flags |= LOCKFILE_EXCLUSIVE_LOCK;
@@ -233,6 +236,7 @@ inline void native_unlock_and_close(std::intptr_t native_handle) {
     }
     HANDLE handle = reinterpret_cast<HANDLE>(native_handle);
     OVERLAPPED overlap{};
+    overlap.Offset = kProjectLockByteOffset;
     ::UnlockFileEx(handle, 0, 1, 0, &overlap);
     ::CloseHandle(handle);
 }
