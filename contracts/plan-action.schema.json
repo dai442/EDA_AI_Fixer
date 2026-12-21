@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dai442/EDA_AI_Fixer/contracts/plan-action.schema.json",
+  "title": "PlanAction",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "actionId",
+    "issueId",
+    "action",
+    "targets",
+    "parameters",
+    "policyLevel",
+    "requiresHumanApproval",
+    "evidenceIds",
+    "assumptions",
+    "uncertainties",
+    "verificationExpectation"
+  ],
+  "properties": {
+    "actionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issueId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action": {
+      "enum": [
+        "connect_pin",
+        "set_no_connect",
+        "set_property",
+        "rename_designator",
+        "remove_dangling_wire",
+        "manual_review"
+      ]
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/targetRef"
+      }
+    },
+    "parameters": {
+      "type": "object"
+    },
+    "policyLevel": {
+      "enum": [
+        "auto",
+        "confirm",
+        "suggest",
+        "refuse"
+      ]
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "riskScore": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "reversible": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "requiresHumanApproval": {
+      "type": "boolean"
+    },
+    "evidenceIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "verificationExpectation": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "targetRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "issue",
+            "component",
+            "pin",
+            "net",
+            "wire",
+            "pcb",
+            "rule",
+            "file",
+            "unknown"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "designator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "policyLevel": {
+            "enum": [
+              "confirm",
+              "suggest",
+              "refuse"
+            ]
+          }
+        },
+        "required": [
+          "policyLevel"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requiresHumanApproval": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "not": {
+              "const": "manual_review"
+            }
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "targets": {
+            "minItems": 1
+          },
+          "evidenceIds": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

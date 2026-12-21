@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dai442/EDA_AI_Fixer/contracts/capability-status.schema.json",
+  "title": "CapabilityStatus",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "capabilityId",
+    "status",
+    "missingInputs",
+    "impact",
+    "autoApprovalAllowed",
+    "remediation",
+    "evidenceScope"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "capability-status-v1"
+    },
+    "capabilityId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "available",
+        "partial",
+        "data_missing",
+        "engine_missing",
+        "unsupported",
+        "not_run",
+        "error"
+      ]
+    },
+    "missingInputs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "impact": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "autoApprovalAllowed": {
+      "type": "boolean"
+    },
+    "remediation": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "evidenceScope": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "details": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "not": {
+              "const": "available"
+            }
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "autoApprovalAllowed": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}

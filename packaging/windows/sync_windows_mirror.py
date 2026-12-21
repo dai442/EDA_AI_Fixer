@@ -18,6 +18,7 @@ TOP_LEVEL_FILES = (
 DIRECTORIES = (
     "src",
     "scripts",
+    "contracts",
     "web",
     "tests",
     "packaging",

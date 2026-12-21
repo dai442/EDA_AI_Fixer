@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dai442/EDA_AI_Fixer/contracts/plan.schema.json",
+  "title": "CanonicalPlan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "planId",
+    "createdAtUnix",
+    "source",
+    "mode",
+    "executionAllowed",
+    "status",
+    "evidence",
+    "capabilities",
+    "actions",
+    "notes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "plan-v1"
+    },
+    "planId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "createdAtUnix": {
+      "type": "integer"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "agent",
+            "model",
+            "multi_model",
+            "rule",
+            "human"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "sourceProposalIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "mode": {
+      "const": "read-only"
+    },
+    "executionAllowed": {
+      "const": false
+    },
+    "status": {
+      "enum": [
+        "proposed",
+        "recommended",
+        "approved",
+        "rejected"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "evidence.schema.json"
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "$ref": "capability-status.schema.json"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "plan-action.schema.json"
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "metadata": {
+      "type": "object"
+    }
+  }
+}

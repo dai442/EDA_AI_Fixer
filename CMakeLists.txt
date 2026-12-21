@@ -548,3 +548,9 @@ if(WIN32)
         PROPERTIES OUTPUT_NAME "EDA-AI-Fixer"
     )
 endif()
+
+add_test(
+    NAME contracts_contract
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_contracts.py
+)

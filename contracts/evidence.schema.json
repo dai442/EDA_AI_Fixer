@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dai442/EDA_AI_Fixer/contracts/evidence.schema.json",
+  "title": "EvidenceRecord",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "evidenceId",
+    "source",
+    "kind",
+    "summary",
+    "observedAtUnix",
+    "immutable",
+    "targetRefs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "evidence-v1"
+    },
+    "evidenceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "enum": [
+        "drc",
+        "netlist",
+        "component",
+        "pcb",
+        "visual",
+        "rule",
+        "user",
+        "model",
+        "history",
+        "file",
+        "system"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "observedAtUnix": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "immutable": {
+      "const": true
+    },
+    "targetRefs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/targetRef"
+      }
+    },
+    "assetPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "metadata": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "targetRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "issue",
+            "component",
+            "pin",
+            "net",
+            "wire",
+            "pcb",
+            "rule",
+            "file",
+            "unknown"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "designator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
