@@ -6827,7 +6827,297 @@ resetStudioAgentRunPanel();
     } else if (!initial.get("replayJob")) {
       resumeSavedDetection();
     }
-  </script>
+
+    (() => {
+      const box = document.createElement("aside");
+      box.id = "studioUpdateNotice";
+      box.hidden = true;
+      box.style.cssText =
+        "position:fixed;right:18px;bottom:18px;z-index:9999;"
+        + "width:min(360px,calc(100vw - 36px));padding:14px 16px;"
+        + "border:1px solid rgba(37,99,235,.25);border-radius:14px;"
+        + "background:#fff;box-shadow:0 12px 32px rgba(15,23,42,.18);"
+        + "font-family:inherit;color:#0f172a";
+      document.body.appendChild(box);
+
+      let pollTimer = null;
+      let installing = false;
+
+      function clearPoll() {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function schedulePoll(delay = 800) {
+        clearPoll();
+        pollTimer = setTimeout(() => {
+          void pollStatus();
+        }, delay);
+      }
+
+      function makeButton(label, primary, handler) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.className = primary ? "primary" : "";
+        button.style.cssText = primary
+          ? "padding:7px 12px;border-radius:9px;cursor:pointer"
+          : "padding:7px 12px;border-radius:9px;cursor:pointer;"
+            + "border:1px solid rgba(100,116,139,.35);background:#fff;"
+            + "color:#334155";
+        button.addEventListener("click", handler);
+        return button;
+      }
+
+      function makeLink(label, href) {
+        const link = document.createElement("a");
+        link.textContent = label;
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.style.cssText =
+          "padding:7px 12px;border-radius:9px;text-decoration:none;"
+          + "border:1px solid rgba(37,99,235,.35);color:#1d4ed8";
+        return link;
+      }
+
+      function renderPanel(titleText, bodyText, actions, progress) {
+        box.replaceChildren();
+
+        const title = document.createElement("div");
+        title.style.cssText =
+          "font-weight:700;font-size:15px;margin-bottom:6px";
+        title.textContent = titleText;
+        box.appendChild(title);
+
+        const body = document.createElement("div");
+        body.style.cssText =
+          "font-size:13px;line-height:1.55;color:#475569";
+        body.textContent = bodyText;
+        box.appendChild(body);
+
+        if (progress) {
+          const bar = document.createElement("div");
+          bar.style.cssText =
+            "height:7px;border-radius:999px;background:#e2e8f0;"
+            + "overflow:hidden;margin-top:10px";
+          const fill = document.createElement("div");
+          fill.style.cssText =
+            `height:100%;width:${progress.percent}%;background:#2563eb`;
+          bar.appendChild(fill);
+          box.appendChild(bar);
+        }
+
+        const row = document.createElement("div");
+        row.style.cssText =
+          "display:flex;gap:8px;justify-content:flex-end;margin-top:12px";
+        for (const action of actions || []) {
+          row.appendChild(action);
+        }
+        box.appendChild(row);
+      }
+
+      async function forceCheck() {
+        clearPoll();
+        renderPanel("正在检查更新", "正在读取发布清单...", []);
+        try {
+          const payload = await request("/api/update/check", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: "{}",
+          });
+          applyUpdate(payload?.update);
+        } catch (error) {
+          renderPanel(
+            "更新检查失败",
+            localizedError(String(error?.message || error)),
+            [makeButton("重新检查", true, () => void forceCheck())]
+          );
+        }
+      }
+
+      async function startDownload() {
+        clearPoll();
+        try {
+          const payload = await request("/api/update/download", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: "{}",
+          });
+          applyUpdate(payload?.update);
+        } catch (error) {
+          renderPanel(
+            "更新下载失败",
+            localizedError(String(error?.message || error)),
+            [makeButton("重新下载", true, () => void startDownload())]
+          );
+        }
+      }
+
+      async function installUpdate() {
+        if (installing) return;
+        clearPoll();
+        installing = true;
+        renderPanel(
+          "正在安装更新",
+          "程序即将关闭并自动重新启动，请稍候...",
+          []
+        );
+        try {
+          const payload = await request("/api/update/install", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: "{}",
+          });
+          if (!payload?.ok) {
+            throw new Error(
+              payload?.error || "无法启动更新安装程序。"
+            );
+          }
+        } catch (error) {
+          installing = false;
+          renderPanel(
+            "无法安装更新",
+            localizedError(String(error?.message || error)),
+            [makeButton("重试安装", true, () => void installUpdate())]
+          );
+        }
+      }
+
+      function applyUpdate(update) {
+        const phase = String(update?.phase || "idle");
+        const version = String(update?.latestVersion || "");
+        const manifest = update?.manifest || {};
+        const tag = String(manifest.tag || `v${version}`);
+
+        if (installing && phase === "installing") {
+          box.hidden = false;
+          renderPanel(
+            "正在安装更新",
+            "程序即将关闭并自动重新启动，请稍候...",
+            []
+          );
+          return;
+        }
+
+        if (phase === "idle" || phase === "checking") {
+          box.hidden = true;
+          if (phase === "checking") schedulePoll(800);
+          return;
+        }
+
+        box.hidden = false;
+
+        if (phase === "available") {
+          renderPanel(
+            `发现新版本 ${version}`,
+            "更新包准备下载。",
+            [makeButton("下载更新", true, () => void startDownload())]
+          );
+          return;
+        }
+
+        if (phase === "downloading") {
+          const progress = update?.progress || {};
+          const percent = Math.max(
+            0,
+            Math.min(100, Number(progress.percent || 0))
+          );
+          const total = Number(progress.total || 0);
+          const sizeText = total > 0
+            ? ` · 共 ${(total / 1048576).toFixed(1)} MB`
+            : "";
+          renderPanel(
+            `正在下载更新 ${version}`,
+            `已完成 ${percent}%${sizeText}`,
+            [],
+            {percent}
+          );
+          schedulePoll(800);
+          return;
+        }
+
+        if (phase === "ready") {
+          renderPanel(
+            `更新 ${version} 已就绪`,
+            "更新包已通过完整性校验。安装会关闭当前窗口，"
+              + "完成后自动重新启动。",
+            [makeButton("安装并重启", true, () => void installUpdate())]
+          );
+          return;
+        }
+
+        if (phase === "manual_required") {
+          renderPanel(
+            `发现新版本 ${version}`,
+            "当前版本需要手动下载安装。",
+            [
+              makeButton("打开下载页面", true, () => {
+                window.open(
+                  "/api/update/release",
+                  "_blank",
+                  "noopener,noreferrer"
+                );
+              }),
+            ]
+          );
+          return;
+        }
+
+        if (phase === "download_error") {
+          renderPanel(
+            "更新下载失败",
+            String(update?.error || "请检查网络后重试。"),
+            [makeButton("重新下载", true, () => void startDownload())]
+          );
+          return;
+        }
+
+        if (phase === "check_error") {
+          renderPanel(
+            "更新检查失败",
+            String(update?.error || "无法连接更新服务。"),
+            [makeButton("重新检查", true, () => void forceCheck())]
+          );
+          return;
+        }
+
+        if (phase === "installing") {
+          renderPanel(
+            "正在安装更新",
+            "程序即将关闭并自动重新启动，请稍候...",
+            []
+          );
+          return;
+        }
+
+        box.hidden = true;
+      }
+
+      async function pollStatus() {
+        if (installing) return;
+        try {
+          const payload = await request("/api/update/status");
+          applyUpdate(payload?.update);
+        } catch (error) {
+          schedulePoll(3000);
+        }
+      }
+
+      async function autoCheck() {
+        try {
+          const payload = await request("/api/update/status?check=1");
+          applyUpdate(payload?.update);
+        } catch (error) {
+          box.hidden = true;
+        }
+      }
+
+      void autoCheck();
+    })();
+</script>
   <script>
     (() => {
       const params = new URLSearchParams(location.search);

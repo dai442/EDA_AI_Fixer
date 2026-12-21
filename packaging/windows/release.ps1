@@ -3,7 +3,8 @@
     [string]$Iscc = $env:EDA_FIXER_ISCC,
     [int]$SmokePort = 8799,
     [switch]$SkipWindowsTests,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [string]$MinimumUpdateVersion = "0.2.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -99,6 +100,18 @@ if (-not $SkipInstaller) {
     & $InstallerScript @installerArgs
 }
 
+  $UpdateManifest = Join-Path $RepoRoot "dist\latest.json"
+  if (-not $SkipInstaller) {
+      Write-Output "=== update manifest ==="
+      & $PythonExe (Join-Path $RepoRoot "scripts\generate_update_manifest.py") `
+          --root $RepoRoot `
+          --dist (Join-Path $RepoRoot "dist") `
+          --minimum-version $MinimumUpdateVersion
+      if ($LASTEXITCODE -ne 0) {
+          throw "Update manifest generation failed: $LASTEXITCODE"
+      }
+  }
+
 $PortableRoot = Join-Path $RepoRoot "dist\EDA-AI-Fixer"
 $PortableZip = Join-Path $RepoRoot "dist\EDA-AI-Fixer-portable.zip"
 $Installer = Join-Path $RepoRoot "dist\EDA-AI-Fixer-Setup.exe"
@@ -107,3 +120,6 @@ Write-Output "=== release complete ==="
 Write-Output "portable_root=$PortableRoot"
 Write-Output "portable_zip=$PortableZip"
 Write-Output "installer=$Installer"
+if (Test-Path -LiteralPath $UpdateManifest) {
+    Write-Output "update_manifest=$UpdateManifest"
+}

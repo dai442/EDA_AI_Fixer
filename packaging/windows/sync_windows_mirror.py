@@ -7,6 +7,7 @@ from pathlib import Path
 
 TOP_LEVEL_FILES = (
     "CMakeLists.txt",
+    "VERSION",
     "README.md",
     "LICENSE",
     "INDUSTRIAL_BOUNDARIES.md",

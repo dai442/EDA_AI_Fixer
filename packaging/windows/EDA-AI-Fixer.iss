@@ -1,5 +1,10 @@
 #define MyAppName "EDA AI Fixer"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.0.0"
+#endif
+#ifndef MyAppVersionNumeric
+  #define MyAppVersionNumeric "0.0.0.0"
+#endif
 #define MyAppPublisher "EDA_AI_Fixer"
 #define MyAppExeName "EDA-AI-Fixer.exe"
 
@@ -24,9 +29,12 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\..\LICENSE
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion={#MyAppVersionNumeric}
 VersionInfoProductName=EDA AI Fixer
 VersionInfoDescription=EDA AI Fixer installer
+CloseApplications=yes
+RestartApplications=no
+SetupLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -36,6 +44,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "..\..\dist\EDA-AI-Fixer\*"; DestDir: "{app}"; Excludes: "models.json rules.json device-semantics.json .env.local"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "install-mode.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\EDA-AI-Fixer\models.json"; DestDir: "{app}"; Flags: onlyifdoesntexist ignoreversion
 Source: "..\..\dist\EDA-AI-Fixer\rules.json"; DestDir: "{app}"; Flags: onlyifdoesntexist ignoreversion
 Source: "..\..\dist\EDA-AI-Fixer\device-semantics.json"; DestDir: "{app}"; Flags: onlyifdoesntexist ignoreversion

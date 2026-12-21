@@ -51,6 +51,9 @@ from detect_all import (
 )
 from eprj3_mutation_runner import discover_eda_cli
 from local_env import load_local_env
+from update_manager import StudioUpdateManager
+from app_update import release_page_url
+from update_installer import launch_staged_update
 from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
 from job_store import JobStore
 from process_control import (
@@ -65,6 +68,8 @@ AGENT_ORCHESTRATOR_SCRIPT = (
     REPO_ROOT / "scripts" / "agent_orchestrator.py"
 )
 BINARY_SUFFIX = ".exe" if os.name == "nt" else ""
+
+UPDATE_MANAGER = StudioUpdateManager(REPO_ROOT)
 
 
 def resolve_binary_path(name: str) -> Path:
@@ -2294,6 +2299,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.require_auth() or not self.require_csrf():
                     return
 
+            if parsed.path == "/api/update/release":
+                update_state = UPDATE_MANAGER.status()
+                manifest = update_state.get("manifest") or {}
+                location = release_page_url(str(manifest.get("tag") or ""))
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+
+            if parsed.path == "/api/update/status":
+                trigger_update = query.get("check", [""])[0].strip().lower() in {"1", "true", "yes"}
+                self.send_json({"ok": True, "update": UPDATE_MANAGER.status(trigger_check=trigger_update)})
+                return
+
             if parsed.path == "/api/detect/jobs":
                 job_id = query.get("jobId", [""])[0]
                 if not job_id:
@@ -2518,6 +2538,70 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(
                     run_model_comparison(payload)
                 )
+                return
+
+            if parsed.path == "/api/update/check":
+                self.send_json(
+                    {
+                        "ok": True,
+                        "update": UPDATE_MANAGER.start_check(force=True),
+                    }
+                )
+                return
+
+            if parsed.path == "/api/update/download":
+                self.send_json(
+                    {
+                        "ok": True,
+                        "update": UPDATE_MANAGER.start_download(),
+                    }
+                )
+                return
+
+            if parsed.path == "/api/update/install":
+                snapshot = UPDATE_MANAGER.status()
+                if snapshot.get("phase") != "ready":
+                    self.send_json(
+                        {"ok": False, "error": "当前没有已下载并校验完成的更新。"},
+                        409,
+                    )
+                    return
+
+                store = JobStore(jobs_root_for(self.runs_root))
+                active_jobs = (
+                    store.list_jobs(limit=50, status="running")
+                    + store.list_jobs(limit=50, status="queued")
+                )
+                if active_jobs:
+                    self.send_json(
+                        {"ok": False, "error": "当前仍有检测任务运行，请等待任务完成后再安装更新。"},
+                        409,
+                    )
+                    return
+
+                try:
+                    UPDATE_MANAGER.mark_installing()
+                    launch_staged_update(REPO_ROOT, snapshot.get("staged"))
+                except Exception as error:
+                    detail = str(error).strip() or "无法启动更新安装程序。"
+                    UPDATE_MANAGER.mark_install_failed(detail)
+                    self.send_json({"ok": False, "error": detail}, 409)
+                    return
+
+                self.send_json(
+                    {
+                        "ok": True,
+                        "restarting": True,
+                        "update": UPDATE_MANAGER.status(),
+                    }
+                )
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                exit_timer = threading.Timer(0.8, lambda: os._exit(0))
+                exit_timer.daemon = True
+                exit_timer.start()
                 return
 
             if parsed.path == "/api/studio-local-key":

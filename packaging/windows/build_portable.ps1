@@ -134,6 +134,13 @@ foreach ($name in @(
         -Destination (Join-Path $DistRoot $name) -Force
 }
 
+  $versionSource = Join-Path $RepoRoot "VERSION"
+  if (-not (Test-Path -LiteralPath $versionSource)) {
+      throw "VERSION file missing: $versionSource"
+  }
+  Copy-Item -LiteralPath $versionSource `
+      -Destination (Join-Path $DistRoot "VERSION") -Force
+
 Copy-Item -LiteralPath (Join-Path $RepoRoot "models.example.json") `
     -Destination (Join-Path $DistRoot "models.json") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "rules.example.json") `

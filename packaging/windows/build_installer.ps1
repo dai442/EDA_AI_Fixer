@@ -7,6 +7,12 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $IssPath = Join-Path $PSScriptRoot "EDA-AI-Fixer.iss"
 $SetupPath = Join-Path (Join-Path $RepoRoot "dist") "EDA-AI-Fixer-Setup.exe"
+$AppVersion = (Get-Content -LiteralPath (Join-Path $RepoRoot "VERSION") -Raw).Trim()
+$VersionParts = $AppVersion -split '[.+-]'
+if ($VersionParts.Count -lt 3) {
+    throw "Invalid VERSION file: $AppVersion"
+}
+$VersionInfoVersion = "$($VersionParts[0]).$($VersionParts[1]).$($VersionParts[2]).0"
 
 if (-not $Iscc) {
     $candidates = @(
@@ -27,7 +33,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot "dist\EDA-AI-Fixer\EDA-AI-
 }
 
 Write-Output "=== compiling installer ==="
-& $Iscc $IssPath
+& $Iscc "/DMyAppVersion=$AppVersion" "/DMyAppVersionNumeric=$VersionInfoVersion" $IssPath
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup compile failed: $LASTEXITCODE"
 }

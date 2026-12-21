@@ -357,6 +357,24 @@ add_test(
 )
 
 add_test(
+  NAME app_update
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_app_update.py
+)
+
+add_test(
+  NAME update_manager
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_manager.py
+)
+
+add_test(
+  NAME update_installer
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_installer.py
+)
+
+add_test(
   NAME agent_plan
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_plan.py
@@ -546,8 +564,22 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_studio_academic_contract.py
 )
 
-add_executable(studio-launcher src/studio_launcher.cpp)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" EDA_FIXER_VERSION)
+string(STRIP "${EDA_FIXER_VERSION}" EDA_FIXER_VERSION)
+set_property(
+    DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+)
+add_executable(
+    studio-launcher
+    src/studio_launcher.cpp
+    src/studio_updater.cpp
+)
 target_link_libraries(studio-launcher PRIVATE Threads::Threads)
+target_compile_definitions(
+    studio-launcher
+    PRIVATE EDA_FIXER_VERSION="${EDA_FIXER_VERSION}"
+)
 if(WIN32)
     set_target_properties(
         studio-launcher

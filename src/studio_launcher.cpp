@@ -1,5 +1,6 @@
 #include "eda_cli.hpp"
 #include "process_runner.hpp"
+#include "studio_updater.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +10,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifndef EDA_FIXER_VERSION
+#define EDA_FIXER_VERSION "0.0.0-dev"
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -368,6 +373,15 @@ int run_cli(
 int run_launcher(std::vector<std::string> arguments) {
     const fs::path root = eda_fixer::executable_directory();
 
+    if (
+        arguments.size() == 1 &&
+        (arguments.front() == "--version" ||
+         arguments.front() == "version")
+    ) {
+        std::cout << EDA_FIXER_VERSION << '\n';
+        return 0;
+    }
+
     if (arguments.empty()) {
         return run_studio(root, {});
     }
@@ -379,6 +393,13 @@ int run_launcher(std::vector<std::string> arguments) {
     }
     if (command == "doctor") {
         return run_doctor(root);
+    }
+
+    if (
+        command == "--apply-update" ||
+        command == "--apply-update-worker"
+    ) {
+        return eda_fixer::run_update_command(root, arguments);
     }
     if (command == "studio") {
         arguments.erase(arguments.begin());
