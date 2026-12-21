@@ -560,3 +560,9 @@ add_test(
     COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_tools.py
 )
+
+add_test(
+    NAME agent_orchestrator_contract
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_orchestrator.py
+)

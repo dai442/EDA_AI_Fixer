@@ -122,6 +122,17 @@
         "properties": {
           "actions": {
             "minItems": 1
+          },
+          "diagnosis": {
+            "type": "object",
+            "required": [
+              "evidenceIds"
+            ],
+            "properties": {
+              "evidenceIds": {
+                "minItems": 1
+              }
+            }
           }
         }
       }

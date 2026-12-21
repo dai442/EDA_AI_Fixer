@@ -602,12 +602,21 @@ def validate_model_proposal(value: Any) -> list[str]:
             errors.append("proposal.diagnosis.outcome: unsupported outcome")
         if not _nonempty_string(diagnosis.get("rootCause")):
             errors.append("proposal.diagnosis.rootCause: must be non-empty")
+        diagnosis_evidence_ids = diagnosis.get("evidenceIds")
         _string_array(
-            diagnosis.get("evidenceIds"),
+            diagnosis_evidence_ids,
             "proposal.diagnosis.evidenceIds",
             errors,
             nonempty_items=True,
         )
+        if (
+            outcome == "propose"
+            and isinstance(diagnosis_evidence_ids, list)
+            and not diagnosis_evidence_ids
+        ):
+            errors.append(
+                "proposal.diagnosis.evidenceIds: propose outcome requires evidence"
+            )
         _string_array(
             diagnosis.get("assumptions"),
             "proposal.diagnosis.assumptions",

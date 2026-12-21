@@ -565,6 +565,29 @@ class AgentToolbox:
             "returned": len(matches),
         }
 
+    def record_rejection(
+        self,
+        name: str,
+        error: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._sequence += 1
+        self.trace.append({
+            "seq": self._sequence,
+            "tool": str(name),
+            "arguments": arguments if isinstance(arguments, dict) else {},
+            "ok": False,
+            "durationMs": 0.0,
+            "error": str(error),
+        })
+        return {
+            "ok": False,
+            "tool": str(name),
+            "readOnly": True,
+            "mutation": False,
+            "error": str(error),
+        }
+
     def execute(
         self,
         name: str,
