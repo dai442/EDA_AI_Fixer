@@ -17,6 +17,9 @@ if str(SCRIPTS) not in sys.path:
 import app_update
 
 
+DEFAULT_CHECK_INTERVAL_SECONDS = 6 * 60 * 60
+
+
 def _localized_update_error(error: Exception) -> str:
     text = str(error or "").lower()
     if "not allowed" in text or "minimum" in text:
@@ -49,6 +52,7 @@ class StudioUpdateManager:
         version_reader: Callable[[str | Path], str] | None = None,
         layout_detector: Callable[[str | Path], str] | None = None,
         auto_download: bool = True,
+        check_interval_seconds: float = DEFAULT_CHECK_INTERVAL_SECONDS,
     ) -> None:
         self.root = Path(root)
         self._check_fn = check_fn or app_update.check_for_update
@@ -60,6 +64,9 @@ class StudioUpdateManager:
             layout_detector or app_update.detect_install_layout
         )
         self._auto_download = bool(auto_download)
+        self._check_interval_seconds = max(
+            0.0, float(check_interval_seconds)
+        )
         self._lock = threading.RLock()
         self._check_thread: threading.Thread | None = None
         self._download_thread: threading.Thread | None = None
@@ -135,6 +142,16 @@ class StudioUpdateManager:
 
     def start_check(self, *, force: bool = False) -> dict[str, Any]:
         with self._lock:
+            last_checked = float(
+                self._state.get("lastCheckedAt") or 0.0
+            )
+            if (
+                not force
+                and last_checked > 0.0
+                and time.time() - last_checked
+                < self._check_interval_seconds
+            ):
+                return self._snapshot_locked()
             if self._thread_alive(self._check_thread):
                 return self._snapshot_locked()
             if self._thread_alive(self._download_thread):

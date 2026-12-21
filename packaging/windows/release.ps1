@@ -2,6 +2,7 @@
     [string]$PythonSource = $env:EDA_FIXER_PYTHON_SOURCE,
     [string]$Iscc = $env:EDA_FIXER_ISCC,
     [int]$SmokePort = 8799,
+    [string]$WebView2Dir = $env:EDA_FIXER_WEBVIEW2_DIR,
     [switch]$SkipWindowsTests,
     [switch]$SkipInstaller,
     [string]$MinimumUpdateVersion = "0.2.0"
@@ -14,6 +15,11 @@ $BuildDir = Join-Path $RepoRoot "build-windows"
 $ReleaseDir = Join-Path $BuildDir "Release"
 $PortableScript = Join-Path $PSScriptRoot "build_portable.ps1"
 $InstallerScript = Join-Path $PSScriptRoot "build_installer.ps1"
+
+if (-not $WebView2Dir) {
+    $WebView2Dir = "D:\deps\webview2"
+}
+$WebView2Script = Join-Path $PSScriptRoot "ensure_webview2.ps1"
 
 if (-not $PythonSource) {
     $pythonCommand = Get-Command python.exe -ErrorAction Stop
@@ -49,6 +55,9 @@ if (-not $Ctest -or -not (Test-Path -LiteralPath $Ctest)) {
 }
 
 Write-Output "=== Windows CMake configure ==="
+Write-Output "=== WebView2 SDK ==="
+& $WebView2Script -Destination $WebView2Dir
+
 & $Cmake -S $RepoRoot -B $BuildDir `
     -G "Visual Studio 18 2026" -A x64 `
     "-DOPENSSL_ROOT_DIR=D:/deps/openssl-3.5.10" `
@@ -56,6 +65,7 @@ Write-Output "=== Windows CMake configure ==="
     "-DOPENSSL_USE_STATIC_LIBS=TRUE" `
     "-DOPENSSL_MSVC_STATIC_RT=TRUE" `
     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+    "-DEDA_FIXER_WEBVIEW2_DIR=$WebView2Dir" `
     "-DPython3_EXECUTABLE=$PythonExe"
 
 if ($LASTEXITCODE -ne 0) {

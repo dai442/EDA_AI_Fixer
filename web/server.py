@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2035,8 +2036,41 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"[web] {self.address_string()} {fmt % args}")
 
+    def _finish_close_after_response(self):
+        self.close_connection = True
+        try:
+            self.wfile.flush()
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            OSError,
+        ):
+            return
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        try:
+            deadline = time.monotonic() + 0.2
+            drained = 0
+            while drained < 64 * 1024:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(remaining)
+                chunk = self.connection.recv(4096)
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            pass
+
     def send_json(self, value, status=200):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        close_after = bool(
+            getattr(self, "_close_after_response", False)
+        )
         try:
             self.send_response(status)
             self.send_header(
@@ -2045,9 +2079,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if close_after:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+            if close_after:
+                self._finish_close_after_response()
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            OSError,
+        ):
             pass
 
     def send_text(self, value: str, status=200, content_type="text/plain; charset=utf-8"):
@@ -2060,7 +2103,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            OSError,
+        ):
             pass
 
     def _host_allowed(self) -> bool:
@@ -2159,8 +2207,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(raw_length or "0")
         except ValueError as error:
+            self._close_after_response = True
             raise ValueError("Invalid Content-Length") from error
         if length < 0 or length > MAX_JSON_BODY_BYTES:
+            self._close_after_response = True
             raise ValueError("Request body is too large")
         if length == 0:
             return {}
@@ -2168,6 +2218,7 @@ class Handler(BaseHTTPRequestHandler):
             self.headers.get("Content-Type", "") or ""
         ).split(";", 1)[0].strip().lower()
         if content_type != "application/json":
+            self._close_after_response = True
             raise ValueError(
                 "Content-Type must be application/json"
             )
@@ -3169,6 +3220,7 @@ def main():
             "EDA_WEB_ALLOWED_HOSTS"
         ),
     )
+    parser.add_argument("--ready-file", default="")
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--open-path", default="/studio?demo=1")
     args = parser.parse_args()
@@ -3185,6 +3237,7 @@ def main():
         )
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    actual_port = int(server.server_address[1])
     configure_server(
         server,
         host=args.host,
@@ -3195,6 +3248,16 @@ def main():
             *env_allowed_hosts,
         ],
     )
+    if args.ready_file:
+        ready_path = Path(args.ready_file)
+        ready_path.parent.mkdir(parents=True, exist_ok=True)
+        ready_tmp = ready_path.with_name(ready_path.name + '.tmp')
+        ready_url = (
+            f"http://127.0.0.1:{actual_port}/studio?demo=1"
+        )
+        ready_tmp.write_text(ready_url + '\n', encoding='utf-8')
+        os.replace(ready_tmp, ready_path)
+
     if args.open_browser:
         open_host = (
             "127.0.0.1"
@@ -3206,7 +3269,7 @@ def main():
         open_path = str(args.open_path or "/studio?demo=1").strip()
         if not open_path.startswith("/"):
             open_path = "/" + open_path
-        open_url = f"http://{open_host}:{args.port}{open_path}"
+        open_url = f"http://{open_host}:{actual_port}{open_path}"
         if args.token:
             open_parts = urlparse(open_url)
             open_query = parse_qsl(
@@ -3228,7 +3291,7 @@ def main():
         browser_timer.daemon = True
         browser_timer.start()
 
-    print(f"EDA Fixer web console: http://{args.host}:{args.port}")
+    print(f"EDA Fixer web console: http://{args.host}:{actual_port}")
     print(f"Repository: {REPO_ROOT}")
     print(f"Runs root: {server.runs_root}")  # type: ignore[attr-defined]
     if server.allow_network:  # type: ignore[attr-defined]
@@ -3243,6 +3306,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if args.ready_file:
+            Path(args.ready_file).unlink(missing_ok=True)
         server.server_close()
 
 

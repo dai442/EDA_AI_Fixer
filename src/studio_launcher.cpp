@@ -1,10 +1,12 @@
 #include "eda_cli.hpp"
 #include "process_runner.hpp"
 #include "studio_updater.hpp"
+#include "studio_desktop.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -23,6 +25,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace {
@@ -383,7 +386,11 @@ int run_launcher(std::vector<std::string> arguments) {
     }
 
     if (arguments.empty()) {
+#ifdef _WIN32
+        return eda_fixer::run_desktop_app(root);
+#else
         return run_studio(root, {});
+#endif
     }
 
     const std::string& command = arguments.front();
@@ -415,14 +422,27 @@ int run_launcher(std::vector<std::string> arguments) {
 }  // namespace
 
 #ifdef _WIN32
-int wmain(int argc, wchar_t** argv) {
-    ::SetConsoleOutputCP(CP_UTF8);
-    ::SetConsoleCP(CP_UTF8);
-
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    wchar_t** argv = ::CommandLineToArgvW(
+        ::GetCommandLineW(), &argc);
     std::vector<std::string> arguments;
-    arguments.reserve(argc > 1 ? static_cast<std::size_t>(argc - 1) : 0);
-    for (int index = 1; index < argc; ++index) {
-        arguments.push_back(wide_to_utf8(argv[index]));
+    if (argv != nullptr) {
+        arguments.reserve(
+            argc > 1 ? static_cast<std::size_t>(argc - 1) : 0);
+        for (int index = 1; index < argc; ++index) {
+            arguments.push_back(wide_to_utf8(argv[index]));
+        }
+        ::LocalFree(argv);
+    }
+
+    if (!arguments.empty()) {
+        ::AttachConsole(ATTACH_PARENT_PROCESS);
+        FILE* reopened = nullptr;
+        ::freopen_s(&reopened, "CONOUT$", "w", stdout);
+        ::freopen_s(&reopened, "CONOUT$", "w", stderr);
+        ::SetConsoleOutputCP(CP_UTF8);
+        ::SetConsoleCP(CP_UTF8);
     }
     return run_launcher(std::move(arguments));
 }

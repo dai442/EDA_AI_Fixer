@@ -6842,6 +6842,7 @@ resetStudioAgentRunPanel();
 
       let pollTimer = null;
       let installing = false;
+      let silentCheck = true;
 
       function clearPoll() {
         if (pollTimer !== null) {
@@ -6920,6 +6921,7 @@ resetStudioAgentRunPanel();
       }
 
       async function forceCheck() {
+        silentCheck = false;
         clearPoll();
         renderPanel("正在检查更新", "正在读取发布清单...", []);
         try {
@@ -6986,7 +6988,7 @@ resetStudioAgentRunPanel();
         }
       }
 
-      function applyUpdate(update) {
+      function applyUpdate(update, silent = false) {
         const phase = String(update?.phase || "idle");
         const version = String(update?.latestVersion || "");
         const manifest = update?.manifest || {};
@@ -7076,6 +7078,10 @@ resetStudioAgentRunPanel();
         }
 
         if (phase === "check_error") {
+          if (silent) {
+            box.hidden = true;
+            return;
+          }
           renderPanel(
             "更新检查失败",
             String(update?.error || "无法连接更新服务。"),
@@ -7100,16 +7106,17 @@ resetStudioAgentRunPanel();
         if (installing) return;
         try {
           const payload = await request("/api/update/status");
-          applyUpdate(payload?.update);
+          applyUpdate(payload?.update, silentCheck);
         } catch (error) {
           schedulePoll(3000);
         }
       }
 
       async function autoCheck() {
+        silentCheck = true;
         try {
           const payload = await request("/api/update/status?check=1");
-          applyUpdate(payload?.update);
+          applyUpdate(payload?.update, true);
         } catch (error) {
           box.hidden = true;
         }

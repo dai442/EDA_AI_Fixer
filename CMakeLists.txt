@@ -573,6 +573,7 @@ set_property(
 add_executable(
     studio-launcher
     src/studio_launcher.cpp
+    src/studio_desktop.cpp
     src/studio_updater.cpp
 )
 target_link_libraries(studio-launcher PRIVATE Threads::Threads)
@@ -581,6 +582,17 @@ target_compile_definitions(
     PRIVATE EDA_FIXER_VERSION="${EDA_FIXER_VERSION}"
 )
 if(WIN32)
+    set(EDA_FIXER_WEBVIEW2_DIR "D:/deps/webview2" CACHE PATH "WebView2 SDK directory")
+    set(EDA_FIXER_WEBVIEW2_INCLUDE "${EDA_FIXER_WEBVIEW2_DIR}/include")
+    set(EDA_FIXER_WEBVIEW2_LIB "${EDA_FIXER_WEBVIEW2_DIR}/lib/x64/WebView2LoaderStatic.lib")
+    if(NOT EXISTS "${EDA_FIXER_WEBVIEW2_INCLUDE}/WebView2.h" OR NOT EXISTS "${EDA_FIXER_WEBVIEW2_LIB}")
+        message(FATAL_ERROR "WebView2 SDK not found. Run packaging/windows/ensure_webview2.ps1")
+    endif()
+    target_include_directories(studio-launcher PRIVATE "${EDA_FIXER_WEBVIEW2_INCLUDE}")
+    target_link_libraries(studio-launcher PRIVATE "${EDA_FIXER_WEBVIEW2_LIB}" version)
+    target_compile_definitions(studio-launcher PRIVATE EDA_WEBVIEW2_DESKTOP=1 UNICODE _UNICODE)
+    target_compile_options(studio-launcher PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    set_target_properties(studio-launcher PROPERTIES WIN32_EXECUTABLE TRUE)
     set_target_properties(
         studio-launcher
         PROPERTIES OUTPUT_NAME "EDA-AI-Fixer"
