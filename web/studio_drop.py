@@ -44,9 +44,19 @@ def normalize_project_path(value):
 
     drive_match = WINDOWS_DRIVE_RE.match(text)
     if drive_match:
+        if os.name == "nt":
+            return text
         drive = drive_match.group(1).lower()
         relative = drive_match.group(2).replace("\\", "/")
         return f"/mnt/{drive}/{relative}"
+
+    if os.name == "nt":
+        mnt_match = re.match(r"^/mnt/([A-Za-z])/(.*)$", text)
+        if mnt_match:
+            drive = mnt_match.group(1).upper()
+            relative = mnt_match.group(2).replace("/", "\\")
+            return f"{drive}:\\{relative}"
+        return text
 
     lowered = text.lower()
     for prefix in WSL_UNC_PREFIXES:
@@ -93,32 +103,43 @@ def studio_drop_roots():
 
     add(REPO_ROOT / "build")
 
-    windows_users = Path("/mnt/c/Users")
-    try:
-        user_dirs = sorted(
-            windows_users.iterdir(),
-            key=lambda item: item.name.lower(),
-        )
-    except OSError:
-        user_dirs = []
-
-    ignored_users = {
-        "all users",
-        "default",
-        "default user",
-        "public",
-    }
     desktop_paths = (
         "Desktop",
         "OneDrive/Desktop",
         "OneDrive/桌面",
         "桌面",
     )
-    for user_dir in user_dirs:
-        if user_dir.name.lower() in ignored_users:
-            continue
+
+    if os.name == "nt":
+        home = Path.home()
         for relative in desktop_paths:
-            add(user_dir / relative)
+            add(home / relative)
+
+        onedrive = os.environ.get("OneDrive", "").strip()
+        if onedrive:
+            for relative in ("Desktop", "桌面"):
+                add(Path(onedrive) / relative)
+    else:
+        windows_users = Path("/mnt/c/Users")
+        try:
+            user_dirs = sorted(
+                windows_users.iterdir(),
+                key=lambda item: item.name.lower(),
+            )
+        except OSError:
+            user_dirs = []
+
+        ignored_users = {
+            "all users",
+            "default",
+            "default user",
+            "public",
+        }
+        for user_dir in user_dirs:
+            if user_dir.name.lower() in ignored_users:
+                continue
+            for relative in desktop_paths:
+                add(user_dir / relative)
 
     roots = []
     seen = set()

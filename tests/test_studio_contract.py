@@ -2,6 +2,8 @@
 import base64
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -395,24 +397,46 @@ with tempfile.TemporaryDirectory() as temp_dir:
     orphan = desktop / index.name
     orphan.write_bytes(index_bytes)
 
+    windows_input = r"C:\Users\23012\Desktop\demo.eprj3"
+    wsl_unc_input = r"\\wsl.localhost\Ubuntu\home\dai\demo.eprj3"
+    file_url_input = "file:///C:/Users/23012/Desktop/demo.eprj3"
+
+    expected_windows = (
+        windows_input
+        if os.name == "nt"
+        else "/mnt/c/Users/23012/Desktop/demo.eprj3"
+    )
+    expected_wsl_unc = (
+        wsl_unc_input
+        if os.name == "nt"
+        else "/home/dai/demo.eprj3"
+    )
+    expected_file_url = (
+        "C:/Users/23012/Desktop/demo.eprj3"
+        if os.name == "nt"
+        else "/mnt/c/Users/23012/Desktop/demo.eprj3"
+    )
+
     assert (
-        MODULE.normalize_project_path(
-            r"C:\Users\23012\Desktop\demo.eprj3"
-        )
-        == "/mnt/c/Users/23012/Desktop/demo.eprj3"
+        MODULE.normalize_project_path(windows_input)
+        == expected_windows
     )
     assert (
-        MODULE.normalize_project_path(
-            r"\\wsl.localhost\Ubuntu\home\dai\demo.eprj3"
-        )
-        == "/home/dai/demo.eprj3"
+        MODULE.normalize_project_path(wsl_unc_input)
+        == expected_wsl_unc
     )
     assert (
-        MODULE.normalize_project_path(
-            "file:///C:/Users/23012/Desktop/demo.eprj3"
-        )
-        == "/mnt/c/Users/23012/Desktop/demo.eprj3"
+        MODULE.normalize_project_path(file_url_input)
+        == expected_file_url
     )
+
+    if os.name == "nt":
+        assert (
+            MODULE.normalize_project_path(
+                "/mnt/c/Users/23012/Desktop/demo.eprj3"
+            )
+            == r"C:\Users\23012\Desktop\demo.eprj3"
+        )
 
     by_file = MODULE.resolve_studio_drop_project(
         index.name,
@@ -512,7 +536,24 @@ with tempfile.TemporaryDirectory() as temp_dir:
         "persistent": True,
     }
     assert env_file.is_file()
-    assert env_file.stat().st_mode & 0o777 == 0o600
+
+    if os.name == "nt":
+        acl = subprocess.run(
+            ["icacls", str(env_file)],
+            capture_output=True,
+            text=True,
+            encoding="mbcs",
+            errors="replace",
+            check=False,
+        )
+        assert acl.returncode == 0, acl.stderr or acl.stdout
+        acl_text = (acl.stdout or "").lower()
+        username = os.environ.get("USERNAME", "").lower()
+        assert username and username in acl_text
+        assert "(i)" not in acl_text
+    else:
+        assert env_file.stat().st_mode & 0o777 == 0o600
+
     content = env_file.read_text(encoding="utf-8")
     assert "DEEPSEEK_API_KEY" in content
     assert secret in content
