@@ -438,8 +438,26 @@ bool persist_transaction(
     std::string& error
 ) {
     transaction["updatedAtUnix"] = unix_now();
-    return write_json_atomic(
-        transaction_state_path(args), transaction, error);
+
+    const char* injected_failure =
+        std::getenv("EDA_FIXER_TEST_FAIL_TRANSACTION_WRITE");
+    if (injected_failure != nullptr &&
+        std::string(injected_failure) == "1") {
+        error = "injected transaction write failure";
+        return false;
+    }
+
+    try {
+        return write_json_atomic(
+            transaction_state_path(args), transaction, error);
+    } catch (const std::exception& exception) {
+        error = std::string("transaction write exception: ") +
+                exception.what();
+        return false;
+    } catch (...) {
+        error = "unknown transaction write exception";
+        return false;
+    }
 }
 
 json record_action_outcome(const Arguments& args, bool success) {
@@ -1021,7 +1039,7 @@ int recover_persisted_transaction(const std::string& journal_argument) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int run_main(int argc, char** argv) {
     Arguments args;
 
     for (int i = 1; i < argc; ++i) {
@@ -1221,7 +1239,18 @@ int main(int argc, char** argv) {
         return fail(
             "Baseline snapshot comparison is missing a project fingerprint");
     }
-    if (fs::exists(transaction_state_path(args))) {
+    std::error_code journal_check_error;
+    const fs::path journal_check_path =
+        transaction_state_path(args);
+    const bool journal_exists =
+        fs::exists(journal_check_path, journal_check_error);
+    if (journal_check_error) {
+        return fail(
+            "Cannot persist transaction journal: unable to inspect "
+            "existing journal: " +
+            journal_check_error.message());
+    }
+    if (journal_exists) {
         return fail(
             "Run already has a transaction journal; use a new run directory");
     }
@@ -1661,4 +1690,16 @@ int main(int argc, char** argv) {
                  }).dump(2)
               << '\n';
     return 0;
+}
+
+int main(int argc, char** argv) {
+    try {
+        return run_main(argc, argv);
+    } catch (const std::exception& error) {
+        std::cerr << "safe-run failed: " << error.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "safe-run failed: unknown exception\n";
+        return 1;
+    }
 }

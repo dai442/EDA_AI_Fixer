@@ -221,12 +221,18 @@ print(json.dumps({"ok": True}))
         env["SIMULATE_EXTERNAL_CHANGE_AFTER_COMPARE"] = "1"
 
     if mode == "signal":
+        popen_options = {}
+        if os.name == "nt":
+            popen_options["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+            )
         process = subprocess.Popen(
             command,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,
+            **popen_options,
         )
         marker = project / "apply-started"
         deadline = time.time() + 10
@@ -241,7 +247,10 @@ print(json.dumps({"ok": True}))
                 "signal: apply_plan did not start\n"
                 f"stdout:\n{stdout}\nstderr:\n{stderr}"
             )
-        process.send_signal(signal.SIGTERM)
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.send_signal(signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=30)
         result = subprocess.CompletedProcess(
             command, process.returncode, stdout, stderr

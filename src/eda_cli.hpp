@@ -35,11 +35,17 @@ inline std::string expand_home(std::string value) {
         return home;
     }
     if (value.rfind("~/", 0) == 0) {
-        return std::string(home) + value.substr(1);
+        return std::filesystem::path(
+            std::string(home) + value.substr(1))
+            .make_preferred()
+            .string();
     }
 #ifdef _WIN32
     if (value.rfind("~\\", 0) == 0) {
-        return std::string(home) + value.substr(1);
+        return std::filesystem::path(
+            std::string(home) + value.substr(1))
+            .make_preferred()
+            .string();
     }
 #endif
     return value;

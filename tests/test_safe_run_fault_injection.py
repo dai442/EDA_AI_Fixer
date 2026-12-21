@@ -256,8 +256,11 @@ with tempfile.TemporaryDirectory() as temp:
     process.kill()
     process.wait(timeout=10)
     try:
-        os.kill(child_pid, signal.SIGKILL)
-    except ProcessLookupError:
+        os.kill(
+            child_pid,
+            signal.SIGTERM if os.name == "nt" else signal.SIGKILL,
+        )
+    except OSError:
         pass
     time.sleep(0.2)
     try:
@@ -295,12 +298,18 @@ with tempfile.TemporaryDirectory() as temp:
     )
     assert transaction["status"] == "conflict", transaction
 
-    if os.geteuid() != 0:
+    if os.name == "nt" or os.geteuid() != 0:
         case = prepare_case(root, "permission")
-        case["run_dir"].chmod(0o555)
+        transaction_target = case["run_dir"] / "transaction.json"
+        env = os.environ.copy()
+        env["FAULT_INVOKED"] = str(case["case"] / "apply.invoked")
+
+        if os.name == "nt":
+            env["EDA_FIXER_TEST_FAIL_TRANSACTION_WRITE"] = "1"
+        else:
+            case["run_dir"].chmod(0o555)
+
         try:
-            env = os.environ.copy()
-            env["FAULT_INVOKED"] = str(case["case"] / "apply.invoked")
             result = subprocess.run(
                 safe_command(case),
                 text=True,
@@ -310,14 +319,24 @@ with tempfile.TemporaryDirectory() as temp:
                 env=env,
             )
         finally:
-            case["run_dir"].chmod(0o755)
-        assert result.returncode == 1, result.stderr or result.stdout
-        assert "Cannot persist transaction journal" in result.stderr, (result.returncode, result.stdout, result.stderr)
+            if os.name != "nt":
+                case["run_dir"].chmod(0o755)
+
+        assert result.returncode == 1, (
+            result.returncode,
+            result.stdout,
+            result.stderr,
+        )
+        assert "Cannot persist transaction journal" in result.stderr, (
+            result.returncode,
+            result.stdout,
+            result.stderr,
+        )
         assert case["project_file"].read_text(
             encoding="utf-8"
         ) == baseline_text
         assert not (case["case"] / "apply.invoked").exists()
-        assert not (case["run_dir"] / "transaction.json").exists()
+        assert not transaction_target.exists()
 
     try:
         import resource

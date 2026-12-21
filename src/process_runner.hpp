@@ -4,8 +4,10 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -131,6 +133,36 @@ inline std::wstring quote_windows_argument(const std::wstring& value) {
     return result;
 }
 
+inline bool windows_file_uses_python_shebang(
+    const std::filesystem::path& executable) {
+    std::ifstream input(executable, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+
+    char header[256]{};
+    input.read(header, sizeof(header) - 1);
+    const std::streamsize count = input.gcount();
+    if (count < 2 || header[0] != '#' || header[1] != '!') {
+        return false;
+    }
+
+    std::string line(
+        header,
+        static_cast<std::size_t>(count));
+    const std::size_t newline = line.find_first_of("\r\n");
+    if (newline != std::string::npos) {
+        line.resize(newline);
+    }
+
+    for (char& ch : line) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return line.find("python") != std::string::npos;
+}
+
 inline std::wstring build_windows_command_line(
     const std::filesystem::path& executable,
     const std::vector<std::string>& arguments,
@@ -142,8 +174,26 @@ inline std::wstring build_windows_command_line(
         return {};
     }
 
-    std::wstring command_line =
-        quote_windows_argument(wide_executable);
+    std::wstring command_line;
+    if (windows_file_uses_python_shebang(executable)) {
+        const char* override_python =
+            std::getenv("EDA_FIXER_PYTHON");
+        const std::string python =
+            override_python != nullptr && *override_python != '\0'
+                ? std::string(override_python)
+                : std::string("python.exe");
+        const std::wstring wide_python = utf8_to_wide(python);
+        if (wide_python.empty()) {
+            error = "invalid Python interpreter path";
+            return {};
+        }
+        command_line = quote_windows_argument(wide_python);
+        command_line.push_back(L' ');
+        command_line.append(
+            quote_windows_argument(wide_executable));
+    } else {
+        command_line = quote_windows_argument(wide_executable);
+    }
 
     for (const std::string& argument : arguments) {
         const std::wstring wide_argument = utf8_to_wide(argument);
@@ -158,7 +208,6 @@ inline std::wstring build_windows_command_line(
 
     return command_line;
 }
-
 inline std::string windows_error_text(DWORD code) {
     return "Windows error " + std::to_string(code);
 }
@@ -740,6 +789,14 @@ inline std::filesystem::path executable_directory() {
 inline std::filesystem::path tool_executable_path(
     const std::string& name) {
 #ifdef _WIN32
+    const std::filesystem::path directory = executable_directory();
+    const std::filesystem::path exact = directory / name;
+    std::error_code exact_error;
+    if (std::filesystem::is_regular_file(exact, exact_error) &&
+        !exact_error) {
+        return exact;
+    }
+
     std::string filename = name;
     std::string lower = filename;
     for (char& ch : lower) {
@@ -751,12 +808,11 @@ inline std::filesystem::path tool_executable_path(
         lower.substr(lower.size() - 4) != ".exe") {
         filename += ".exe";
     }
-    return executable_directory() / filename;
+    return directory / filename;
 #else
     return executable_directory() / name;
 #endif
 }
-
 inline std::string default_python_executable() {
     if (const char* override_path =
             std::getenv("EDA_FIXER_PYTHON")) {
