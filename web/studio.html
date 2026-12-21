@@ -3137,6 +3137,11 @@
       </section>
       <div id="boardTabs" class="board-tabs"></div>
       <section
+        id="studioAgentRunPanel"
+        class="panel studio-ai-panel hidden"
+        aria-live="polite"
+      ></section>
+      <section
         id="studioAiPanel"
         class="panel studio-ai-panel"
       ></section>
@@ -3461,6 +3466,9 @@
           $("results").classList.remove("hidden");
           prepareEvidenceState();
           loadProjectEvidence(projectContext.project, projectContext.serial);
+          if (state.detectionSerial === projectContext.serial) {
+            void runStudioAgentRun();
+          }
           return;
         }
         updateProgressFromJob(job, startedAt);
@@ -3502,6 +3510,7 @@
         return false;
       }
       if (!saved?.jobId || !saved?.project) return false;
+      resetStudioAgentRunPanel();
       const projectContext = {
         serial: ++state.detectionSerial,
         project: String(saved.project),
@@ -3582,6 +3591,7 @@ if (state.busy && state.replay) {
 clearReplayMode();
 state.agentContextToken = "";
 studioAiState.clear();
+resetStudioAgentRunPanel();
 
       const projectContext = {
         serial: ++state.detectionSerial,
@@ -4155,13 +4165,18 @@ studioAiState.clear();
       `;
     }
 
-    const studioAiActionLabels = {
-      set_property: "设置属性",
-      connect_pin: "连接引脚",
-      set_no_connect: "标记不连接",
-      remove_dangling_wire: "移除悬空导线",
-      rename_designator: "重命名位号",
-    };
+      const studioAiActionLabels = {
+        manual_review: "人工复核",
+        connect_pin: "连接引脚",
+        set_no_connect: "标记不连接",
+        set_property: "设置属性",
+        rename_designator: "重命名位号",
+        remove_dangling_wire: "移除悬空导线",
+        suggest_layout_change: "布局调整建议",
+        keep_as_is: "保持现状",
+        review_dfm_process: "工艺复核",
+        need_more_evidence: "补充证据",
+      };
 
     function studioAiIssueKey(issue) {
       const evidence = issue?.evidence || {};
@@ -4264,6 +4279,112 @@ studioAiState.clear();
       if (token) state.agentContextToken = token;
       return token;
     }
+
+      function localizedIssueCode(value) {
+        const labels = {
+          DFM_VIA_IN_PAD: "盘中孔工艺提示",
+          VIA_CLEARANCE_CONFLICT: "不同网络过孔间距冲突",
+          PULL_DIRECTION_CONFLICT: "拉线方向冲突",
+          SHOWDANGLING: "悬空导线",
+          PIN_NO_NET_NO_NC: "引脚未连接且未标记不连接",
+          FLOATING_PIN: "悬空引脚",
+          PORT_ON_NET: "端口与网络连接检查",
+          NET_OBJECT_GRID_ALIGNMENT: "网络对象栅格对齐检查",
+          COMPONENT_PROPERTY_NOT_MATCH_VENDOR: "元件属性与供应商编号不匹配",
+        };
+        const key = String(value || "").trim();
+        return labels[key] || key;
+      }
+
+      function localizedEvidenceValue(value) {
+        let textValue = String(value || "").trim();
+        if (textValue === "true") return "是";
+        if (textValue === "false") return "否";
+        const tokens = [
+          ["review_dfm_process", "工艺复核"],
+          ["manual_review", "人工复核"],
+          ["suggest_layout_change", "布局调整建议"],
+          ["keep_as_is", "保持现状"],
+          ["signal_layer_transition", "信号层换层"],
+          ["escape_routing_via_or_accidental_via_in_pad", "逃逸布线或非预期盘中孔"],
+          ["escape_routing_via", "逃逸布线过孔"],
+          ["accidental_via_in_pad", "非预期盘中孔"],
+          ["single", "单过孔"],
+          ["OVAL", "椭圆形"],
+          ["ROUND", "圆形"],
+          ["RECT", "矩形"],
+        ];
+        for (const [from, to] of tokens) {
+          textValue = textValue.split(from).join(to);
+        }
+        return textValue
+          .split("true").join("是")
+          .split("false").join("否");
+      }
+
+      function localizedAiEvidenceLine(line) {
+        const raw = String(line || "").trim();
+        if (!raw) return "";
+
+        const fieldLabels = {
+          "focusIssue.code": "问题类型",
+          "focusIssue.evidence.viaInPad": "盘中孔",
+          "focusIssue.evidence.padId": "焊盘编号",
+          "focusIssue.evidence.padDesignator": "位号",
+          "focusIssue.evidence.padNumber": "引脚号",
+          "focusIssue.evidence.viaIds": "过孔编号",
+          "focusIssue.evidence.viaPattern": "过孔形式",
+          "focusIssue.evidence.padShape": "焊盘形状",
+          "focusIssue.evidence.viaA": "过孔 A",
+          "focusIssue.evidence.viaB": "过孔 B",
+          "focusIssue.evidence.centerDistanceMm": "中心距（mm）",
+          "focusIssue.evidence.copperEdgeGapMm": "铜边间距（mm）",
+          "focusIssue.evidence.requiredClearanceMm": "要求间距（mm）",
+          "focusIssue.evidence.highVoltageNet": "强电网络",
+          "focusIssue.evidence.lowVoltageNet": "弱电网络",
+          "focusIssue.evidence.layerAware": "已考虑叠层",
+          "focusIssue.evidence.layerMode": "图层检查方式",
+          "focusIssue.evidence.violationCount": "违规数量",
+          "focusIssue.evidence.copperOverlap": "铜体重叠",
+          "focusIssue.evidence.net": "相关网络",
+          "focusIssue.inferredIntent.intentEvidence": "意图推断依据",
+          "focusIssue.policy.allowedActions": "允许动作",
+          "focusIssue.policy.autoRepairable": "可自动修复",
+          "focusIssue.policy.requiresHumanApproval": "需要人工审批",
+          "focusIssue.policy.costImpact": "工艺成本影响",
+          "focusIssue.policy.level": "策略等级",
+          "focusIssue.confidence": "置信度",
+          "focusIssue.severity": "严重程度",
+          "focusIssue.pcbName": "电路板",
+          "netContext.net": "网络",
+          "netContext.memberCount": "网络成员数",
+          "netContext.members": "网络成员",
+          "netContext.isGroundNet": "是否接地网络",
+          "netContext.isPowerNet": "是否电源网络",
+          "project.issueCodeCounts.DFM_VIA_IN_PAD": "同类盘中孔问题数",
+        };
+
+        const match = raw.match(/^([A-Za-z0-9_.]+)=(.*)$/);
+        if (!match) return "其他技术证据（详见原始检测数据）";
+        const field = match[1];
+        const label = fieldLabels[field];
+        if (!label) {
+          return `其他技术证据：${localizedEvidenceValue(match[2])}`;
+        }
+        const value = field === "focusIssue.code"
+          ? localizedIssueCode(match[2])
+          : localizedEvidenceValue(match[2]);
+        return `${label}：${value}`;
+      }
+
+      function localizedAiEvidenceLines(items) {
+        const values = Array.isArray(items) ? items : [];
+        return [...new Set(
+          values
+            .map((item) => localizedAiEvidenceLine(item))
+            .filter(Boolean)
+        )];
+      }
 
     function appendStudioAiTextList(output, title, items) {
       if (!Array.isArray(items) || !items.length) return;
@@ -4509,7 +4630,7 @@ studioAiState.clear();
       appendStudioAiTextList(
         output,
         "AI 使用的检测证据",
-        decision.evidenceUsed
+        localizedAiEvidenceLines(decision.evidenceUsed)
       );
 
       const candidateSection = document.createElement("section");
@@ -4761,7 +4882,9 @@ studioAiState.clear();
               "请基于确定性检测证据说明该问题的风险、优先级、"
               + "可行修复策略、方案风险和需要人工确认的点。"
               + "只提供只读建议，不得声称已修改工程，"
-              + "也不得替代确定性检测结论。",
+              + "也不得替代确定性检测结论。"
+              + "请全部使用简体中文；除位号、网络名和编号外，"
+              + "不要使用英文枚举、字段名或内部标识。",
             project: String(
               state.projectContext?.project || ""
             ),
@@ -4834,6 +4957,1325 @@ studioAiState.clear();
       });
     }
 
+
+      const studioAgentOutcomeLabels = {
+        propose: "建议修复",
+        abstain: "证据不足",
+        need_more_evidence: "需要补充证据",
+        confirm: "需要人工确认",
+        suggest: "只读建议",
+        refuse: "拒绝自动修复",
+      };
+
+      const studioAgentStatusLabels = {
+        completed: "分析完成",
+        abstained: "证据不足",
+        needs_evidence: "需要补充证据",
+        error: "分析未完成",
+      };
+
+      const studioAgentPolicyLabels = {
+        auto: "仅自动建议",
+        confirm: "人工确认",
+        suggest: "仅建议",
+        refuse: "拒绝自动执行",
+      };
+
+      const studioAgentToolMeta = {
+        project_summary: {
+          label: "工程概览",
+          group: "工程概览",
+          order: 0,
+        },
+        list_issues: {
+          label: "问题清单",
+          group: "问题检索",
+          order: 1,
+        },
+        get_issue: {
+          label: "问题详情",
+          group: "问题检索",
+          order: 1,
+        },
+        get_drc_evidence: {
+          label: "DRC 证据",
+          group: "证据取证",
+          order: 2,
+        },
+        inspect_component: {
+          label: "元件检查",
+          group: "证据取证",
+          order: 2,
+        },
+        query_net: {
+          label: "网络查询",
+          group: "证据取证",
+          order: 2,
+        },
+        related_issues: {
+          label: "关联问题",
+          group: "问题关联",
+          order: 3,
+        },
+        similar_history: {
+          label: "历史相似案例",
+          group: "历史与规则",
+          order: 4,
+        },
+        search_rules: {
+          label: "规则查询",
+          group: "历史与规则",
+          order: 4,
+        },
+      };
+
+      const studioAgentActionLabels = {
+        manual_review: "人工复核",
+        connect_pin: "连接引脚",
+        set_no_connect: "标记不连接",
+        set_property: "设置属性",
+        rename_designator: "重命名位号",
+        remove_dangling_wire: "移除悬空导线",
+        suggest_layout_change: "布局调整建议",
+        keep_as_is: "保持现状",
+      };
+
+      const studioAgentTargetKindLabels = {
+        component: "元件",
+        pin: "引脚",
+        net: "网络",
+        wire: "导线",
+        pcb: "电路板",
+        rule: "规则",
+        file: "文件",
+        issue: "问题",
+        unknown: "对象",
+      };
+
+      const studioAgentRunState = {
+        serial: 0,
+        running: false,
+        model: "",
+        notice: "",
+        error: "",
+        result: null,
+      };
+
+      function studioAgentStoredModel() {
+        try {
+          return String(
+            localStorage.getItem("eda-studio-agent-model") || ""
+          ).trim();
+        } catch (error) {
+          return "";
+        }
+      }
+
+      function studioAgentStoreModel(value) {
+        try {
+          const model = String(value || "").trim();
+          if (model) {
+            localStorage.setItem("eda-studio-agent-model", model);
+          } else {
+            localStorage.removeItem("eda-studio-agent-model");
+          }
+        } catch (error) {}
+      }
+
+      function studioAgentText(value, fallback = "") {
+        if (value === null || value === undefined) return fallback;
+        if (typeof value === "string") return value.trim() || fallback;
+        if (typeof value === "number" || typeof value === "boolean") {
+          return String(value);
+        }
+        try {
+          return JSON.stringify(value, null, 2);
+        } catch (error) {
+          return fallback;
+        }
+      }
+
+      function studioAgentObject(value) {
+        return value
+          && typeof value === "object"
+          && !Array.isArray(value)
+          ? value
+          : null;
+      }
+
+      function studioAgentModelLabel(value) {
+        const model = studioAgentObject(value);
+        if (model) {
+          return String(
+            model.name || model.model || model.label || "默认模型"
+          ).trim() || "默认模型";
+        }
+        return String(value || "").trim() || "默认模型";
+      }
+
+      function studioAgentProposal(run) {
+        return studioAgentObject(run?.proposal)
+          || studioAgentObject(run?.modelProposal)
+          || {};
+      }
+
+      function studioAgentDiagnosis(proposal) {
+        return studioAgentObject(proposal?.diagnosis)
+          || studioAgentObject(proposal)
+          || {};
+      }
+
+      function studioAgentOutcome(run, proposal, diagnosis) {
+        const targetProposal = proposal || studioAgentProposal(run);
+        const targetDiagnosis = diagnosis
+          || studioAgentDiagnosis(targetProposal);
+        return studioAgentText(
+          targetDiagnosis.outcome
+            || targetProposal.outcome
+            || run?.outcome,
+          ""
+        );
+      }
+
+      function studioAgentBrief(value, limit = 260) {
+        const normalized = studioAgentText(value, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (normalized.length <= limit) return normalized;
+        const clipped = normalized.slice(0, limit);
+        let cut = -1;
+        for (const mark of ["。", "；", "！", "？", ". "]) {
+          const position = clipped.lastIndexOf(mark);
+          if (position > cut) cut = position;
+        }
+        if (cut >= Math.floor(limit * 0.55)) {
+          return clipped.slice(0, cut + 1).trim();
+        }
+        return clipped.trimEnd() + "…";
+      }
+
+      function studioAgentLocalizedReason(value) {
+        const raw = studioAgentText(value, "");
+        if (!raw) return "";
+        const lower = raw.toLowerCase();
+        if (lower.includes("maximum tool rounds exceeded")) {
+          return "只读工具调用轮次已用尽，模型未形成最终判断。";
+        }
+        if (lower.includes("api key environment is not set")) {
+          const match = raw.match(
+            /API key environment is not set:\s*([A-Z0-9_]+)/i
+          );
+          return match
+            ? `模型密钥未配置：${match[1]}。`
+            : "模型密钥未配置。";
+        }
+        if (lower.includes("model did not return a json object")) {
+          return "模型没有返回有效 JSON，无法形成结论。";
+        }
+        if (lower.includes("invalid model proposal")) {
+          const missing = [];
+          if (lower.includes("proposal.diagnosis")) {
+            missing.push("诊断对象");
+          }
+          if (lower.includes("proposal.actions")) {
+            missing.push("动作列表");
+          }
+          return missing.length
+            ? `模型返回的方案格式不正确：缺少有效的${missing.join("和")}。`
+            : "模型返回的方案未通过只读格式校验。";
+        }
+        if (
+          lower.includes("must be an object")
+          || lower.includes("must be an array")
+        ) {
+          return "模型返回的方案结构不正确，已拒绝应用。";
+        }
+        if (lower.includes("unobserved evidence")) {
+          return "模型引用了未实际取证的证据，结果已拒绝。";
+        }
+        if (lower.includes("model response has no")) {
+          return "模型接口没有返回有效响应。";
+        }
+        if (lower.includes("timed out") || lower.includes("timeout")) {
+          return "模型请求超时。";
+        }
+        if (lower.includes("api key")) {
+          return "模型密钥无效或未配置。";
+        }
+        if (!/[\u3400-\u9fff]/.test(raw)) {
+          return "模型调用出现技术错误，原始信息保留在开发者详情中。";
+        }
+        return raw;
+      }
+
+      function studioAgentEvidenceIds(...sources) {
+        const ids = [];
+        const add = (value) => {
+          if (value === null || value === undefined || value === "") return;
+          if (Array.isArray(value)) {
+            for (const item of value) add(item);
+            return;
+          }
+          if (typeof value === "string" || typeof value === "number") {
+            ids.push(String(value).trim());
+            return;
+          }
+          if (typeof value === "object") {
+            const id = value.evidenceId || value.id || value.refId;
+            if (id) ids.push(String(id).trim());
+          }
+        };
+        for (const source of sources) add(source);
+        return [...new Set(ids.filter(Boolean))];
+      }
+
+      function studioAgentActionEvidenceIds(action) {
+        return studioAgentEvidenceIds(
+          action?.evidenceIds,
+          action?.evidenceRefs,
+          action?.evidence,
+          action?.evidenceId
+        );
+      }
+
+      function studioAgentActions(run, proposal) {
+        return [
+          proposal?.actions,
+          proposal?.proposedActions,
+          proposal?.recommendations,
+          run?.actions,
+        ].find(Array.isArray) || [];
+      }
+
+      function studioAgentAllEvidenceIds(run) {
+        const proposal = studioAgentProposal(run);
+        const diagnosis = studioAgentDiagnosis(proposal);
+        const actions = studioAgentActions(run, proposal);
+        return studioAgentEvidenceIds(
+          run?.knownEvidenceIds,
+          diagnosis.evidenceIds,
+          proposal.evidenceIds,
+          actions.map((action) => studioAgentActionEvidenceIds(action))
+        );
+      }
+
+      function studioAgentErrorList(run, proposal, diagnosis) {
+        const raw = [];
+        if (Array.isArray(run?.errors)) raw.push(...run.errors);
+        if (run?.error) raw.push(run.error);
+        if (proposal?.error) raw.push(proposal.error);
+        if (run?.ok === false || run?.status === "error") {
+          const root = diagnosis?.rootCause || proposal?.rootCause;
+          if (!raw.length && root) raw.push(root);
+        }
+        return [...new Set(
+          raw
+            .map((item) => studioAgentLocalizedReason(item))
+            .filter(Boolean)
+        )];
+      }
+
+      function studioAgentEvidenceGroup(value) {
+        const text = String(value || "").toLowerCase();
+        if (text.includes("drc")) return "DRC 证据";
+        if (text.includes("rule") || text.includes("policy")) {
+          return "规则依据";
+        }
+        if (text.includes("history") || text.includes("similar")) {
+          return "历史相似";
+        }
+        if (
+          text.includes("component")
+          || text.includes("designator")
+          || text.includes("pin")
+        ) {
+          return "元件与引脚";
+        }
+        if (text.includes("net") || text.includes("wire")) {
+          return "网络与导线";
+        }
+        if (
+          text.includes("issue")
+          || text.includes("clearance")
+          || text.includes("safety")
+        ) {
+          return "问题证据";
+        }
+        return "其他证据";
+      }
+
+      function studioAgentTraceGroups(trace) {
+        const groups = new Map();
+        for (const raw of Array.isArray(trace) ? trace : []) {
+          const entry = studioAgentObject(raw) || {
+            error: studioAgentText(raw, ""),
+          };
+          const tool = String(
+            entry.tool || entry.toolName || "unknown"
+          ).trim() || "unknown";
+          const meta = studioAgentToolMeta[tool] || {
+            label: "其他工具",
+            group: "其他工具",
+            order: 99,
+          };
+          if (!groups.has(meta.group)) {
+            groups.set(meta.group, {
+              name: meta.group,
+              order: meta.order,
+              count: 0,
+              failed: 0,
+              tools: new Map(),
+              calls: [],
+            });
+          }
+          const group = groups.get(meta.group);
+          group.count += 1;
+          if (entry.ok === false || entry.error) group.failed += 1;
+          group.tools.set(
+            meta.label,
+            (group.tools.get(meta.label) || 0) + 1
+          );
+          group.calls.push({entry, label: meta.label});
+        }
+        return [...groups.values()].sort((a, b) => (
+          a.order - b.order
+          || a.name.localeCompare(b.name, "zh-CN")
+        ));
+      }
+
+      function studioAgentActionGroup(action) {
+        const type = String(
+          action?.action || action?.type || "manual_review"
+        ).toLowerCase();
+        if (["manual_review", "review"].includes(type)) return "人工复核";
+        if (["connect_pin", "set_no_connect"].includes(type)) {
+          return "连接修正";
+        }
+        if (["set_property", "rename_designator"].includes(type)) {
+          return "属性修正";
+        }
+        if (type.includes("wire")) return "导线修正";
+        return "其他动作";
+      }
+
+      function studioAgentShortId(value) {
+        let text = studioAgentText(value, "")
+          .replace(/uuid:/gi, "");
+        if (text.length <= 18) return text;
+        return `${text.slice(0, 12)}…`;
+      }
+
+      function studioAgentTargetKindLabel(value) {
+        const key = String(value || "").trim().toLowerCase();
+        return studioAgentTargetKindLabels[key]
+          || key
+          || "对象";
+      }
+
+      function studioAgentActionTarget(action, compact = true) {
+        const targets = Array.isArray(action?.targets)
+          ? action.targets
+          : [];
+        const labels = targets.map((target) => {
+          const object = studioAgentObject(target);
+          if (object) {
+            const kind = studioAgentTargetKindLabel(
+              object.kind || object.type
+            );
+            const rawId = studioAgentText(
+              object.id || object.name || object.target,
+              ""
+            ).replace(/uuid:/gi, "");
+            const id = compact
+              ? studioAgentShortId(rawId)
+              : rawId;
+            return [kind, id].filter(Boolean).join(" ");
+          }
+          const raw = studioAgentText(target, "");
+          return compact ? studioAgentShortId(raw) : raw;
+        }).filter(Boolean);
+
+        if (!labels.length && action?.target) {
+          const raw = studioAgentText(action.target, "")
+            .replace(/uuid:/gi, "");
+          labels.push(compact ? studioAgentShortId(raw) : raw);
+        }
+        if (labels.length <= 3) return labels.join("、");
+        return `${labels.slice(0, 3).join("、")} 等 ${labels.length} 项`;
+      }
+
+      function appendStudioAgentMetric(parent, label, value) {
+        const box = document.createElement("div");
+        box.style.cssText =
+          "padding:10px 12px;border:1px solid rgba(100,116,139,.2);"
+          + "border-radius:10px;background:rgba(248,250,252,.75);"
+          + "min-width:0";
+        const caption = document.createElement("span");
+        caption.style.cssText =
+          "display:block;font-size:12px;color:#64748b;margin-bottom:3px";
+        caption.textContent = label;
+        const strong = document.createElement("strong");
+        strong.style.cssText =
+          "display:block;font-size:14px;color:#0f172a;"
+          + "overflow-wrap:anywhere";
+        strong.textContent = studioAgentText(value, "未提供");
+        box.append(caption, strong);
+        parent.appendChild(box);
+      }
+
+      function appendStudioAgentText(output, title, value) {
+        const textValue = studioAgentText(value, "");
+        if (!textValue) return;
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = title;
+        const paragraph = document.createElement("p");
+        paragraph.style.whiteSpace = "pre-wrap";
+        paragraph.textContent = textValue;
+        section.append(heading, paragraph);
+        output.appendChild(section);
+      }
+
+      function appendStudioAgentCompactList(
+        parent,
+        title,
+        items,
+        limit = 3
+      ) {
+        const values = [...new Set(
+          (Array.isArray(items) ? items : [items])
+            .map((item) => studioAgentText(item, ""))
+            .filter(Boolean)
+        )];
+        if (!values.length) return;
+
+        const heading = document.createElement("p");
+        heading.style.cssText =
+          "margin:10px 0 4px;font-weight:600;color:#334155";
+        heading.textContent = title;
+        parent.appendChild(heading);
+
+        const makeList = (itemsToShow) => {
+          const list = document.createElement("ul");
+          list.style.cssText = "margin:0;padding-left:20px";
+          for (const value of itemsToShow) {
+            const item = document.createElement("li");
+            item.textContent = studioAgentBrief(value, 200);
+            list.appendChild(item);
+          }
+          return list;
+        };
+
+        parent.appendChild(makeList(values.slice(0, limit)));
+        if (values.length > limit) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent =
+            `展开其余 ${values.length - limit} 项`;
+          details.append(summary, makeList(values.slice(limit)));
+          parent.appendChild(details);
+        }
+      }
+
+      function appendStudioAgentDiagnosis(
+        output,
+        run,
+        proposal,
+        diagnosis,
+        failed,
+        errors
+      ) {
+        const root = studioAgentText(
+          diagnosis.rootCause
+            || proposal.rootCause
+            || run.rootCause
+            || run.summary,
+          ""
+        );
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = "风险与根因";
+        section.appendChild(heading);
+
+        if (failed) {
+          const paragraph = document.createElement("p");
+          paragraph.textContent =
+            `本次分析未完成：${errors[0] || "模型没有形成可校验结论。"}`;
+          section.appendChild(paragraph);
+          if (root) {
+            const details = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = "查看模型已返回的诊断片段";
+            const pre = document.createElement("pre");
+            pre.style.whiteSpace = "pre-wrap";
+            pre.textContent = studioAgentLocalizedReason(root);
+            details.append(summary, pre);
+            section.appendChild(details);
+          }
+        } else if (root) {
+          const brief = studioAgentBrief(root, 220);
+          const paragraph = document.createElement("p");
+          paragraph.textContent = brief;
+          section.appendChild(paragraph);
+          if (brief !== root) {
+            const details = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = "展开完整根因分析";
+            const pre = document.createElement("pre");
+            pre.style.whiteSpace = "pre-wrap";
+            pre.textContent = studioAgentLocalizedReason(root);
+            details.append(summary, pre);
+            section.appendChild(details);
+          }
+        } else {
+          const paragraph = document.createElement("p");
+          paragraph.textContent = "模型未提供根因说明。";
+          section.appendChild(paragraph);
+        }
+        output.appendChild(section);
+      }
+
+      function appendStudioAgentActionCard(container, action, index) {
+        const details = document.createElement("details");
+        details.className = "studio-ai-candidate";
+        details.style.cssText = "margin-top:8px;padding:10px 12px";
+
+        const summary = document.createElement("summary");
+        summary.style.cursor = "pointer";
+        const actionType = String(
+          action.action || action.type || "manual_review"
+        );
+        const actionLabel = studioAgentActionLabels[actionType]
+          || studioAiActionLabels[actionType]
+          || actionType
+          || "人工复核";
+        const target = studioAgentActionTarget(action);
+        const evidenceIds = studioAgentActionEvidenceIds(action);
+        const parts = [`${index + 1}. ${actionLabel}`];
+        if (target) parts.push(target);
+        if (action.policyLevel) {
+          parts.push(
+            studioAgentPolicyLabels[action.policyLevel]
+              || action.policyLevel
+          );
+        }
+        parts.push(`证据 ${evidenceIds.length} 条`);
+        summary.textContent = parts.join(" · ");
+        details.appendChild(summary);
+
+        const fullTarget = studioAgentActionTarget(action, false);
+        if (fullTarget) {
+          const targetLine = document.createElement("p");
+          targetLine.style.overflowWrap = "anywhere";
+          targetLine.textContent = `完整目标：${fullTarget}`;
+          details.appendChild(targetLine);
+        }
+
+        const reason = studioAgentText(
+          action.rationale
+            || action.reason
+            || action.description
+            || action.summary,
+          ""
+        );
+        if (reason) {
+          const paragraph = document.createElement("p");
+          paragraph.style.whiteSpace = "pre-wrap";
+          paragraph.textContent = `理由：${reason}`;
+          details.appendChild(paragraph);
+        }
+
+        const verification = action.verificationExpectation
+          || action.expectedVerification
+          || action.verification;
+        appendStudioAgentCompactList(
+          details,
+          "预期验证",
+          verification,
+          3
+        );
+
+        if (evidenceIds.length) {
+          const paragraph = document.createElement("p");
+          paragraph.textContent = `证据：${evidenceIds.join("、")}`;
+          details.appendChild(paragraph);
+        }
+
+        const approval = document.createElement("p");
+        approval.className = "studio-ai-note";
+        approval.textContent =
+          "只读建议，必须经过人工审批后才能进入执行流程。";
+        details.appendChild(approval);
+        container.appendChild(details);
+      }
+
+      function appendStudioAgentActions(output, actions, failed) {
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = "建议动作";
+        section.appendChild(heading);
+
+        if (!actions.length) {
+          const empty = document.createElement("p");
+          empty.className = "studio-ai-note";
+          empty.textContent = failed
+            ? "分析未完成，未生成动作建议。"
+            : "Agent 未生成动作建议，请结合问题证据人工判断。";
+          section.appendChild(empty);
+          output.appendChild(section);
+          return;
+        }
+
+        const groups = new Map();
+        for (const action of actions) {
+          const name = studioAgentActionGroup(action);
+          groups.set(name, (groups.get(name) || 0) + 1);
+        }
+        const chips = document.createElement("div");
+        chips.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+        for (const [name, count] of groups.entries()) {
+          const chip = document.createElement("span");
+          chip.className = "pill";
+          chip.textContent = `${name} ${count}`;
+          chips.appendChild(chip);
+        }
+        section.appendChild(chips);
+
+        const visible = actions.slice(0, 3);
+        for (const [index, action] of visible.entries()) {
+          appendStudioAgentActionCard(section, action, index);
+        }
+
+        if (actions.length > visible.length) {
+          const more = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent =
+            `展开其余 ${actions.length - visible.length} 项动作建议`;
+          more.appendChild(summary);
+          for (
+            let index = visible.length;
+            index < actions.length;
+            index += 1
+          ) {
+            appendStudioAgentActionCard(more, actions[index], index);
+          }
+          section.appendChild(more);
+        }
+        output.appendChild(section);
+      }
+
+      function appendStudioAgentEvidence(output, evidenceIds) {
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = "证据与缺口";
+        section.appendChild(heading);
+
+        if (!evidenceIds.length) {
+          const empty = document.createElement("p");
+          empty.className = "studio-ai-note";
+          empty.textContent =
+            "尚未取得可引用的真实证据；Agent 不得据此提出可执行动作。";
+          section.appendChild(empty);
+          output.appendChild(section);
+          return;
+        }
+
+        const groups = new Map();
+        for (const id of evidenceIds) {
+          const group = studioAgentEvidenceGroup(id);
+          if (!groups.has(group)) groups.set(group, []);
+          groups.get(group).push(id);
+        }
+
+        const intro = document.createElement("p");
+        intro.textContent =
+          `已观察 ${evidenceIds.length} 条真实证据，所有判断只引用这些证据。`;
+        section.appendChild(intro);
+
+        const chips = document.createElement("div");
+        chips.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+        for (const [name, ids] of groups.entries()) {
+          const chip = document.createElement("span");
+          chip.className = "pill";
+          chip.textContent = `${name} ${ids.length}`;
+          chips.appendChild(chip);
+        }
+        section.appendChild(chips);
+
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "查看证据编号与分类";
+        details.appendChild(summary);
+        for (const [name, ids] of groups.entries()) {
+          const row = document.createElement("p");
+          row.style.overflowWrap = "anywhere";
+          row.textContent = `${name}：${ids.join("、")}`;
+          details.appendChild(row);
+        }
+        section.appendChild(details);
+        output.appendChild(section);
+      }
+
+      function appendStudioAgentBoundaries(
+        output,
+        run,
+        proposal,
+        diagnosis,
+        errors
+      ) {
+        const details = document.createElement("details");
+        details.className = "studio-ai-section";
+        const summary = document.createElement("summary");
+        summary.style.cssText =
+          "cursor:pointer;font-weight:600;color:#0f172a";
+        summary.textContent = "边界与校验（展开查看）";
+        details.appendChild(summary);
+
+        if (errors.length) {
+          appendStudioAgentCompactList(
+            details,
+            "未完成原因",
+            errors,
+            2
+          );
+        }
+        const uncertainties = diagnosis.uncertainties
+          || proposal.uncertainties;
+        appendStudioAgentCompactList(
+          details,
+          "仍需确认",
+          uncertainties,
+          2
+        );
+        const assumptions = diagnosis.assumptions || proposal.assumptions;
+        appendStudioAgentCompactList(
+          details,
+          "推理前提",
+          assumptions,
+          2
+        );
+
+        const note = document.createElement("p");
+        note.className = "studio-ai-note";
+        note.textContent =
+          "以上内容仅为只读分析，不参与确定性检测判定，也不会修改工程。"
+          + "任何写入都必须经过人工审批、快照、事务执行、验证和回滚保护。";
+        details.appendChild(note);
+        output.appendChild(details);
+      }
+
+      function appendStudioAgentTrace(output, trace) {
+        const entries = Array.isArray(trace) ? trace : [];
+        const groups = studioAgentTraceGroups(entries);
+        if (!groups.length) return;
+
+        const section = document.createElement("section");
+        section.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent =
+          `工具调用审计（共 ${entries.length} 次，按用途归类）`;
+        section.appendChild(heading);
+
+        const auditNote = document.createElement("p");
+        auditNote.className = "studio-ai-note";
+        auditNote.textContent =
+          "这里只显示调用摘要；完整参数保留在下方“开发者详情”中。";
+        section.appendChild(auditNote);
+
+        for (const group of groups) {
+          const details = document.createElement("details");
+          details.className = "studio-ai-candidate";
+          details.style.cssText = "margin-top:8px;padding:10px 12px";
+          const summary = document.createElement("summary");
+          summary.style.cursor = "pointer";
+          summary.textContent =
+            `${group.name} · ${group.count} 次`
+            + (group.failed ? ` · ${group.failed} 次失败` : "");
+          details.appendChild(summary);
+
+          const toolsText = [...group.tools.entries()]
+            .map(([name, count]) => `${name}×${count}`)
+            .join("、");
+          const toolLine = document.createElement("p");
+          toolLine.textContent = `工具：${toolsText}`;
+          details.appendChild(toolLine);
+
+          for (const [index, call] of group.calls.entries()) {
+            const entry = call.entry;
+            const row = document.createElement("div");
+            row.style.cssText =
+              "padding:7px 0;border-top:1px solid rgba(100,116,139,.16);"
+              + "font-size:13px;color:#475569";
+            const sequence = entry.seq ?? index + 1;
+            const failed = entry.ok === false || Boolean(entry.error);
+            const duration = Number(entry.durationMs);
+            const durationText = Number.isFinite(duration)
+              ? ` · ${Math.max(0, Math.round(duration))}ms`
+              : "";
+            const line = document.createElement("div");
+            line.textContent =
+              `${sequence}. ${call.label} · `
+              + `${failed ? "失败" : "成功"}${durationText}`;
+            row.appendChild(line);
+
+            if (entry.error) {
+              const errorLine = document.createElement("div");
+              errorLine.style.cssText =
+                "margin-top:2px;font-size:12px;color:#b91c1c";
+              errorLine.textContent =
+                `错误：${studioAgentLocalizedReason(entry.error)}`;
+              row.appendChild(errorLine);
+            }
+            details.appendChild(row);
+          }
+          section.appendChild(details);
+        }
+        output.appendChild(section);
+      }
+
+      function renderStudioAgentResult(output, run) {
+        const proposal = studioAgentProposal(run);
+        const diagnosis = studioAgentDiagnosis(proposal);
+        const outcome = studioAgentOutcome(run, proposal, diagnosis);
+        const outcomeLabel = studioAgentOutcomeLabels[outcome]
+          || outcome
+          || "待人工复核";
+        const status = String(run?.status || "").trim();
+        const statusLabel = studioAgentStatusLabels[status]
+          || status
+          || "未知";
+        const failed =
+          run?.ok === false
+          || status === "error";
+        const errors = studioAgentErrorList(run, proposal, diagnosis);
+        const evidenceIds = studioAgentAllEvidenceIds(run);
+        const actions = studioAgentActions(run, proposal);
+        const model = studioAgentModelLabel(
+          run?.model || proposal.model || studioAgentRunState.model
+        );
+        const confidenceValue = Number(diagnosis.confidence);
+        const confidence = Number.isFinite(confidenceValue)
+          ? `${Math.round(
+            Math.max(0, Math.min(1, confidenceValue)) * 100
+          )}%`
+          : "未提供";
+        const rounds = Number.isFinite(Number(run?.rounds))
+          ? `${Number(run.rounds)} 轮`
+          : "未记录";
+
+        const overview = document.createElement("section");
+        overview.className = "studio-ai-section";
+        const heading = document.createElement("h4");
+        heading.textContent = "分析概览";
+        overview.appendChild(heading);
+        const grid = document.createElement("div");
+        grid.style.cssText =
+          "display:grid;grid-template-columns:repeat(auto-fit,"
+          + "minmax(145px,1fr));gap:8px";
+        appendStudioAgentMetric(
+          grid,
+          "当前结论",
+          failed ? "未形成最终结论" : outcomeLabel
+        );
+        appendStudioAgentMetric(grid, "分析状态", statusLabel);
+        appendStudioAgentMetric(grid, "使用模型", model);
+        appendStudioAgentMetric(grid, "工具轮次", rounds);
+        appendStudioAgentMetric(
+          grid,
+          "真实证据",
+          `${evidenceIds.length} 条`
+        );
+        appendStudioAgentMetric(grid, "模型置信度", confidence);
+        overview.appendChild(grid);
+        output.appendChild(overview);
+
+        if (
+          run?.executionAllowed === true
+          || proposal.executionAllowed === true
+          || studioAgentRunState.result?.executionAllowed === true
+        ) {
+          appendStudioAgentText(
+            output,
+            "安全提示",
+            "返回结果包含可执行权限标记，Studio 已忽略；界面不会执行任何动作。"
+          );
+        }
+
+        appendStudioAgentDiagnosis(
+          output,
+          run,
+          proposal,
+          diagnosis,
+          failed,
+          errors
+        );
+        appendStudioAgentActions(output, actions, failed);
+        appendStudioAgentEvidence(output, evidenceIds);
+        appendStudioAgentBoundaries(
+          output,
+          run,
+          proposal,
+          diagnosis,
+          errors
+        );
+        appendStudioAgentTrace(output, run?.toolTrace || []);
+
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "开发者详情（原始只读数据）";
+        const pre = document.createElement("pre");
+        pre.style.whiteSpace = "pre-wrap";
+        pre.textContent = studioAgentText(run, "");
+        details.append(summary, pre);
+        output.appendChild(details);
+      }
+
+      function renderStudioAgentRunPanel() {
+        const host = $("studioAgentRunPanel");
+        if (!host) return;
+        host.classList.remove("hidden");
+        host.innerHTML = "";
+
+        const run = studioAgentRunState.result?.agentRun || null;
+        const proposal = run ? studioAgentProposal(run) : {};
+        const diagnosis = run ? studioAgentDiagnosis(proposal) : {};
+        const outcome = run
+          ? studioAgentOutcome(run, proposal, diagnosis)
+          : "";
+        const outcomeLabel = studioAgentOutcomeLabels[outcome]
+          || outcome;
+        const status = String(run?.status || "").trim();
+        const statusLabel = studioAgentStatusLabels[status]
+          || status;
+        const failed = Boolean(
+          run
+          && (run.ok === false || status === "error")
+        );
+        const errors = run
+          ? studioAgentErrorList(run, proposal, diagnosis)
+          : [];
+        const evidenceCount = run
+          ? studioAgentAllEvidenceIds(run).length
+          : 0;
+
+        const head = document.createElement("div");
+        head.className = "studio-ai-head";
+        const title = document.createElement("div");
+        title.className = "studio-ai-title";
+        const heading = document.createElement("h3");
+        heading.textContent = "AI 只读分析";
+        const badge = document.createElement("span");
+        badge.className = "studio-ai-badge";
+        badge.textContent = "只读取证 · 中文归类 · 不执行写入";
+        title.append(heading, badge);
+
+        const controls = document.createElement("div");
+        controls.className = "studio-ai-controls";
+        const modelSelect = document.createElement("select");
+        modelSelect.className = "studio-ai-select";
+        modelSelect.setAttribute("aria-label", "选择全局 Agent 模型");
+        populateStudioAiModelSelect(
+          modelSelect,
+          studioAgentRunState.model || studioAgentStoredModel()
+        );
+        if (!studioAgentRunState.model && modelSelect.value) {
+          studioAgentRunState.model = modelSelect.value;
+        }
+        modelSelect.disabled =
+          studioAgentRunState.running || !studioAiModels.length;
+
+        const selectedConfig = studioAiSelectedModel(modelSelect.value);
+        const keyButton = document.createElement("button");
+        keyButton.type = "button";
+        keyButton.className = "studio-ai-key-button";
+        keyButton.textContent =
+          selectedConfig?.apiKeyConfigured === false
+            ? "配置本地密钥"
+            : "本地密钥";
+        keyButton.disabled = Boolean(
+          studioAgentRunState.running
+          || !selectedConfig
+          || !String(selectedConfig.apiKeyEnv || "").trim()
+        );
+
+        const runButton = document.createElement("button");
+        runButton.type = "button";
+        runButton.className = "studio-ai-button";
+        runButton.textContent = studioAgentRunState.running
+          ? "正在分析..."
+          : (run ? "重新运行分析" : "运行只读分析");
+        runButton.disabled = studioAgentRunState.running;
+        controls.append(modelSelect, keyButton, runButton);
+        head.append(title, controls);
+
+        const statusLine = document.createElement("div");
+        statusLine.className = "studio-ai-status";
+        if (studioAgentRunState.running) {
+          statusLine.textContent =
+            "正在读取检测结果、归类证据并形成只读建议...";
+        } else if (studioAgentRunState.error) {
+          statusLine.textContent =
+            `分析失败：${studioAgentRunState.error}`;
+        } else if (studioAgentRunState.notice) {
+          statusLine.textContent = studioAgentRunState.notice;
+        } else if (run && failed) {
+          statusLine.textContent =
+            `分析未完成：${errors[0] || "模型未形成最终结论"}`;
+        } else if (run) {
+          statusLine.textContent =
+            `${statusLabel || "分析完成"} · `
+            + `${outcomeLabel || "待人工复核"} · `
+            + `已取证 ${evidenceCount} 条`;
+        } else {
+          statusLine.textContent =
+            "检测完成后会自动运行只读分析，也可手动触发。";
+        }
+
+        const output = document.createElement("div");
+        output.className = "studio-ai-output";
+        if (studioAgentRunState.error) {
+          appendStudioAgentText(
+            output,
+            "运行错误",
+            studioAgentRunState.error
+          );
+        }
+        if (studioAgentRunState.notice) {
+          appendStudioAgentText(
+            output,
+            "需要配置",
+            studioAgentRunState.notice
+          );
+        }
+        if (run) {
+          renderStudioAgentResult(output, run);
+        }
+
+        host.append(head, statusLine, output);
+
+        modelSelect.addEventListener("change", () => {
+          studioAgentRunState.model = modelSelect.value;
+          studioAgentStoreModel(modelSelect.value);
+          studioAgentRunState.notice = "";
+          studioAgentRunState.error = "";
+          renderStudioAgentRunPanel();
+        });
+
+        keyButton.addEventListener("click", () => {
+          const config = studioAiSelectedModel(modelSelect.value);
+          if (!config) {
+            studioAgentRunState.notice =
+              "请先等待模型列表加载完成。";
+            renderStudioAgentRunPanel();
+            return;
+          }
+          const envName = String(config.apiKeyEnv || "").trim();
+          if (!envName) {
+            studioAgentRunState.notice =
+              "当前模型未声明 API 密钥环境变量。";
+            renderStudioAgentRunPanel();
+            return;
+          }
+          openStudioAiCredentialModal(
+            envName,
+            config.name || config.model || modelSelect.value,
+            () => {
+              studioAgentRunState.notice = "";
+              refreshStudioAiModels()
+                .then(() => {
+                  if (studioAgentRunState.running) return;
+                  renderStudioAgentRunPanel();
+                  if (state.detection && state.activeJobId) {
+                    void runStudioAgentRun();
+                  }
+                })
+                .catch((error) => {
+                  studioAgentRunState.error = localizedError(
+                    String(error?.message || error)
+                  );
+                  renderStudioAgentRunPanel();
+                });
+            }
+          );
+        });
+
+        runButton.addEventListener("click", () => {
+          void runStudioAgentRun();
+        });
+      }
+
+      function resetStudioAgentRunPanel() {
+        studioAgentRunState.serial += 1;
+        studioAgentRunState.running = false;
+        studioAgentRunState.notice = "";
+        studioAgentRunState.error = "";
+        studioAgentRunState.result = null;
+        const host = $("studioAgentRunPanel");
+        if (host) {
+          host.innerHTML = "";
+          host.classList.add("hidden");
+        }
+      }
+
+      async function runStudioAgentRun() {
+        if (!state.detection) return;
+        const jobId = String(state.activeJobId || "").trim();
+        if (!jobId) {
+          studioAgentRunState.notice =
+            "当前检测缺少后台任务 ID，无法启动只读分析。";
+          renderStudioAgentRunPanel();
+          return;
+        }
+
+        const serial = ++studioAgentRunState.serial;
+        const detectionSerial = state.detectionSerial;
+        studioAgentRunState.running = true;
+        studioAgentRunState.result = null;
+        studioAgentRunState.notice = "";
+        studioAgentRunState.error = "";
+        renderStudioAgentRunPanel();
+
+        try {
+          const choice = await resolveStudioAgentModel();
+          if (
+            serial !== studioAgentRunState.serial
+            || detectionSerial !== state.detectionSerial
+          ) {
+            return;
+          }
+          studioAgentRunState.model =
+            choice.model || studioAgentRunState.model;
+          if (choice.blocked) {
+            const envName = String(
+              choice.config?.apiKeyEnv || ""
+            ).trim();
+            studioAgentRunState.notice = envName
+              ? `模型 ${choice.model || "当前模型"} 未配置 ${envName}。`
+                + "请点击“配置本地密钥”填写后重试。"
+              : "尚未配置可用模型的 API 密钥，请配置本地密钥后重试。";
+            return;
+          }
+
+          const payload = {
+            jobId,
+            maxToolRounds: 10,
+            request:
+              "请先用问题清单归纳整体风险，不要逐个查询所有问题。"
+              + "最多深入检查 3 个最高风险问题，并按需查询网络、元件、"
+              + "规则或历史证据。请用简体中文给出简洁、可归类的根因、"
+              + "优先动作、证据引用和仍存在的证据缺口。"
+              + "每个动作必须基于真实证据并保留人工审批；"
+              + "不得声称已修改工程。",
+          };
+          if (choice.model) payload.model = choice.model;
+
+          const response = await request("/api/agent-run", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload),
+          });
+          if (
+            serial !== studioAgentRunState.serial
+            || detectionSerial !== state.detectionSerial
+          ) {
+            return;
+          }
+          if (!response?.ok) {
+            throw new Error(
+              response?.error
+              || response?.stderr
+              || response?.stdout
+              || "只读分析接口没有返回有效结果。"
+            );
+          }
+          const agentRun =
+            response.agentRun || response.data?.agentRun;
+          if (!agentRun || typeof agentRun !== "object") {
+            throw new Error("只读分析接口缺少 agentRun 结果对象。");
+          }
+          studioAgentRunState.result = {
+            agentRun,
+            readOnly:
+              (response.readOnly ?? response.data?.readOnly) !== false,
+            executionAllowed: Boolean(
+              response.executionAllowed
+              || response.data?.executionAllowed
+            ),
+          };
+        } catch (error) {
+          if (
+            serial !== studioAgentRunState.serial
+            || detectionSerial !== state.detectionSerial
+          ) {
+            return;
+          }
+          studioAgentRunState.error = localizedError(
+            String(error?.message || error)
+          );
+        } finally {
+          if (
+            serial === studioAgentRunState.serial
+            && detectionSerial === state.detectionSerial
+          ) {
+            studioAgentRunState.running = false;
+            renderStudioAgentRunPanel();
+          }
+        }
+      }
+
+      function studioAgentModelValue(model) {
+        return String(model?.name || model?.model || "").trim();
+      }
+
+      async function resolveStudioAgentModel() {
+        if (!studioAiModels.length) {
+          try {
+            await loadStudioAiModels();
+          } catch (error) {}
+        }
+        const preferred = String(
+          studioAgentRunState.model || studioAgentStoredModel() || ""
+        ).trim();
+        const exact = preferred
+          ? studioAiSelectedModel(preferred)
+          : null;
+        if (exact && exact.apiKeyConfigured === false) {
+          return {
+            blocked: true,
+            config: exact,
+            model: studioAgentModelValue(exact) || preferred,
+          };
+        }
+        const configured = studioAiModels.filter(
+          (model) => model && model.apiKeyConfigured !== false
+        );
+        if (configured.length) {
+          const match = configured.find((model) => {
+            const value = studioAgentModelValue(model);
+            return value === preferred
+              || String(model.model || "").trim() === preferred;
+          }) || configured[0];
+          return {
+            blocked: false,
+            config: match,
+            model: studioAgentModelValue(match),
+          };
+        }
+        if (studioAiModels.length) {
+          const fallback = exact || studioAiModels[0];
+          return {
+            blocked: fallback?.apiKeyConfigured === false,
+            config: fallback,
+            model: studioAgentModelValue(fallback) || preferred,
+          };
+        }
+        return {blocked: false, config: null, model: preferred};
+      }
+
     function renderIssueDetail(group, issue) {
       if (!issue) return;
       state.selectedIssue = issue;
@@ -4864,9 +6306,19 @@ studioAiState.clear();
         ["风险策略", policyLabels[policy] || "待人工复核"],
         ["图元编号", (issue.primitiveIds || []).join("、")],
       ].filter(([, value]) => value !== undefined && value !== null && value !== "");
-      const recommendation = issue.recommendation
-        || policyNotes[policy]
-        || "请人工复核该项检测证据。";
+        const rawRecommendation = String(
+          issue.recommendation || ""
+        ).trim();
+        const recommendation = (
+          rawRecommendation
+          && /[\u3400-\u9fff]/.test(rawRecommendation)
+          && (rawRecommendation.match(/[A-Za-z]{3,}/g) || []).length <= 2
+        )
+          ? rawRecommendation
+          : (
+            policyNotes[policy]
+            || "请人工复核该项检测证据。"
+          );
       const inlineEvidence =
         group.code === "HIGH_LOW_VOLTAGE_CLEARANCE"
           ? renderInlineEvidence(issue)

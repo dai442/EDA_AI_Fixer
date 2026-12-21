@@ -351,6 +351,12 @@ add_test(
 )
 
 add_test(
+  NAME local_env
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_local_env.py
+)
+
+add_test(
   NAME agent_plan
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent_plan.py

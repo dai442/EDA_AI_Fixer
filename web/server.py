@@ -50,6 +50,7 @@ from detect_all import (
     resolve_headless_project_path,
 )
 from eprj3_mutation_runner import discover_eda_cli
+from local_env import load_local_env
 from project_lock import ProjectLock, ProjectLockTimeout, default_lock_root
 from job_store import JobStore
 from process_control import (
@@ -821,7 +822,7 @@ def run_studio_agent(payload, runs_root):
         focus_issue_id = str(
             payload.get("focusIssueId", "") or ""
         ).strip()
-        max_rounds_raw = payload.get("maxToolRounds", 6)
+        max_rounds_raw = payload.get("maxToolRounds", 10)
         try:
             max_rounds = int(max_rounds_raw)
         except (TypeError, ValueError) as error:
@@ -3058,6 +3059,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    load_local_env(REPO_ROOT / LOCAL_ENV_FILENAME)
     parser = argparse.ArgumentParser(description="Local EDA Fixer web console")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)

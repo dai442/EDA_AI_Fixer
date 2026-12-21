@@ -28,6 +28,11 @@ Rules:
 - You may only call the provided read-only tools.
 - You cannot edit project files, approve, execute, or roll back changes.
 - Use tools to collect real evidence before proposing an executable action.
+- Start with list_issues. Do not call get_issue for every detected issue.
+- Deeply inspect at most the three highest-risk issues; summarize the rest from list_issues.
+- Batch independent read-only tool calls in the same assistant turn when supported.
+- Reserve the last available turn for the final model-proposal-v1 JSON object.
+- Write diagnosis, assumptions, uncertainties, and action rationales in Simplified Chinese.
 - Every action must reference evidence IDs actually returned by a tool.
 - Prefer abstain or need_more_evidence when evidence is insufficient.
 - Final answer must be one JSON object only, with schemaVersion model-proposal-v1.
@@ -64,6 +69,14 @@ Final object shape:
   ]
 }
 """
+
+
+FINALIZATION_PROMPT = (
+    "The read-only tool budget is now exhausted. Do not request more tools. "
+    "Return one model-proposal-v1 JSON object using only evidence already observed. "
+    "If evidence is insufficient, set diagnosis.outcome to abstain or need_more_evidence. "
+    "Write diagnosis.rootCause, assumptions, and uncertainties in Simplified Chinese."
+)
 
 
 class ModelTransportError(RuntimeError):
@@ -371,19 +384,22 @@ class AgentOrchestrator:
     def _chat(
         self,
         messages: list[dict[str, Any]],
+        *,
+        allow_tools: bool = True,
     ) -> dict[str, Any]:
         if not self.api_key:
             raise ModelTransportError(
                 "API key environment is not set: " + self.api_key_env
             )
-        body = {
+        body: dict[str, Any] = {
             "model": self.model_name,
             "messages": messages,
-            "tools": self.tool_definitions,
-            "tool_choice": "auto",
             "temperature": self.temperature,
             "stream": False,
         }
+        if allow_tools:
+            body["tools"] = self.tool_definitions
+            body["tool_choice"] = "auto"
         headers = {
             "Content-Type": "application/json",
             "Authorization": "Bearer " + self.api_key,
@@ -596,10 +612,16 @@ class AgentOrchestrator:
         known_evidence_ids: set[str] = set()
         rounds = 0
 
-        for _ in range(self.max_tool_rounds):
+        for round_index in range(self.max_tool_rounds):
             rounds += 1
+            allow_tools = round_index < self.max_tool_rounds - 1
+            if not allow_tools:
+                messages.append({
+                    "role": "user",
+                    "content": FINALIZATION_PROMPT,
+                })
             try:
-                response = self._chat(messages)
+                response = self._chat(messages, allow_tools=allow_tools)
                 message = self._response_message(response)
             except Exception as error:
                 return self._error_result(
@@ -610,6 +632,12 @@ class AgentOrchestrator:
 
             tool_calls = self._normalize_tool_calls(message)
             if tool_calls:
+                if not allow_tools:
+                    return self._error_result(
+                        "maximum tool rounds exceeded",
+                        rounds=rounds,
+                        known_evidence_ids=known_evidence_ids,
+                    )
                 messages.append({
                     "role": "assistant",
                     "content": _extract_content_text(
