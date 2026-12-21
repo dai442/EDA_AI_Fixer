@@ -539,3 +539,12 @@ add_test(
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_studio_academic_contract.py
 )
+
+add_executable(studio-launcher src/studio_launcher.cpp)
+target_link_libraries(studio-launcher PRIVATE Threads::Threads)
+if(WIN32)
+    set_target_properties(
+        studio-launcher
+        PROPERTIES OUTPUT_NAME "EDA-AI-Fixer"
+    )
+endif()

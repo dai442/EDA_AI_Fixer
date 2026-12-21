@@ -760,6 +760,28 @@ inline unsigned long current_process_id() {
 #endif
 }
 
+inline bool set_environment_variable(
+    const std::string& name,
+    const std::string& value) {
+#ifdef _WIN32
+    const std::wstring wide_name =
+        process_detail::utf8_to_wide(name);
+    const std::wstring wide_value =
+        process_detail::utf8_to_wide(value);
+    if (wide_name.empty()) {
+        return false;
+    }
+    return ::SetEnvironmentVariableW(
+        wide_name.c_str(),
+        wide_value.empty() ? nullptr : wide_value.c_str()) != 0;
+#else
+    return ::setenv(
+        name.c_str(),
+        value.c_str(),
+        1) == 0;
+#endif
+}
+
 inline std::filesystem::path executable_directory() {
 #ifdef _WIN32
     std::array<wchar_t, 32768> buffer{};

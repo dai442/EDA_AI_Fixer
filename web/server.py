@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 import uuid
+import webbrowser
 
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -2913,6 +2914,8 @@ def main():
             "EDA_WEB_ALLOWED_HOSTS"
         ),
     )
+    parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--open-path", default="/studio?demo=1")
     args = parser.parse_args()
     env_allowed_hosts = [
         value.strip()
@@ -2937,6 +2940,39 @@ def main():
             *env_allowed_hosts,
         ],
     )
+    if args.open_browser:
+        open_host = (
+            "127.0.0.1"
+            if args.host in {"0.0.0.0", "::"}
+            else args.host
+        )
+        if ":" in open_host and not open_host.startswith("["):
+            open_host = f"[{open_host}]"
+        open_path = str(args.open_path or "/studio?demo=1").strip()
+        if not open_path.startswith("/"):
+            open_path = "/" + open_path
+        open_url = f"http://{open_host}:{args.port}{open_path}"
+        if args.token:
+            open_parts = urlparse(open_url)
+            open_query = parse_qsl(
+                open_parts.query,
+                keep_blank_values=True,
+            )
+            open_query.append(("token", args.token))
+            open_url = open_parts._replace(
+                query=urlencode(open_query)
+            ).geturl()
+
+        def launch_browser():
+            try:
+                webbrowser.open(open_url)
+            except Exception:
+                pass
+
+        browser_timer = threading.Timer(0.4, launch_browser)
+        browser_timer.daemon = True
+        browser_timer.start()
+
     print(f"EDA Fixer web console: http://{args.host}:{args.port}")
     print(f"Repository: {REPO_ROOT}")
     print(f"Runs root: {server.runs_root}")  # type: ignore[attr-defined]
